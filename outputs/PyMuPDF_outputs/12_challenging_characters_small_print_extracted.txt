@@ -1,0 +1,17 @@
+Character, Encoding, and Small-Print Test
+Ambiguous characters
+O0 I1 l | 5S 8B rn m cl d vv w. Reference codes: OI-10l5, S8B-5501, RN-M-CL-D.
+Accents
+français, Québec, élève, forêt, où, Noël, façade, coopération, naïve, résumé, rôle.
+Symbols
+Temperature: -18.5 °C. Efficiency: 97.25%. Amount: $1,234.56. Ratio: 3:7. Range:
+0.001-9,999.999.
+Mathematics
+E = mc²; x² + y² = r²; Δt = 4.7 ms; μ = 0.004; σ = 1.25; λ = 532 nm; 2 × 10⁶ records.
+Technical strings
+https://data.example.gc.ca/archive?id=AB-2026-0047&lang=fr_CA  SHA-256:
+a3f91c7d8b4e00912fe7746c0a1180ad
+Small print
+This paragraph is intentionally printed at seven points. It contains a date (2026-07-21), an email
+address (records.team@example.gc.ca), and a case number (GC-OCR-000184). The quick brown fox jumps over
+the lazy dog.

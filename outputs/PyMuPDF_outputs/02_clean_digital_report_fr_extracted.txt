@@ -1,0 +1,22 @@
+Synthetic CanAI Project 2 OCR Benchmark
+Page 1
+Rapport sur les services numériques
+Résumé
+Le programme Accès numérique a modernisé douze services publics au cours du trimestre.
+Le taux de réussite des transactions est passé de 84 pour cent à 92 pour cent, et le délai
+moyen de traitement a diminué de 9,6 minutes à 6,1 minutes.
+Priorités
+• améliorer l’accessibilité;
+• élargir le contenu en français;
+• réduire les formulaires en double;
+• renforcer la protection des renseignements personnels.
+La prochaine étape consiste à tester le service dans trois régions rurales.
+Synthetic CanAI Project 2 OCR Benchmark
+Page 2
+Constats détaillés
+Les essais auprès des utilisateurs ont montré que les instructions courtes, les exemples
+concrets et les messages d’erreur précis améliorent la compréhension. Les personnes
+utilisant un téléphone mobile ont particulièrement apprécié la sauvegarde automatique.
+Décision requise
+Le comité doit choisir entre un déploiement national immédiat et un projet pilote de huit
+semaines. Une recommandation finale sera présentée le 30 octobre 2026.
