@@ -1,0 +1,19 @@
+=== PAGE 1 ===
+Public Notice
+Planned maintenance
+The online permit service will be unavailable on Saturday, November 14, 2026, from 01:00 to 05:30 Eastern Time.
+What is affected
+New applications, document uploads, online payments, and status notifications will be temporarily unavailable.
+What remains available
+Previously downloaded receipts and locally saved application drafts will remain accessible.
+Contact
+For urgent assistance, call 1-800-555-0147 or write to service@example.gc.ca.
+Avis public
+Entretien prévu
+Le service de permis en ligne sera indisponible le samedi 14 novembre 2026, de 1 h à 5 h 30, heure de l’Est.
+Services touchés
+Les nouvelles demandes, le téléversement de documents, les paiements en ligne et les avis d’état seront temporairement indisponibles.
+Services disponibles
+Les reçus déjà téléchargés et les brouillons enregistrés localement demeureront accessibles.
+Coordonnées
+Pour obtenir une aide urgente, composez le 1-800-555-0147 ou écrivez à service@example.gc.ca.

@@ -1,0 +1,15 @@
+=== PAGE 1 ===
+Application for Community Research Support
+Form CRS-2026-04
+1. Legal name of organization: Prairie Knowledge Cooperative
+2. Project title: Water Quality Data Translation Initiative
+3. Primary contact: Amina Rahman
+4. Email: amina.rahman@example.org
+5. Telephone: 204-555-0188
+6. Project type: Research [selected]; Training [not selected]; Public engagement [selected]; Infrastructure [not selected]
+7. Short project description: The project will translate technical water-quality findings into plain-language English and French resources for rural communities. Activities include workshops, accessible web content, and an open glossary.
+8. Requested amount: $48,750.00
+9. Start date: 2026-09-01
+Declaration: I declare that the information in this application is true and complete and that I am authorized to submit it on behalf of the organization.
+Signature: A. Rahman
+Date: 2026-07-03

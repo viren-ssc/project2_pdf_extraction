@@ -1,0 +1,15 @@
+=== PAGE 1 ===
+Site Safety Inspection Checklist
+Site: River Station 22
+Date: 2026-05-09
+Inspector: L. Fontaine
+Inspection item	Pass	Fail	N/A
+Emergency exit clear	X		
+Fire extinguisher inspected	X		
+First-aid kit complete		X	
+Protective eyewear available	X		
+Chemical labels readable		X	
+Electrical panel accessible	X		
+Spill kit required			X
+Corrective action: Refill the first-aid kit and replace two faded chemical labels before 2026-05-16.
+Signature: L. Fontaine

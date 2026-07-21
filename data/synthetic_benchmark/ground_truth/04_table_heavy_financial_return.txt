@@ -1,0 +1,18 @@
+=== PAGE 1 ===
+Program Expenditure Return - Fiscal Year 2026
+Schedule A: Detailed transactions
+Transaction date	Supplier / bénéficiaire	Category	Amount (CAD)	Reference
+2026-01-08	North Prairie Printing	Printing	12,480.75	NP-40118
+2026-01-21	Rivière Rouge Traduction	Translation	8,925.00	RRT-8821
+2026-02-03	Northern Cloud Services	Hosting	31,200.00	NCS-0203
+2026-02-15	Capital Accessibility Lab	Testing	17,640.50	CAL-291
+2026-03-02	Maple Office Supply	Supplies	4,103.29	MOS-7784
+2026-03-19	Boreal Research Group	Research	26,750.00	BRG-119
+2026-03-28	Prairie Event Centre	Facilities	9,870.00	PEC-0328
+Schedule B: Quarterly summary
+Quarter	Budget	Actual	Variance
+Q1	125,000.00	110,969.54	14,030.46
+Q2	150,000.00	147,218.90	2,781.10
+Q3	160,000.00	163,005.12	-3,005.12
+Q4	165,000.00	158,776.80	6,223.20
+Certification: I certify that the amounts above are complete and accurate. Signed: Morgan Lee. Date: 2026-04-12.

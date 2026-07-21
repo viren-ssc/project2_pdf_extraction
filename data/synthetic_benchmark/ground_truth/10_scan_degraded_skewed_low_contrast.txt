@@ -1,0 +1,22 @@
+=== PAGE 1 ===
+Archived Field Log - 1987
+Station 14
+Observation time: 06:45. Air temperature: -12 C. Wind: northwest at 18 km/h. Snow depth: 47 cm.
+Notes
+The lower-right corner of the original sheet was damaged. Instrument serial number WX-004781 remained legible.
+
+
+=== PAGE 2 ===
+Maintenance Memo - Copy 3
+Subject
+Replacement of analogue pressure gauges in the western service corridor.
+Instruction
+Remove units PG-17, PG-21, and PG-34. Install calibrated replacements before 15 February 1992. Record final readings in ledger 8B.
+
+
+=== PAGE 3 ===
+Microfilm Reproduction
+File reference
+ADM-73-1198-B
+Text
+Payment of $1,275.40 was authorized on 4 April 1973. The supporting invoice was received from Dominion Technical Supply, Winnipeg, Manitoba.

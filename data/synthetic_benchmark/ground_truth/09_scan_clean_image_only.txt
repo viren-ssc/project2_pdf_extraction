@@ -1,0 +1,16 @@
+=== PAGE 1 ===
+Committee Meeting Record
+Meeting record
+The committee met on May 22, 2026, at 09:30 in Room 410. Members reviewed the northern connectivity pilot and approved a revised testing schedule.
+Decision
+The first field test will begin on August 17, 2026. The technical lead will submit a readiness checklist five business days before deployment.
+Attendees
+Elena Brooks, Martin Pelletier, Samira Noor, David Okafor, and Chloé Tremblay.
+
+
+=== PAGE 2 ===
+Committee Meeting Record - Actions
+Action items
+1. Confirm satellite equipment inventory by June 12. 2. Translate the user guide by June 26. 3. Complete the privacy review by July 10. 4. Schedule the final readiness meeting for August 7.
+Reference numbers
+Meeting ID: NCP-2026-0522. Project code: CN-4471. Document version: 1.3.

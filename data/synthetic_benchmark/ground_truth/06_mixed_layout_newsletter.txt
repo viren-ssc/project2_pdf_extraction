@@ -1,0 +1,26 @@
+=== PAGE 1 ===
+Northern Research Bulletin
+Issue 7 - July 2026
+Field season reaches midpoint
+Teams have completed sampling at twenty-seven sites across northern Manitoba and Nunavut. The program records temperature, dissolved oxygen, turbidity, and nutrient indicators using a shared protocol.
+From sample to public dataset
+Collect - Field sample
+Validate - Quality checks
+Describe - Metadata
+Publish - Open dataset
+Figure 1. The four-stage publication workflow used by the program.
+Metadata correction reduces rework
+A review of 2025 records found inconsistent station names, missing units, and ambiguous time zones. This year, field tablets validate these fields before upload. Early results show a 37 percent reduction in records requiring manual correction.
+Upcoming work
+- Complete the eastern lake transect.
+- Publish the bilingual field manual.
+- Release a machine-readable data dictionary.
+- Review Indigenous data governance agreements.
+At a glance
+- 27 field sites
+- 6 partner nations
+- 418 water samples
+- 93% data complete
+- Next briefing: Aug. 19
+Quote
+“Small improvements in metadata produce large improvements in reuse.”
