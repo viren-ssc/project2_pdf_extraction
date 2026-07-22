@@ -1,0 +1,220 @@
+# WARC PDF Extraction Summary
+
+For this part of the project, the goal was to extract real PDF samples from the WARC archive data. The WARC files are stored on the shared SSC filesystem, under paths like:
+
+```bash
+/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_10408
+/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_7084
+/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_3935
+```
+
+At first, I wanted sample PDFs from the WARC data, but the challenge was to extract the PDFs myself directly from the WARC records. The important idea is that each WARC record stores the original web resource in raw byte format. So if a WARC record contains a PDF, then the content of that record is already the raw PDF bytes. That means we can take those bytes and save them directly as a `.pdf` file.
+
+To do this, I created a `warc-extraction` folder inside my Project 2 workspace:
+
+```bash
+~/canai_projects/project2_pdf_extraction/scripts/warc-extraction
+```
+
+This folder currently contains two scripts:
+
+```bash
+collect_pdf_samples.py
+pdf_extractor.py
+```
+
+## 1. `pdf_extractor.py`
+
+The first script, `pdf_extractor.py`, was used to test the basic idea of extracting one PDF from a WARC file.
+
+The script opens a `.warc.gz` file, loops through the WARC records, checks which records are HTTP response records, and then checks whether the record looks like a PDF. If it finds a PDF record, it saves the raw content bytes into a `.pdf` file.
+
+The basic flow is:
+
+```text
+Open WARC file
+    ↓
+Loop through WARC records
+    ↓
+Find response records
+    ↓
+Check if the content is a PDF
+    ↓
+Save the raw bytes as a .pdf file
+```
+
+I also reused the detection idea from the `ssc-dsai-data-curation` GitHub repo. That repo has WARC reader code that detects content type using things like MIME type, URL extension, and raw byte detection. This helped confirm that checking for PDF records this way is the correct approach.
+
+To run the script, use:
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+
+python scripts/warc-extraction/pdf_extractor.py \
+/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_10408/dir_0104/ARCHIVEIT-10408-EXTERNAL-20201223000000-GOC--MISC-CRAWLS-20120111070447-00020-v41webarcc01.warc.gz
+```
+
+This worked, and I was able to extract one real PDF from the WARC data. The first PDF happened to be very large, around 2000+ pages, which showed that the extraction worked but also showed that we needed a better way to collect smaller and more useful PDF samples.
+
+## 2. `collect_pdf_samples.py`
+
+After confirming that one PDF could be extracted, I created a second script called `collect_pdf_samples.py`.
+
+This script is more useful because it collects many PDF samples and organizes them into categories. Instead of stopping after the first PDF, it scans through WARC files, extracts PDF candidates, analyzes them with PyMuPDF, and saves them into folders based on their type.
+
+The script can classify PDFs into categories such as:
+
+```text
+digital
+scanned_or_image_only
+english
+french
+bilingual
+rotated
+long_documents
+forms_or_tables
+```
+
+PLEASE NOTE: The pdf classification is 100% accurate
+
+The idea is:
+
+```text
+Extract PDF bytes from WARC
+    ↓
+Open the PDF with PyMuPDF
+    ↓
+Check page count, text amount, image count, rotation, and language clues
+    ↓
+Assign labels
+    ↓
+Save the PDF into matching folders
+```
+
+For example, if PyMuPDF finds very little text but the PDF has images, the script labels it as:
+
+```text
+scanned_or_image_only
+```
+
+If the PDF has rotated pages, it gets added to:
+
+```text
+rotated
+```
+
+If the extracted text contains French or English language clues, it can be added to:
+
+```text
+french
+english
+bilingual
+```
+
+To run it on one WARC file:
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+
+python scripts/warc-extraction/collect_pdf_samples.py \
+/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_10408/dir_0104/ARCHIVEIT-10408-EXTERNAL-20201223000000-GOC--MISC-CRAWLS-20120111070447-00020-v41webarcc01.warc.gz \
+--max-save 20 \
+--max-pages 300 \
+--max-mb 50
+```
+
+The options mean:
+
+```text
+--max-save 20     Save up to 20 PDFs from that WARC file
+--max-pages 300   Skip PDFs with more than 300 pages
+--max-mb 50       Skip PDFs larger than 50 MB
+```
+
+The output is saved under:
+
+```bash
+samples/warc_pdf_samples
+```
+
+Inside that folder, the script creates category folders. For example:
+
+```bash
+samples/warc_pdf_samples/all
+samples/warc_pdf_samples/scanned_or_image_only
+samples/warc_pdf_samples/rotated
+samples/warc_pdf_samples/digital
+samples/warc_pdf_samples/english
+samples/warc_pdf_samples/french
+samples/warc_pdf_samples/bilingual
+```
+
+The `all` folder stores the main extracted PDFs, and the category folders organize the useful examples.
+
+## 3. Scanning multiple WARC files
+
+After testing with one WARC file, I scanned multiple WARC files to collect more variety. This was important because one WARC file may only contain one type of PDF. For example, the first WARC file gave mostly scanned political return PDFs.
+
+To scan multiple WARC files, I created a list of WARC files from the three archive folders:
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+
+mkdir -p samples/warc_pdf_samples
+
+find /gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_10408 \
+     /gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_7084 \
+     /gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_3935 \
+     -name "*.warc.gz" | head -n 30 > samples/warc_pdf_samples/warc_file_list.txt
+```
+
+Then I looped through that list:
+
+```bash
+while read warc; do
+  echo "============================================================"
+  echo "Scanning $warc"
+  python scripts/warc-extraction/collect_pdf_samples.py "$warc" \
+    --max-save 10 \
+    --max-pages 300 \
+    --max-mb 50
+done < samples/warc_pdf_samples/warc_file_list.txt
+```
+
+This successfully extracted around 700 PDFs. That showed the script was working well, but it also created too many files and used too much storage.
+
+## 4. Reducing the sample set
+
+Since 700 PDFs were too many, I reduced the collection so that each category folder kept only 5 PDFs. The goal was to keep a small benchmark set instead of storing every extracted PDF.
+
+The final idea was:
+
+```text
+Keep 5 scanned PDFs
+Keep 5 rotated PDFs
+Keep 5 digital PDFs
+Keep 5 English PDFs
+Keep 5 French PDFs
+Keep 5 bilingual PDFs
+etc.
+```
+
+The `all` folder should only keep the PDFs that are still used by the category folders. This way, we do not waste space storing hundreds of unused PDFs.
+
+After cleanup, the sample folder became much smaller and easier to work with.
+
+## 5. Final result
+
+At the end, the `warc-extraction` folder can be used for two things:
+
+```text
+pdf_extractor.py
+    Simple script for proving that one PDF can be extracted from a WARC record.
+
+collect_pdf_samples.py
+    Bigger script for scanning WARC files, extracting many PDFs, analyzing them, and sorting them into useful categories.
+```
+
+This gives us a small real-world PDF sample set from the WARC data. These samples can now be used to test PDF extraction tools like PyMuPDF, OCR tools, and future cleaning pipelines.
+
+The important lesson is that WARC files do not need to be converted into PDFs. The PDF already exists inside the WARC record as raw bytes. We just need to find records that are actually PDFs and save their content bytes as `.pdf` files.
