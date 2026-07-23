@@ -1,0 +1,5162 @@
+
+
+--- Page 1 [pymupdf] ---
+
+112
+MET
+TC AIM	
+April 7, 2011
+MET - METEOROLOGY
+1.0	 GENERAL INFORMATION
+1.1	
+General 
+The Minister of Transport is responsible for the development 
+and regulation of aeronautics and the supervision of all 
+matters connected with aeronautics. 
+The responsibility for the provision of aviation weather services 
+in Canadian airspace, and any other airspace in respect of 
+which Canada has the responsibility for the provision of ATC 
+services, has been delegated by the Minister of Transport to 
+NAV CANADA. NAV CANADA also specifies the location 
+and frequency of aviation weather observations and forecasts, 
+and is responsible for the dissemination of this information 
+for aviation purposes. 
+Under a contract with NAV CANADA, Environment Canada 
+(EC) is responsible for the collection of weather observations 
+and production of aviation weather forecasts. 
+1.1.1	
+Meteorological Responsibility 
+Enquiries relating to the provision of aviation weather services 
+should be addressed to NAV CANADA: 
+NAV CANADA 
+Aviation Weather Services 
+77 Metcalfe Street 
+Ottawa ON  K1P 5L6 
+Tel. Toll-free (North America only): .........1-800-876-4693
+Fax: .............................................................. 613-563-3426 
+Fax Toll-free (North America only): ....... 1-877-663-6656
+E-mail: ..........................................service@navcanada.ca 
+Enquiries relating to regulations and standards for aviation 
+weather services should be addressed to: 
+Aerodromes and Air Navigation Standards (AARTA) 
+Transport Canada 
+Ottawa ON  K1A 0N8
+Tel.: ...............................................................613-998-9855
+Fax: ..............................................................613-954-1602 
+E-mail: ............................................... ron.carter@tc.gc.ca
+1.1.2	
+Meteorological Services Available 
+Aviation weather information is available from NAV CANADA 
+FICs. Telephone numbers and hours of services are listed in 
+the CFS and the WAS.
+1.1.3	
+Aviation Weather Services 
+(a)	Pilot Briefing Service
+ 
+The Pilot Briefing Service is provided by NAV CANADA 
+FICs to accommodate pilots at the pre-flight planning 
+stage and for information updates while en route. Flight 
+service specialists can access and display a full range 
+of weather charts, imagery (i.e. satellite, lightning and 
+radar) and aeronautical information (such as NOTAM, 
+RSC and CRFI). They are qualified to provide briefings, 
+consultation and advice and to interpret meteorological 
+information. (See RAC 3.2 for details).
+(b)	Aviation Weather Web Site
+ 
+NAV CANADA has re-hosted the NAV CANADA 
+Aviation Weather Web Site (AWWS). Some of the features 
+of the Web site include the following: 
+(i) 
+Local Briefings: user-selected weather information 
+within a 100-NM radius of any site in Canada that 
+has a surface aviation weather observation program; 
+(ii) Regional 
+Briefings: 
+user-selected 
+weather 
+information within given regional areas selected by 
+the user; and 
+(iii) Route Briefings: user-selected weather information 
+along a user-defined narrow route.
+ 
+In addition to the above, users can individually select 
+all text, chart, and imagery observation and forecast 
+products for display. They can also save regional 
+area and route briefings for subsequent recall. A 
+search engine is available to allow users to search 
+documentation 
+in 
+the 
+database, 
+including 
+FAQs 
+(frequently asked questions). The URL for the AWWS is 
+< http://www.flightplanning.navcanada.ca >. 
+(c)	Other Pilot Weather Services
+ 
+By arrangement with the U.S. National Weather Service, 
+upper level wind and temperature forecasts in digital form 
+are made available to operators in Canada for planning 
+flights on a world-wide basis. Identical information is 
+made available to the Gander Oceanic ATC Centre for 
+planning transatlantic flights.
+ 
+Aviation weather flight documentation is provided, 
+subject to prior notification, as determined by the local 
+weather service outlet in consultation with the operator’s 
+local representative.
+ 
+Operators requiring user-pay connections to the EC 
+weather communications systems for pre-flight planning, 
+flight documentation or flight watch purposes should 
+apply to the Director General of the National Weather 
+Services Directorate:
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 2 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+113
+Director General 
+Weather and Environmental Prediction Services
+Environment Canada
+141 Laurier Avenue West, 2nd floor
+Ottawa ON  K1A 0H3
+It is the responsibility of the operator to notify NAV CANADA, 
+Aviation Weather Services, of new requirements. (See 
+MET 1.1.1 for address.) 
+1.1.4	
+Weather Service Information 
+When planning a flight, pilots can obtain aviation weather 
+and aeronautical information and file a flight plan through a 
+NAV CANADA FIC. (See RAC 3.2 for details). 
+Radio communication should be established with an FIC on a 
+FISE frequency if in-flight information is required to assist in 
+making a decision or to terminate a flight, or to alter course 
+before adverse weather conditions are encountered. 
+Pilot requests for initial pilot briefings while airborne are 
+not encouraged because this practice leads to frequency 
+congestion. 
+1.1.5	
+Weather Observing Systems and 
+Procedures at Major Aerodromes 
+Major aerodromes have a single three-cup anemometer on a 
+10-meter mast, with direct reading dials in the local weather 
+observation office and/or ATS units. Wind direction and 
+speed observations are averaged over 2 min with variations 
+in the past 10 min except where ATC units are using the 
+Operational Information Display System. 
+The Operational Information Display System provides 
+continuously updated information to ATC units, including 
+meteorological information as follows: 
+MEAN WIND
+— average wind for the last 2 min.
+RUNWAY VISUAL 
+RANGE (RVR)
+— average for the last 1 min
+ALTIMETER SETTING
+— current
+NOTE: The wind information will be issued as follows: 
+1. 
+ATIS broadcast   
+— MEAN WIND 
+2. 
+Landing information 
+— MEAN WIND 
+3. 
+Taxi information  
+— MEAN WIND 
+4. 
+AWOS broadcast  
+— MEAN WIND 
+5. 
+Limited weather information 
+ 
+system (LWIS) broadcast — MEAN WIND
+6. 
+Take-off and 
+ 
+landing clearance 
+ 
+— 
+MEAN 
+WIND 
+7. 
+Pilot request 
+ 
+— MEAN WIND 
+ATS procedures require that wind information be transmitted 
+with landing and take-off clearance only when the wind speed 
+is 15 kt or greater. 
+Information on the cloud-base height is obtained by use of 
+laser ceilometers, ceiling projectors, ceiling balloons, pilot 
+reports and observer estimation. Observations are provided to 
+the local ATS units in the form of METAR and SPECI reports. 
+Temperature is read each hour from a mercury thermometer 
+located in a ventilated screen; some stations have a remote 
+read-out of this information located in the ATS facility or the 
+weather observation office.
+RVR observations are obtained by transmissometers and 
+forward-scatter sensors. Observations representative of the 
+touchdown and midpoint visibility averaged over 1 min and 
+based on the light setting in use are automatically displayed 
+in digital form in the local ATS unit. At locations where RVR 
+information is accessible to the weather observer, the RVR is 
+included in METAR and SPECI reports when it is 6 000 ft or 
+less for the runway in use and/or the visibility is one SM or 
+less. Refer to the METAR example (MET 3.15.3) for further 
+details. 
+At some locations, a digital altimeter display system is 
+provided in ATS units, as required. 
+Observations of slant visual range, vertical wind shear, 
+trailing vortices and marked temperature inversions are not 
+made in Canada. 
+(a) Reporting of Cloud Bases
+ 
+There are two distinct methods of reporting cloud bases. It 
+is vital to the pilot to be able to distinguish and recognize 
+which method of reporting is in use. Heights in METAR 
+and TAF are always stated as height AGL. On the other 
+hand, heights in graphic area forecasts (GFA) and PIREPs 
+are normally stated as height ASL, since terrain heights 
+are variable over the larger area covered. If heights are 
+not ASL in GFAs, this is always highlighted by statements 
+such as “ST CIGS 24 HND ABV GND”. 
+(b) Reporting of Ceilings
+ 
+A ceiling is the lesser of the height above ground or water 
+of the base of the lowest layer of cloud covering more than 
+half the sky or the vertical visibility in a surface-based 
+layer which completely obscures the whole sky. 
+(c) Sky Conditions
+ 
+Sky conditions are classified in terms of eighths of sky 
+covered [see MET 3.15.3(k)]. 
+1.1.6	
+Pilot Reports 
+PIREP 
+Pilots are urged to volunteer reports of cloud tops, upper 
+cloud layers, cruising level, wind velocity, and other 
+meteorological information which may be significant to safe 
+or comfortable flight conditions. The information is also used 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 3 [pymupdf] ---
+
+114
+MET
+TC AIM	
+April 7, 2011
+by EC meteorologists to confirm or amend aviation weather 
+forecasts. PIREPs less than 1 hr old that contain information 
+considered to be a hazard to aviation are broadcast immediately 
+to aircraft using the affected area and will be included in 
+subsequent scheduled weather broadcasts. PIREPs are also 
+transmitted on the EC communications system under the 
+headings “UACN10” for normal PIREPs and “UACN01” for 
+urgent PIREPs. A suggested format for PIREPs can be found 
+on the back cover of the CFS and the WAS. More information 
+on PIREP is contained in MET 2.0 and 3.17. 
+AIREP 
+Meteorological reports (AIREPs) are appended to the routine 
+position reports of some flights as follows: 
+(a) International Air Carrier aircraft transiting Canadian 
+Domestic FIRs north of 60˚N and east of 80˚W, and north 
+of 55˚N and west of 80˚W should use the AIREP format 
+and report routine meteorological observations to Gander 
+Radio at each designated reporting point or line; 
+(b) All aircraft operating in the Gander Oceanic Area should 
+use the AIREP format and report routine meteorological 
+observations at each designated reporting point or line. 
+The exception is that aircraft cleared on a designated NAT 
+track will give these reports only if the phrase “SEND 
+MET REPORTS” is included in their oceanic clearance. 
+There are no special requirements for transmitting AIREPs 
+with appended meteorological information other than those 
+specified in the ICAO Regional Supplementary Procedures.
+1.1.7	
+Applicable International Civil Aviation 
+Organization (ICAO) and  
+World Meteorological Organization 
+(WMO) Documents 
+Whereas ICAO determines the standards and recommended 
+practices with respect to meteorological service for 
+international air navigation, the WMO determines and 
+reports the internationally agreed upon code formats for the 
+reports and forecasts. ICAO and WMO documents applicable 
+to aviation meteorology are as follows: 
+ICAO Annex 3  
+– Meteorological Service for 	 	
+	
+International Air Navigation 
+ICAO Doc 7030  – Regional Supplementary 	
+	
+	
+Procedures 
+ICAO Doc 8755  – Air Navigation Plan –  
+ 
+ 
+North Atlantic, North American 	
+	
+and Pacific Regions 
+WMO Doc 306  
+– Manual on Codes 
+WMO documents may be ordered directly from the WMO 
+Secretariat, Geneva, Switzerland, or from the American 
+Meteorological Society, Boston, Massachusetts. ICAO 
+documents may be purchased from the ICAO Headquarters 
+in Montréal. The two relevant addresses are listed below:
+American Meteorological Society  
+WMO Subscriptions 
+45 Beacon Street 
+Boston MA  
+U.S.A. 02108 
+Tel.:................................................. 617-227-2426, Ext. 214
+ICAO 
+Distribution Sales Unit  
+Suite 305 
+999 University Street 
+Montréal QC  H3C 5H7
+Tel.:................................................................514-954-8026 
+Pilots flying outside of North America should consult the 
+differences filed by other member states as outlined in WMO 
+Doc. 306 or in the AIP of each country. 
+1.1.8	
+Differences from ICAO Annex 3
+CAR 804.01(1)(a) incorporates standards contained in ICAO’s 
+Annex 3 to the Convention on International Civil Aviation—
+Meteorological Service for International Air Navigation. 
+The current version of Annex 3 includes Amendment 75, 
+which became applicable on November 18, 2010, and will 
+remain in effect until November 2013. In accordance with 
+CAR 800.01(2) the incorporation of Annex 3 as a standard 
+includes the differences notified to ICAO by the Government 
+of Canada in respect of the standards specified in that annex. 
+The full details of these State differences are included in 
+the AIP Canada (ICAO), as published and disseminated by 
+NAV CANADA. 
+ 1.2	 Meteorological Observation 
+and Reports 
+1.2.1	
+Aeronautical Meteorological Stations 
+and Offices 
+The location of meteorological stations and offices is 
+contained in CFS and in MET 3.1.
+1.2.2	 Type and Frequency of Observations 
+Aviation routine weather reports (METAR) are coded weather 
+observations that are taken each hour at over 200 aerodrome 
+and other locations in Canada. In addition, special weather 
+reports (SPECI) are issued whenever weather conditions 
+fluctuate about or are below specified criteria. See MET 3.15.3 
+for the contents and decode instructions for these reports. 
+METAR and SPECI are taken 24  hours per day at all 
+international aerodromes. 
+The location of transmissometers or forward scatter sensors 
+used to determine Runway Visual Range is specified in the 
+CAP aerodrome Charts. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 4 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+115
+Information is available to ATS unit(s) by connections to the 
+EC communications system. Current information with respect 
+to surface wind, Runway Visual Range and altimeter setting 
+is provided by the Operational Information Display System 
+and the Digital Altimeter Display System. At locations where 
+these facilities are not available, altimeter setting indicators 
+and duplicate read-outs of surface wind speed and direction 
+are provided. 
+1.2.3	 Flight Weather Documentation 
+Flight weather documentation is provided in the form of 
+copies of aviation area forecasts, in chart form, together with 
+copies of alphanumeric aerodrome forecasts, and upper wind 
+and temperature forecasts.   
+1.2.4	
+Automated Weather Observation System
+An automated weather observation system (AWOS) comprises 
+a set of meteorological sensors, a data processing system, 
+a communications system and an optional voice generator 
+module (VGM) and VHF transmitter. AWOS collects 
+meteorological data and disseminates METARs and SPECIs. 
+Any AWOS that is used for civil aviation purposes must either 
+be the EC-developed system or a commercial AWOS that has 
+been approved by TC for aviation use. 
+At a minimum, an aviation-approved AWOS is equipped with 
+sensors to report the following: 
+• wind (direction, speed and gusts); 
+• altimeter setting (these sensors have a fail-safe design); 
+• air temperature; 
+• dew point; 
+• visibility; 
+• cloud height; 
+• sky coverage (of detected cloud); 
+• precipitation occurrence and type; 
+• total precipitation; 
+• and icing. 
+NOTE: For a complete explanation of the weather reports 
+that are disseminated by AWOS units, please refer to 
+MET 3.15.5.
+1.2.5	 Limited Weather 
+Information System (LWIS) 
+A LWIS comprises a subset of the usual automated 
+meteorological sensors, a data processing system, a 
+communication system and optional voice generator 
+module (VGM) and VHF transmitter. LWIS collects limited 
+meteorological data that is transmitted from the site hourly 
+to ATS facilities or every minute to the affiliated VGM and 
+VHF transmitter unit. 
+Any LWIS used for civil aviation purposes has been approved 
+by TC for aviation use. An aviation-approved LWIS is 
+equipped with sensors to report the following: 
+• wind (direction, speed and gusts); 
+• altimeter setting (these sensors have a fail-safe design); 
+• air temperature; and 
+• dew point. 
+1.3	
+Meteorological Forecasts and Charts 
+1.3.1	
+Locations 
+The location and indicators are listed in CFS and in 
+MET 3.0. 
+1.3.2	 Hours of Service and Telephone Numbers 
+of FICs
+All FICs provide 24-hour service. Telephone numbers of FICs 
+are provided in the CFS. Pilots dialing the common toll-free 
+number 1-866-WXBRIEF (992-7433) will automatically be 
+routed to the FIC serving the area from which the call is being 
+made. 
+1.3.3	 Aviation Forecast Charts 
+World Area Forecast aviation weather charts, issued by 
+the ICAO Aviation Area Forecast Center in Suitland, 
+Maryland, U.S.A., are disseminated on the EC circuits to 
+regular international aerodromes, as required. This includes 
+prognostic significant weather, constant pressure and 
+tropopause/vertical wind shear charts for the North Pacific, 
+Caribbean and northern South America, North Atlantic, 
+Canada and the United States. Forecast-significant weather 
+charts for Canada and the Arctic are prepared by the Canadian 
+Meteorological Centre in Montreal. 
+Aviation area forecasts are available at all regular international 
+aerodromes for Continental United States excluding Alaska, 
+air routes from North America to Europe, Canada and the 
+Arctic Ocean, air routes between North America and the 
+Caribbean, air routes from the west coast of North America 
+to Japan, and air routes from the west coast of North America 
+to Hawaii.
+1.3.4	 Aerodrome Forecasts 
+Aerodrome forecasts (TAF) are prepared for approximately 
+180 aerodromes across Canada (see MET 3.8). TAFs are 
+limited to aerodromes for which METAR and SPECI reports 
+are available. The forecasts are generally prepared four times 
+daily with periods of validity up to a maximum of 30 hr. See 
+MET 3.9 for more information on TAFs, including when they 
+are issued, their periods of validity and decoding instructions. 
+TAFs are issued in TAF code, with amendments as required. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 5 [pymupdf] ---
+
+116
+MET
+TC AIM	
+April 7, 2011
+Aerodrome Advisory Forecasts 
+Aerodrome advisories are issued in the place of full TAFs 
+when: 
+(a) Offsite: the forecast is based on observations that have been 
+taken offsite and are not considered to be representative of 
+weather conditions at the aerodrome;
+(b) Observation Incomplete: the forecast is based on 
+observations which have regularly-missing or incomplete 
+data; or 
+(c) No Specials: the forecast is based on observations from 
+a station with a limited observing program that does not 
+issue SPECI reports. 
+In each case, after the period of coverage group, the advisory 
+forecast will be labelled with the word “ADVISORY” and the 
+appropriate qualifier (OFFSITE, OBS INCOMPLETE, or NO 
+SPECI). 
+1.3.5	 Weather Information 
+(a) PATWAS
+ 
+To serve identified, repetitive information demands, a 
+continuous recording of some local aviation weather 
+information from FICs is accessible by telephone. The 
+locations of this service are identified in CFS and WAS. 
+PATWAS recordings will normally include: 
+(i) 
+location indicator and introduction, 
+(ii) instructions, 
+(iii) SIGMETs, 
+(iv) AIRMETs, 
+(v) 
+METAR and SPECI reports for selected stations, 
+(vi) aerodrome forecasts (TAF) for selected stations, 
+(vii) forecast winds and temperatures aloft (FD), 
+(viii) icing, freezing level and turbulence, 
+(ix) selected PIREPs, and 
+(x) 
+daily sunrise and sunset times. 
+ 
+Portions of the PATWAS recording are typically accessed 
+by using an appropriate touch-tone number once a telephone 
+connection to the system has been made. At the present 
+time, PATWAS recordings must be manually updated; 
+they may not, therefore, reflect the most current weather 
+information available if conditions are changing rapidly. 
+(b) Coastal Weather
+ 
+Float plane operators can also obtain coastal marine 
+weather on HF and VHF-FM frequencies from some 
+Canadian Coast Guard stations. Frequencies and time of 
+broadcast are contained in two Canadian Coast Guard 
+Publications – Radio Aids to Marine Navigation (Pacific, 
+and Atlantic and Great Lakes). These two publications 
+are published annually and are available from the Canada 
+Communication Group –Publishing (see MAP  7.2 for 
+addresses and prices).
+1.3.6	
+Area Forecasts and AIRMET
+Graphic area forecasts (GFA) are issued as a series of 
+temporally adjusted weather charts for Canadian Domestic 
+Airspace and distributed on a routine or on-request basis. 
+These forecasts are prepared four times daily for 7 regions 
+across the country with a coverage period of 12 hours and an 
+outlook for a further 12 hours. See MET 3.3 for issue, periods 
+of coverage and decoding instructions. Amendments to area 
+forecasts are known as AIRMETs. A full description of this 
+product can be found in MET 3.4.
+1.3.7	
+Upper Level Wind and 
+Temperature Forecasts 
+Alphanumeric upper level wind and temperature forecasts 
+(FD) are routinely prepared for 142 sites in Canada. FD 
+forecasts are produced by a super-computer model of the 
+atmosphere called a Numerical Weather Prediction (NWP) 
+model (NWP model for short), which is run twice per day 
+(00Z, and 12Z) after ingesting weather observation data from 
+around the world.
+An FD forecast based on the 12Z NWP model run on the fifth 
+day of the month would include the following text at the top 
+of the forecast data, “FCST BASED ON 051200 DATA”. The 
+text “DATA VALID 060000” in the FD forecast indicates that 
+the temperature and wind velocity data is forecast to be most 
+representative of conditions at 00Z on the sixth day of the 
+month. FD forecast data can be used for several hours either 
+side of the stated valid time. This is indicated by the text 
+“FOR USE 21 – 06”, which means that this particular forecast 
+may be used for a 9-hour period from 21Z to 06Z.
+During flight planning, care must be exercised to ensure that 
+the correct FD forecast is selected and the associated “FOR 
+USE” coverage is appropriate for the time of the proposed 
+flight.
+1.3.8	 ATC Weather Assistance 
+ATC will issue information on significant weather and assist 
+pilots in avoiding weather areas when requested. However, 
+for reasons of safety, an IFR flight must not deviate from 
+an assigned course or altitude/flight level without a proper 
+ATC clearance. When weather conditions encountered are 
+so severe that an immediate deviation is determined to be 
+necessary, and time will not permit approval by ATC, the 
+pilot’s emergency authority may be exercised. However, 
+when such action is taken, ATC should be advised as soon as 
+practicable of the flight alteration. 
+When a pilot requests clearance for a route deviation or for 
+an ATC radar vector, the controller must evaluate the air 
+traffic situation in the affected area and co-ordinate with 
+other controllers before replying to the request when ATC 
+operational boundaries have to be crossed. 
+It should be remembered that the controller’s primary 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 6 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+117
+function is to provide safe separation between aircraft. Any 
+additional service, such as weather avoidance assistance, can 
+only be provided to the extent that it does not detract from the 
+primary function. Also note that the separation workload for 
+the controller generally increases when weather disrupts the 
+usual flow of traffic. ATC radar limitations and frequency 
+congestion is also a factor in limiting the controller’s capability 
+to provide additional services. 
+It is important, therefore, that the request for a deviation 
+or radar vector be forwarded to ATC as far in advance 
+as possible. Delay in submitting it may delay or even preclude 
+ATC approval or require that additional restrictions be placed 
+on the clearance. Pilots should respond to a weather advisory 
+by requesting: a deviation off course and stating the estimated 
+number of miles and the direction of the requested deviation; 
+a new route to avoid the affected area; a change of altitude; or, 
+radar vectors around the affected areas. 
+The following information should be given to ATC as early 
+as possible when requesting clearance to detour around 
+weather activity: 
+(a) proposed 
+route 
+and 
+extent 
+of 
+detour 
+(direction 
+and distance); 
+(b) flight conditions IMC or VMC; and 
+(c) advise if the aircraft is equipped with a functioning 
+cockpit weather radar. 
+The assistance that might be given by ATC will depend upon 
+the weather information available to controllers. Owing to 
+the often transitory nature of severe weather situations, the 
+controller’s weather information may be of only limited 
+value if based on weather observed on radar only. Frequent 
+updates by pilots, giving specific information as to the area 
+affected, altitudes, intensity and nature of the severe weather, 
+are of considerable value. Such PIREPs receive immediate 
+and widespread dissemination to aircrew, dispatchers and 
+aviation forecasters.
+1.3.9	 Supplementary Information 
+Weather Radar 
+Weather radars typically present a display of precipitation 
+within 150  NM of the facility site; storms of considerable 
+height and intensity can be seen at greater ranges. However, 
+it should be noted that these radars cannot detect turbulence. 
+The turbulence associated with a very heavy rate of rainfall 
+will generally be significantly more severe than that associated 
+with light rainfall. 
+Environment Canada (EC) and the Department of National 
+Defence (DND) operate a series of weather radars across 
+Canada that provide frequent reports of precipitation echo 
+tops and precipitation reflectivity. Radar images are updated 
+approximately every 10 min for individual radars. A colour 
+composite radar product, which depicts either echo tops 
+or precipitation reflectivity is also available on the flight 
+planning section of NAV CANADA’s Web site. The colour 
+composite is not a real-time depiction as the product is 40 min 
+old when issued and is only updated every 40 min.
+1.4	
+VOLMET
+1.4.1	
+General 
+Information on VOLMET  broadcasts is given in the CFS, 
+Section “D”, Radio Navigation and Communications.
+2.0 PILOT REPORTS
+2.1	
+General 
+A PIREP is a report pertaining to current weather conditions 
+encountered in flight. It is designed to provide other pilots, 
+dispatchers and weather briefers with up-to-the-minute 
+weather information. In addition, it is an invaluable data 
+source for aviation meteorologists because it either confirms 
+an existing forecast or highlights the requirement for an 
+amendment. A PIREP may also be the only information 
+available regarding areas between reporting stations, 
+particularly those areas whose topography may produce 
+localized weather phenomena (e.g. hills or expanses of water).
+Pilots are encouraged to report conditions that differ 
+significantly from those that were forecast. PIREPs that 
+contain critical information on low clouds, reduced visibility, 
+icing, and convective activities such as wind shear, squall 
+line, turbulence, thunderstorms and cumulonimbus clouds 
+are especially useful. PIREPs of hazardous conditions may 
+trigger the issuance of a SIGMET.
+For timely distribution, PIREPs should be filed with a flight 
+information centre (FIC) via an en-route frequency or by a 
+toll-free call to an FIC after landing.
+Controllers, flight service specialists and CARS observer/
+communicators may request reports from pilots regarding 
+specific weather conditions or weather conditions encountered 
+during en-route, climb-out or approach phases.  
+The CFS contains the toll-free FIC telephone numbers in 
+the Flight Planning section of each listed aerodrome, and 
+the recommended contents of a PIREP are listed on the 
+back cover.
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 7 [pymupdf] ---
+
+118
+MET
+TC AIM	
+April 7, 2011
+2.2	
+Clear Air Turbulence
+Clear air turbulence (CAT) remains a problem for flight 
+operations particularly above 15 000 feet. The best information 
+available on this phenomenon is still obtained from PIREPs, 
+since a CAT forecast is generalized and covers large areas. 
+All pilots encountering CAT conditions are requested to 
+urgently report the time, location, flight level and intensity 
+(light, moderate, severe, or extreme) of the phenomena to 
+the facility with which they are maintaining radio contact. 
+(See Turbulence Reporting Criteria Table, MET 3.7.) A more 
+complete description of CAT and recommended pilot actions 
+can be found in AIR 2.10. 
+2.3	
+Wind Shear 
+Intense down drafts, typically associated with thunderstorms, 
+produce strong vertical and horizontal wind shear components 
+that are a hazard to aviation for aircraft in the approach, landing 
+or takeoff phase of flight (see AIR 2.8). Since ground-based 
+instruments to measure wind shear have not been installed 
+at Canadian aerodromes, the presence of such conditions can 
+normally be deduced only from PIREPs. 
+Aircrew capable of reporting the wind and altitude, both above 
+and below the shear layer, from Flight Management Systems 
+(FMS) are requested to do so. Pilots without this equipment 
+should report wind shear by stating the loss or gain of airspeed 
+and the altitude at which it was encountered. Pilots not able 
+to report wind shear in these specific terms should do so in 
+terms of its general effect on the aircraft. 
+2.4	
+Airframe Icing 
+Report icing to ATS and, if operating IFR, request a new 
+routing or altitude if icing will be a hazard. Give your aircraft 
+identification, type, location, time (UTC), intensity of icing, 
+type, altitude or flight level, and indicated airspeed. (See the 
+suggested format on the back cover of the CFS.) 
+The following describes icing and how to report 
+icing conditions: 
+INTENSITY
+ICE ACCUMULATION 
+Trace
+Ice becomes perceptible. The rate of 
+accumulation is slightly greater than the 
+rate of sublimation. It is not hazardous, even 
+though de-icing or anti-icing equipment is 
+not used, unless encountered for an extended 
+period of time (over 1 hour). 
+Light
+The rate of accumulation may create a problem 
+if flight is prolonged in this environment 
+(over 1 hour). 
+Moderate
+The rate of accumulation is such that 
+even short encounters become potentially 
+hazardous, and use of de-icing or anti-icing 
+equipment or diversion is necessary.
+Severe
+The rate of accumulation is such that de-
+icing or anti-icing  equipment fails to reduce 
+or control the hazard. Immediate diversion 
+is necessary. 
+*Rime ice:
+Rough, milky, opaque ice formed by the 
+instantaneous freezing of small supercooled 
+water droplets. 
+*Clear ice:
+Glossy, clear, or translucent ice formed by the 
+relatively slow freezing of large supercooled 
+water droplets. 
+*Types of icing
+2.5	
+Volcanic Ash 
+Flight operations in volcanic ash are hazardous (see AIR 2.6). 
+Pilots may be the first line of volcanic eruption detection in 
+more remote areas. Pilots may be able to provide valuable 
+information about the spread of volcanic ash from an eruption; 
+ash can rapidly rise to altitudes above 60 000 feet and exist at 
+hazardous concentrations up to 1 000 NM from the source. 
+Volcanic ash is not detectable on radar. If an eruption or ash 
+cloud is detected, an urgent PIREP should be filed with the 
+nearest ATS unit. 
+A volcanic ash forecast chart is produced when required 
+(see MET 3.21). 
+2.6	
+Pilot Estimation of Surface Wind 
+Surface wind direction and speed is information critical 
+to effective pilot decision making for takeoff and landing. 
+Where neither wind measuring equipment nor a wind direction 
+indicator (see AGA 5.9) is available, the wind direction and 
+speed can be estimated by observing smoke, dust, flags or 
+wind lines on bodies of water.
+Pilots on the ground may estimate wind speed and direction 
+by using anything that is free to be moved by the influence of 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 8 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+119
+the wind. The descriptions in the Beaufort Wind Scale found 
+in Table 1 have been found to be particularly useful and are 
+widely used. 
+Wind direction can also be estimated accurately by simply 
+facing the wind. Such estimates should only be provided to 
+the nearest eight points (i.e., north, northeast, east) of the 
+compass. The best estimate is obtained by standing in an 
+open area clear of obstructions. Should this not be possible, 
+estimation errors may be so large that pilots using the 
+information should exercise caution. The direction and speed 
+of low-lying clouds can be an indicator of surface winds but 
+should also be used with caution because of the possibility of 
+wind shear near the surface.
+Pilots who relay reports of winds based on estimation should 
+ensure that the intended user of the information is aware that 
+it is based on estimation so that appropriate precautions can 
+be taken. 
+Estimating Wind Speed
+The speed may be estimated by using the Beaufort Scale 
+of Winds, which relates common effects of the wind and 
+equivalent speeds in knots.
+ 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 9 [pymupdf] ---
+
+120
+MET
+TC AIM	
+April 7, 2011
+Table 1: Beaufort Wind Scale
+Descriptive 
+Term 
+Beaufort 
+Force 
+Speed 
+Range 
+(knots) 
+Knots 
+Average 
+Specification for estimating 
+wind over land 
+Specification for estimating 
+wind over sea (probable wave height in metres*) 
+Calm 
+0 
+Less than 
+1
+Smoke rises vertically 
+Sea is like a mir­ror (0) 
+Light Air 
+1 
+1–3 
+2 
+Direction of wind shown  
+by smoke 
+Ripples with the appearance of scales are 
+formed, but with­ out foam crest (0.1) 
+Light 
+Breeze 
+2 
+4–6 
+5 
+Wind felt on face; leaves 
+rustle; ordinary vane moved 
+by wind 
+Small wavelets, still short but more pro­nounced; 
+crests have a glassy appearance and do not 
+break (0.2 to 0.3) 
+Gentle 
+Breeze 
+3 
+7–10 
+9 
+Leaves and small twigs in 
+constant motion; wind extends 
+light flag 
+Large wavelets; crests begin to break; foam of 
+glassy appearance; perhaps scattered white 
+horses (0.6 to 1) 
+Moderate 
+Breeze 
+4 
+11–16 
+14 
+Raises dust and loose paper; 
+small branches are moved 
+Small waves becoming longer; fairly frequent 
+white horses (1 to 1.5) 
+Fresh 
+Breeze 
+5 
+17–21
+19 
+Small trees in leaf begin to 
+sway; crested wavelets form 
+on inland waters 
+Moderate waves, taking a more pronounced long 
+form; many white horses are formed, chance of 
+some spray 2 to 2.5) 
+Strong 
+Breeze 
+6 
+22–27 
+25 
+Large branches in motion; 
+whistling heard in telephone 
+wires; umbrellas used  
+with difficulty 
+Large waves begin to form; the white foam 
+crests are more extensive everywhere, probably 
+some spray (3 to 4) 
+Near Gale 
+7 
+28–33 
+31 
+Whole trees in motion; 
+inconvenience felt in walking 
+against wind 
+Sea heaps up and white foam from breaking 
+waves begins to be blown in streaks along the 
+direc­tion of the wind (4 to 5.5) 
+Gale
+8
+34–40
+37
+Breaks twigs off trees; 
+generally impedes progress
+Moderately high waves of greater length; edges 
+of crests begin to break into the spindrift; the 
+foam is blown in well-marked streaks along the 
+direction of the wind (5.5 to 7.5)
+Strong 
+Gale
+9
+41–47
+44
+Slight structural damage 
+occurs to roofing shingles,  
+TV antennae, etc.
+High waves; dense streaks of foam along the 
+direction of the wind; crests of waves begin to 
+topple, tumble and roll over; spray may affect 
+visibility (7 to 10)
+Storm
+10
+48–55
+52
+Seldom experienced inland; 
+trees uprooted; considerable 
+structural damage
+Very high waves with long, overhanging crests; 
+the resulting foam, in great patches, is blown in 
+dense white streaks along the direction of the 
+wind; on the whole, the surface of the sea takes 
+on a white appearance; the tumbling of the sea 
+becomes heavy and shock-like; visibility affected 
+(9 to 12.5)
+Violent 
+Storm 
+11
+56–63
+60
+Very rarely experienced; 
+accompanied by  
+widespread damage
+Exceptionally high waves (small and medium 
+sized ships might be lost to the view behind the 
+waves); the sea is completely covered with long 
+white patches of foam lying along the direction 
+of the wind; everywhere the edges of the wave 
+crests are blown into froth; visibility affected 
+(11.5 to 16)
+Hurricane 
+12 
+Above 63 
+The air is filled with foam and spray; sea 
+completely white with driving spray; visibility 
+seriously affected (16+) 
+* Wave height is representative of conditions well away from shore and in deep water when winds of that strength have persisted for an extended period of time. The wave height 
+figure does not give the maximum wave height nor does it take into account the effects of swell, air temperature or currents. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 10 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+121
+3.0	 APPENDICES
+3.1	
+Location of Canadian Weather Centres 
+There are now only two Weather Centres (Aviation Forecast) in Canada and they are located in Edmonton, Alberta, and in 
+Montréal, Quebec.
+3.2	
+Canadian Weather Information
+3.2.1	
+Aviation Forecasts and Charts
+ITEM AND TYPE 
+DESIGNATOR 
+TIME ISSUED 
+TIMES OR PERIODS OF 
+COVERAGE 
+APPLICABLE 
+LEVEL 
+REMARKS 
+Area Forecast 
+Charts (GFA)
+Approximately 
+30 min before 
+the beginning 
+of the forecast 
+period 
+0000Z, 0600Z, 
+1200Z, 1800Z. 
+Each new set of GFA charts 
+replace preceding ones. 
+Below 24 000 ft 
+Graphically depicts forecast 
+weather elements affecting 
+flight at a specific time over a 
+particular area. 
+Aerodrome 
+Forecast (TAF) 
+Approximately 
+30 min before 
+the beginning 
+of the validity 
+period 
+Forecasts are generally issued 
+every 6 hr with validity periods 
+up to a maximum of 30 hr. 
+Issue and update periods may 
+vary—check the CFS. Next 
+issue time is stated at the end 
+of each TAF.
+Surface (includes 
+clouds at levels 
+that can be seen 
+from the surface) 
+Provides expected conditions 
+for LANDING AND TAKEOFF at 
+specific aerodromes. 
+Significant 
+Meteorological 
+Information 
+(SIGMET) WSCN, 
+WCCN, WVCN 
+A short-term weather warning issued when hazardous conditions occur or are expected to occur. 
+Upper Level Wind 
+and Temperature 
+Forecast (FD) 
+0320Z* 
+0330Z* 
+0720Z* 
+1520Z** 
+1530Z** 
+1920Z** 
+0500Z–0900Z 
+0900Z–1800Z 
+1800Z–0500Z 
+1700Z–2100Z 
+2100Z–0600Z 
+0600Z–1700Z 
+  3 000 ft 
+  6 000 ft 
+  9 000 ft 
+12 000 ft 
+18 000 ft 
+Predicts upper winds and 
+temperatures in numerical 
+form at standard levels for a 
+given time period and location. 
+0440Z 
+0440Z 
+0440Z 
+1640Z 
+1640Z 
+1640Z 
+0500Z–0900Z 
+0900Z–1800Z 
+1800Z–0500Z 
+1700Z–2100Z 
+2100Z–0600Z 
+0600Z–1700Z 
+24 000 ft 
+30 000 ft 
+34 000 ft 
+39 000 ft 
+45 000 ft 
+53 000 ft 
+Upper level wind and 
+temperature forecasts are 
+issued by world area forecast 
+centres (WAFC).
+Amended 
+Forecast 
+Forecasts will be amended when significant changes in ceiling or visibility occur, or when freezing 
+precipitation begins, or is expected to occur, although it was not previously predicted. 
+Upper Level 
+Forecast Chart 
+—PROG 
+12 hr before 
+valid time 
+0000Z 
+0600Z  
+1200Z 
+1800Z 
+FL240 
+FL340 
+FL390
+FL450
+Depicts forecast wind and 
+temperatures for the  
+chart level. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 11 [pymupdf] ---
+
+122
+MET
+TC AIM	
+April 7, 2011
+ITEM AND TYPE 
+DESIGNATOR 
+TIME ISSUED 
+TIMES OR PERIODS OF 
+COVERAGE 
+APPLICABLE 
+LEVEL 
+REMARKS 
+Significant 
+Weather Forecast 
+Chart 
+—PROG 
+12 hr before 
+valid time 
+0000Z 
+0600Z 
+1200Z 
+1800Z 
+FL100–FL240  
+FL250–FL630 
+Charts are for a specific 
+flight level range. They 
+indicate surface positions 
+of lows and highs and any 
+significant weather, such as 
+thunderstorms, turbulence and 
+mountain waves, applicable to 
+the chart. 
+* based on upper atmosphere observations taken at 0000Z.
+** based on upper atmosphere observations taken at 1200Z. 
+3.2.2	 Aviation Weather Reports 
+ITEM AND TYPE 
+DESIGNATOR 
+TIME OBSERVED 
+TIME ISSUED 
+REMARKS 
+Aviation Routine 
+Weather Report
+METAR 
+Every hour on 
+the hour
+At once 
+Describes actual weather at a specific location and at a 
+specific time as observed from the ground. 
+Specials are issued when required.  “METAR is not 
+available 24 hours a day at all aerodromes; see CFS for 
+observation program schedule.”
+Pilot Report (PIREP)
+UA
+As reported 
+Observations of actual conditions reported by pilots 
+during flight. 
+Volcanic Ash Report
+FV
+As required 
+At once 
+Describes in graphical format the current and expected 
+ash cloud dispersion and densities at various flight levels.
+3.2.3	 Weather Charts 
+ITEM AND TYPE 
+DESIGNATOR 
+TIME OBSERVED 
+TIME ISSUED 
+REMARKS 
+Surface Weather Chart 
+0000Z 
+0600Z 
+1200Z 
+1800Z 
+2 or 3 hours 
+after 
+observation 
+Analysis of MSL pressure pattern, surface location of 
+fronts, surface precipitation and obstructions to vision 
+based on reports. Surface pressure patterns can be 
+considered as representative of the atmosphere up to 
+3 000 ft. Weather visible from the surface at any level is 
+included. 
+Upper Level Chart - 
+ANAL 
+0000Z 
+1200Z 
+Over 3 hours 
+after 
+observation 
+Charts prepared for following levels:  
+850 mb (1 500 m / 5 000 ft)  
+700 mb (3 000 m / 10 000 ft)  
+500 mb (5 500 m / 18 000 ft)  
+250 mb (10 400 m / 34 000 ft)  
+Charts show reported atmospheric conditions at the 
+pressure levels, such as wind speed and direction, 
+temperatures, and moisture content. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 12 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+123
+3.3	
+Graphic Area Forecast (GFA) 
+3.3.1	
+General 
+The GFA consists of a series of temporally adjusted weather 
+charts, each depicting the most probable meteorological 
+conditions expected to occur below 400 mb (24 000 ft) over a 
+given area at a specified time. The GFA is primarily designed 
+to meet general aviation and regional airline requirements for 
+pre-flight planning in Canada.
+3.3.2	 Issue and Valid Times 
+GFA charts are issued four times daily, approximately 30 min 
+before the beginning of the forecast period. The GFA is issued 
+at approximately 2330, 0530, 1130 and 1730 UTC and is valid 
+at 0000, 0600, 1200 and 1800 UTC respectively. Each issue 
+of the GFA is really a collection of six charts; two charts valid 
+at the beginning of the forecast period, two charts valid six 
+hours into the  forecast period and the final two charts valid 
+twelve hours into the forecast period. Of the two charts valid 
+at each of the three forecast periods, one chart depicts clouds 
+and weather while the other chart depicts icing, turbulence 
+and freezing level. An IFR outlook for an additional twelve-
+hour period will also be included in the final clouds and 
+weather chart.
+3.3.3	 Coverage Area
+There are seven distinct GFA areas, covering the entire 
+CDA, over which Canada is responsible for the provision 
+of ATC services. The following map illustrates the GFA 
+coverage areas.
+3.3.4	 Units of Measure 
+Speeds in the GFA are expressed in knots (kt) and heights in 
+hundreds of feet. Horizontal visibility is measured in statute 
+miles (SM) and all times are stated in Co-ordinated Universal 
+Time (UTC). A nautical-mile (NM) scale bar is included to 
+assist in determining approximate distances on the chart. 
+All heights are measured above sea level (ASL) unless 
+otherwise noted. 
+3.3.5	 Abbreviations and Symbols 
+Only standard meteorological abbreviations are used in the 
+GFA. Symbols used in the GFA are consistent with those 
+found on similar meteorological products already described 
+in the TC AIM, such as significant weather prognostic charts 
+(MET  3.14). The following is a list of common weather 
+symbols that may be found on the GFA. 
+￼
+TS
+– Thunderstorm
+PL
+– Ice Pellets
+FZRA
+– Freezing Rain
+FZDZ
+– Freezing Drizzle
+3.3.6	 Layout 
+Each GFA chart is divided into four parts: title box; legend 
+box; comments box; and weather information section. 
+Weather 
+Information 
+Section 
+Title Box 
+Legend Box 
+Comments Box 
+3.3.7	 Title Box 
+The title box includes the chart name, issuing office four-
+letter identification, name of the GFA region, chart type, the 
+date/time of issue, and the valid date/time of the chart. The 
+title box is found at the upper right corner of the GFA. 
+In the following example, the title box indicates the GFA 
+name (GFACN33) and that it is issued by the Canadian 
+Meteorological Centre in Montréal (CWUL). The GFA region 
+for the sample chart is ONTARIO–QUÉBEC and the type 
+of chart is the clouds and weather chart. The next section 
+indicates the issue time of the GFA chart, which is 1130 UTC 
+on September 17, 1999. The last section states the valid time 
+for the GFA chart which, in this example, is 0000 UTC on 
+September 18, 1999. 
+GFACN33 CWUL 
+REGION
+ONTARIO-QUÉBEC
+CLOUDS AND WEATHER
+NUAGES ET TEMPS 
+ISSUED AT  
+ÉMIS A 
+17/09/1999   1130Z 
+VLD: 
+18/09/1999   0000Z 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 13 [pymupdf] ---
+
+124
+MET
+TC AIM	
+April 7, 2011
+3.3.8	 Legend Box 
+The legend box includes weather symbols that may be used in 
+the weather information part of the GFA chart. It also includes 
+a nautical-mile scale bar to facilitate the determination 
+of distances. Symbols used in the GFA are consistent with 
+those used in a significant weather prognostic chart. In the 
+following example, symbols for thunderstorm (TS), ice pellets 
+(PL), freezing rain (FZRA) and freezing drizzle (FZDZ) are 
+indicated in the legend box. 
+3.3.9	 Comments Box
+The comments box provides information that the weather 
+forecaster considers important (e.g., formation or dissipation 
+of fog, increasing or decreasing visibility). It is also used to 
+describe elements that are difficult to render pictorially or, 
+if added to the depiction, would cause the chart to become 
+cluttered (e.g., light icing). The standard phrases “HGTS ASL 
+UNLESS NOTED” and “CB TCU AND ACC IMPLY SIG 
+TURBC AND ICG. CB IMPLIES LLWS” are also included 
+in the comments box. An IFR outlook for an additional 12‑hr 
+period is included in the comments box of the 12‑hr GFA 
+clouds and weather chart. 
+COMMENTS/COMMENTAIRES 
+1. FG/BR DSIPTG AFT 14Z 
+2. SC CIGS BECMG SCT AFT 15Z 
+HGTS ASL UNLESS NOTED CB TCU AND ACC IMPLY SIG TURBC 
+AND ICG. CB IMPLIES LLWS 
+￼
+IFR OTLK
+IFR CIG/RA/BR S STLAWRC VLY. LCL IFR IN ONSHR/UPSLP NWLY 
+FLO OFF JMSBA AND HSNBA.
+In this example, the forecaster has added two comments. The 
+first indicates that the Fog/ Mist will dissipate after 1400 UTC. 
+The second comment advises that stratocumulus ceilings will 
+become scattered after 1500 UTC. 
+The comments box of the 12-hr clouds and weather GFA 
+chart also includes an IFR outlook for an additional 12-hr 
+period in the lower section of the box. The IFR outlook is 
+always general in nature, indicating the main areas where 
+IFR weather is expected, the cause for the IFR weather and 
+any associated weather hazards. In the example given, IFR 
+conditions caused by low ceilings (CIG), rain (RA) and mist 
+(BR) south of the St. Lawrence Valley are forecast. Also, 
+local IFR conditions are forecast because of an onshore 
+(ONSHR) and upslope (UPSLP) northwesterly flow of air 
+from James Bay (JAMSBA) and Hudson’s Bay (HSNBA).
+For meteorological purposes, the IFR outlook is based on 
+the following: 
+CATEGORY
+CEILING
+VISIBILITY 
+IFR 
+less than 1 000 ft AGL
+and/or less than 3 SM 
+MVFR
+between 1 000 ft and 
+3 000 ft AGL
+and/or
+between 
+3 and 5 SM
+VFR 
+more than 3 000 ft AGL
+and
+more than 5 SM 
+3.3.10	 Weather Information 
+The weather information part of the chart depicts either a 
+forecast of the clouds and weather conditions or a forecast 
+of the icing, turbulence and freezing level conditions for a 
+specified time. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 14 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+125
+3.3.11	 Clouds and Weather Chart
+￼The GFA clouds and weather chart provides a forecast of 
+cloud layers and/or surface-based phenomena, visibility, 
+weather and obstructions to vision at the valid time of 
+that particular chart. Lines joining points of equal surface 
+pressure (isobars) are depicted at 4‑mb intervals. In 
+addition, relevant synoptic features that are responsible for 
+the portrayed weather are also depicted, with an indication 
+of their speed and direction of movement at the valid time. 
+(a) Synoptic Features: The motion of synoptic features when 
+the speed of movement is forecast to be 5 KT or more will 
+be indicated by an arrow and a speed value. For speeds 
+less than 5 KT, the letters QS (quasi‑stationary) are used. 
+A low‑pressure centre moving eastward at 15 KT with an 
+associated cold front moving southeast at 10 KT would be 
+indicated as follows:
+(b) Clouds: The bases and tops of forecast clouds between the 
+surface and 24 000 ft ASL will be indicated on the GFA 
+clouds and weather chart. The tops of convective clouds 
+(i.e. TCU, ACC, CB) are indicated, even if they extend 
+above 24 000 ft ASL. Cirrus clouds are not depicted on 
+the chart. The cloud type will be indicated if considered 
+significant; however, convective clouds, such as CU, 
+TCU, ACC and CB, will always be stated if forecast to 
+be present.
+ 
+A scalloped border encloses organized areas of clouds 
+where the sky condition is either broken (BKN) or 
+overcast (OVC). An organized area of broken cumulus 
+clouds based at 2 000 ft ASL with tops at 8 000 ft ASL 
+would be indicated as follows:
+ 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 15 [pymupdf] ---
+
+126
+MET
+TC AIM	
+April 7, 2011
+ 
+Where organized areas of clouds are not forecast and the 
+visibility is expected to be greater than 6 SM, a scalloped 
+border is not used. In these areas, the sky condition is 
+stated using the terms SKC, FEW or SCT. In the following 
+example, unorganized scattered clouds are forecast based 
+at 3 000 ft ASL with tops at 5 000 ft ASL: 
+SCT 50
+30
+ 
+When multiple cloud layers are forecast, the amount of 
+cloud at each layer is based on the amount of cloud at that 
+level, not on the summation amount. The bases and tops of 
+each layer are indicated. For instance, a scattered layer of 
+cumulus cloud based at 3 000 ft ASL with tops at 5 000 ft 
+ASL and a higher overcast layer of altostratus cloud based 
+at 10 000 ft ASL with tops at 13 000 ft ASL would be 
+indicated as follows: 
+ 
+All heights are indicated in hundreds of feet ASL (2 means 
+200 ft, 45 means 4 500 ft, etc.) unless otherwise specified. 
+Heights above ground level (AGL) are indicated by the 
+abbreviation CIG (e.g. ST CIGS 5–10  AGL). A note to 
+this effect is included in the comments box in the lower 
+right‑hand corner of the chart. 
+(c) Surface‑based 
+Layers: 
+The 
+abbreviation 
+OBSCD 
+(obscured) is used to describe surface‑based layers. The 
+vertical visibility into surface‑based layers is measured 
+in hundreds of feet AGL. Local obscured ceilings with a 
+vertical visibility of between 300 and 500 ft AGL would 
+be indicated as follows: 
+LCL OBSCD CIG 3–5 AGL
+(d) Visibility: The forecast visibility is measured in statute 
+miles (SM). When the visibility is expected to be greater 
+than 6 SM, it is indicated as P6SM. A forecast visibility 
+that is expected to vary between 2 and 4 SM with light 
+rain showers would be indicated as: 
+2–4SM ‑SHRA
+ (e) Weather and Obstructions to Vision: Forecast weather 
+is always included immediately after the visibility. 
+Obstructions to vision are only mentioned when the 
+visibility is forecast to be 6 SM or less (e.g. 2–4SM –RA 
+BR). Only standard abbreviations are used to describe 
+weather and obstructions to vision. Areas of showery 
+or intermittent precipitation are shown as hatched areas 
+enclosed by a dashed green line. Areas of continuous 
+precipitation are shown as stippled areas enclosed by 
+a solid green line. Areas of obstruction to vision not 
+associated with precipitation, where visibility is 6  SM 
+or less, are enclosed by a dashed orange line. Areas of 
+freezing precipitation are depicted in red and enclosed by 
+a solid red line. 
+ 
+Weather and obstructions to vision in the GFA may 
+include spatial qualifiers, which describe the coverage of 
+the depicted meteorological phenomena.
+Convective clouds and showers: 
+Abbreviation 
+Description 
+Spatial Coverage 
+ISOLD 
+Isolated 
+Less than 25% 
+SCT 
+Scattered 
+25–50% 
+NMRS 
+Numerous 
+Greater than 50% 
+ 
+Non‑convective clouds and precipitation, low stratus 
+ceilings, precipitation ceilings, icing, turbulence, and 
+restrictions to visibility: 
+Abbreviation 
+Description 
+Spatial Coverage 
+LCL 
+Local 
+Less than 25% 
+PTCHY 
+Patchy 
+25–50% 
+XTNSV 
+Extensive 
+Greater than 50% 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 16 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+127
+(f) Isobars: Isobars, which are lines joining points of equal 
+mean sea level (MSL) pressure, are depicted on the GFA 
+clouds and weather chart. Isobars are drawn at 4‑mb 
+intervals from a reference value of 1 000 mb.
+ g)  Surface Winds: The speed and direction of forecast surface 
+winds with a sustained speed of at least 20 kt are indicated 
+by wind barbs and an associated wind-speed value. When 
+accompanied by strong gusts, mean sustained winds of 
+less than 20 kt may also be included, at the forecaster’s 
+discretion, if moderate mechanical turbulence is expected 
+to occur as a result of the wind gusts. Wind gusts are 
+indicated by the letter “G,” followed by the peak gust speed 
+in knots (kt). In the following example, the surface wind 
+is forecast to be from the west (270˚ true) with a speed of 
+25 kt and a peak gust speed of 35 kt. 
+3.3.12	 Icing, Turbulence and Freezing Level Chart
+The GFA icing, turbulence and freezing level chart depicts 
+forecast areas of icing and turbulence as well as the expected 
+freezing level at a specific time. Included on the chart are the 
+type, intensity, bases and tops for each icing and turbulence 
+area. Surface synoptic features such as fronts and pressure 
+centres are also shown. This chart is to be used in conjunction 
+with the associated GFA clouds and weather chart issued for 
+the same valid period. 
+(a) Icing: Icing is depicted whenever moderate or severe 
+icing is forecast for the coverage area. The bases and tops 
+of each icing layer, measured in hundreds of feet above 
+mean sea level, as well as the type of icing [e.g., “RIME,” 
+“MXD” (mixed), “CLR” (clear)] will be indicated. Areas 
+of light icing are described in the comments box. An area 
+of moderate mixed icing based at 2 000 ft ASL with a top 
+of 13 000 ft ASL would be indicted as follows: 
+￼
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 17 [pymupdf] ---
+
+128
+MET
+TC AIM	
+April 7, 2011
+￼ If icing is expected to be present during only part of the 
+forecast period covered by the chart, the time of occurrence 
+of the icing is indicated in the comments box.
+(b) Turbulence: Turbulence is depicted whenever moderate 
+or severe turbulence is forecast for the coverage area. 
+The base and top of each turbulence layer is measured 
+in hundreds of feet ASL. If the turbulence is due to 
+mechanical turbulence, low‑level wind shear, lee/
+mountain waves, a significant low‑level jet or is in clear 
+air, an abbreviation indicating the cause of the turbulence 
+will be included (e.g., MECH, LLWS, LEE WV, LLJ 
+or CAT). The following example indicates an area of 
+moderate clear air turbulence (CAT) based at 8  000  ft 
+ASL with a top at 20 000 ft ASL. 
+￼
+(c) Freezing Level: Freezing level contours are indicated on the 
+icing, turbulence and freezing level chart by dashed lines. 
+The height of the freezing level is measured above sea 
+level and the contour lines for the freezing level will be at 
+2 500‑ft intervals, starting at the surface. Modifications 
+to the freezing level, such as above freezing layers aloft 
+and temporal changes, are explained in the comments box 
+for that chart. 
+￼
+3.3.13	 GFA Amendments 
+The GFA is automatically amended by AIRMET bulletins 
+whenever weather conditions that are considered significant 
+to aviation have not been forecast and subsequently occur, 
+or when they have been forecast but do not occur. Each 
+AIRMET  will indicate which GFA is being amended. 
+In addition, the GFA is automatically amended by 
+SIGMET bulletins, even though it is not explicitly stated in 
+the SIGMET itself.
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 18 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+129
+3.3.14	 GFA Corrections 
+The GFA will be re‑issued in the event that one or more of 
+the original GFA charts contains a significant error which, if 
+left uncorrected, could result in an erroneous interpretation 
+of the GFA. In this event, only the erroneous chart(s) is 
+corrected and re­issued with an appropriate explanation in the 
+comments box. 
+When re‑issued, the correction code “CCA” is added to the 
+first line of the title box to indicate the first correction, “CCB” 
+for the second, “CCC” for the third, etc.
+ 
+GFACN33 CWUL CCA
+REGION
+ONTARIO-QUÉBEC
+CLOUDS AND WEATHER
+NUAGES ET TEMPS 
+ISSUED AT  
+ÉMIS A 
+17/09/1999   1211Z 
+VLD: 
+17/09/1999   1200Z 
+3.4	
+AIRMET 
+3.4.1	
+Definition 
+An AIRMET  is a short‑term weather advisory intended 
+primarily for aircraft in flight, to notify pilots of potentially 
+hazardous weather conditions not described in the current 
+graphic area forecast (GFA) and not requiring a SIGMET. 
+Its purposes are to ensure dissemination of significant 
+meteorological changes to pilots after briefing or departure 
+and to automatically amend the GFA. 
+3.4.2	 Criteria 
+The criteria for issuing an AIRMET are the unforeseen 
+development, dissipation or non­occurrence of forecast: 
+(a) IMC conditions (broken or overcast cloud condition at less 
+than 1 000 ft. AGL and/ or visibility less than 3 SM); 
+(b) freezing precipitation (not requiring a SIGMET); 
+(c) moderate icing; 
+(d) moderate turbulence; 
+(e) thunderstorms (isolated as opposed to a line); 
+(f) the surface mean wind over a large area increases to 
+20 KT. or more, or an increase in gusts to 30 KT. or more, 
+when no winds were originally forecast; or 
+(g) the difference between the forecast and observed wind 
+direction is greater than 60˚. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 19 [pymupdf] ---
+
+130
+MET
+TC AIM	
+April 7, 2011
+3.4.3	 Validity 
+An AIRMET is valid upon receipt until it is updated or cancelled. It will also be superseded by the issue of the next regular 
+GFA. When two or more phenomena requiring separate AIRMETs occur, separate AIRMETs with different alphanumeric 
+identifiers (e.g., A1 for the first phenomenon, and B1 for the second) will be issued by the responsible weather centre. An 
+alphanumeric identifier, such as A2 or B2, would indicate that a previously issued AIRMET (A1 or B1) had been amended. 
+AIRMETs will be worded in abbreviated plain English using standard abbreviations. Units of measure will be stated.
+EXAMPLES 
+DECODE OF EXAMPLES 
+WACN34 CYQX 200720 AIRMET A1 ISSUED 
+AT 0720Z CYQX AMEND GFACN34 CWUL 
+200530 ISSUE 
+AIRMET Header for Newfoundland Weather Centre, time 0720 UTC on the 
+20th of the month. AIRMET A1 issued at 0720 UTC by the Newfoundland 
+Weather Centre, which amends GFACN34 issued at 0530 UTC. 
+WTN AREA /4607N06441W/MONCTON— 
+/4428N06831W/BANGOR— /4459N06455W/
+GREENWOOD— /4607N06441W/MONCTON 
+Within an area bounded by co‑ordinates/Lat: 46˚07’N Long: 64˚41’W 
+(Moncton) to/Lat: 44˚28’N Long: 68˚31’W (Bangor) to/Lat: 44˚59’N Long: 
+64˚55’W (Greenwood) to/Lat: 46˚07’N Long: 64˚41’W (Moncton) 
+DC9 RPRTD MDT RIME ICG IN FZDZ AT 07Z. 
+FZDZ XPCD TO CONT UNCHGD TO 14Z. 
+A DC9 aircraft reported moderate rime icing in freezing drizzle at 0700 UTC. 
+The freezing drizzle is expected to continue unchanged until 1400 UTC. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 20 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+131
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 21 [pymupdf] ---
+
+132
+MET
+TC AIM	
+April 7, 2011
+3.5	
+Meteorological Reference Points Map
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 22 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+133
+The Meteorological Reference Points Map specifies locations that may be used in SIGMET or AIRMET, in addition to 
+latitude and longitude co-ordinates, to describe the areal coverage of weather phenomena 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 23 [pymupdf] ---
+
+134
+MET
+TC AIM	
+April 7, 2011
+3.6	
+Abbreviations – Aviation Forecasts 
+CONTRACTION
+PLAIN LANGUAGE
+ABV
+above
+ACCAS
+altocumulus castellanus
+ACRS 
+across 
+ACSL 
+standing lenticular altocumulus
+ACT 
+active 
+AFT 
+after 
+AFL 
+above freezing layer 
+AHD 
+ahead 
+ALF 
+aloft 
+ALG 
+along 
+ALT 
+altitude 
+AIRMS 
+air mass 
+APCH 
+approach 
+APCHG 
+approaching 
+ASL 
+above sea level 
+AWOS
+Automated Weather Observation 
+System
+BECMG 
+becoming 
+BFR 
+before 
+BGN 
+begin 
+BGNG 
+beginning 
+BHND 
+behind 
+BKN 
+broken 
+BL 
+blowing 
+BLDG 
+building 
+BLO 
+below 
+BLZD 
+blizzard 
+BDRY 
+boundary 
+BR 
+mist 
+BRF 
+brief 
+BRFLY 
+briefly 
+BRKS 
+breaks 
+BTN 
+between 
+CAT 
+clear air turbulence 
+CAVOK 
+ceiling and visibility OK 
+CB 
+cumulonimbus 
+CIG 
+ceiling 
+CLD 
+cloud 
+CLR 
+clear 
+CONTRACTION
+PLAIN LANGUAGE
+CLRG 
+clearing 
+CNTR 
+centre 
+CNTRD 
+centred 
+CONDS 
+conditions 
+COTRAILS
+condensation trails
+CONTUS 
+continuous 
+CONTG 
+continuing 
+CST 
+coast 
+CU 
+cumulus 
+DCRG 
+decreasing 
+DEG 
+degree 
+DFUS 
+diffuse 
+DIST 
+distant 
+DNS 
+dense 
+DNSLP 
+downslope 
+DP 
+deep 
+DPNG 
+deepening 
+DRFTG 
+drifting 
+DURG
+during
+DVLPG
+developing
+DZ
+drizzle
+E
+east
+ELSW
+elsewhere
+ELY
+easterly
+EMBD
+embed
+ENDG 
+ending 
+ENTR 
+entire 
+FCST 
+forecast 
+FEW 
+few clouds 
+FG 
+fog 
+FILG 
+filling 
+FLWD 
+followed 
+FLWG 
+following 
+FM 
+from 
+FNT 
+front 
+FRQ 
+frequent 
+FZLVL 
+freezing level 
+FROIN 
+frost on indicator 
+FROPA 
+frontal passage 
+FRQ 
+frequent 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 24 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+135
+CONTRACTION
+PLAIN LANGUAGE
+FT 
+feet, foot 
+FU 
+smoke 
+FZ 
+freezing 
+GND 
+ground 
+GRAD 
+gradient 
+GRDLY 
+gradually 
+HGT 
+height 
+HI 
+high 
+HLTP 
+hilltop 
+HND 
+hundred 
+HR 
+hour 
+HVY 
+heavy 
+ICG 
+icing 
+ICGIC 
+icing in cloud 
+ICGIP 
+icing in precipitation 
+IMDTLY 
+immediately 
+INCRG 
+increasing 
+INDEF 
+indefinite 
+INSTBY 
+instability 
+INTMT 
+intermittent 
+INTS 
+intense 
+INTSFY 
+intensify 
+ISLD 
+island 
+ISOL 
+isolate(d) 
+KT 
+knot(s) 
+LCL 
+local 
+LFTG 
+lifting 
+LGT 
+light 
+LIFR 
+low IFR 
+LK 
+lake 
+LLJ 
+low level jet stream 
+LLWS 
+low level wind shear 
+LN
+line
+LO
+low
+LTL
+little
+LVL
+level
+LWIS
+limited weather information system
+LWR
+lower
+LWRG
+lowering
+LYR 
+layer 
+CONTRACTION
+PLAIN LANGUAGE
+MDFYD 
+modified 
+MDT 
+moderate 
+MI 
+shallow 
+MID 
+middle 
+MOVG 
+moving 
+MPH 
+miles per hour 
+MRNG 
+morning 
+MRTM 
+maritime 
+MSTR 
+moisture 
+MTS 
+mountains 
+MVFR 
+marginal VFR 
+MXD 
+mixed 
+MXG 
+mixing 
+N 
+north 
+NE 
+northeast 
+NELY 
+northeasterly 
+NGT 
+night 
+NLY 
+northerly 
+NM 
+nautical mile(s) 
+NMRS 
+numerous 
+NR 
+near 
+NRLY 
+nearly 
+NSW 
+no significant weather 
+NW 
+northwest 
+NWLY 
+northwesterly 
+OBSC 
+obscure(d) 
+OCLD 
+occlude 
+OCLDG 
+occluding 
+OCLN 
+occlusion 
+OCNL 
+occasional 
+OCNLY 
+occasionally 
+OFSHR 
+offshore 
+ONSHR 
+onshore 
+ORGPHC 
+orographic 
+OTLK 
+outlook 
+OTWZ 
+otherwise 
+OVC 
+overcast 
+OVR 
+over 
+OVRNG 
+overrunning 
+PCPN 
+precipitation 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 25 [pymupdf] ---
+
+136
+MET
+TC AIM	
+April 7, 2011
+CONTRACTION
+PLAIN LANGUAGE
+PD 
+period 
+PL
+ice pellets
+PRECDD 
+preceded 
+PRECDS 
+precedes 
+PRES 
+pressure 
+PROG 
+prognostic, prognosis 
+PRSTG 
+persisting 
+PSG 
+passage, passing 
+PSN 
+position 
+PTCHY 
+patchy 
+PTLY 
+partly 
+RA
+rain
+RDG 
+ridge 
+RFRMG 
+reforming 
+RGN 
+region 
+RMNG 
+remaining 
+RPDLY 
+rapidly 
+RPRT 
+report 
+RSG 
+rising 
+RUF 
+rough 
+RVR 
+river 
+S 
+south 
+SCT 
+scattered 
+SCTR 
+sector 
+SE 
+southeast 
+SELY 
+southeasterly 
+SFC 
+surface 
+SH 
+shower 
+SHFT 
+shift 
+SHFTG 
+shifting 
+SHLW 
+shallow 
+SKC 
+sky clear 
+SLO
+slow
+SLOLY
+slowly
+SLY 
+southerly
+SM
+statute mile(s)
+SML
+small
+SN
+snow
+SNRS
+sunrise
+SNST
+sunset
+CONTRACTION
+PLAIN LANGUAGE
+SPECI
+special
+SPRDG
+spreading
+SQ
+squall
+STBL
+stable
+STG
+strong
+STGTN
+strengthen
+STNRY
+stationary
+SEV
+severe
+SVRL
+several
+SW
+southwest
+SWLY
+southwesterly
+SXN
+section
+SYS
+system
+T
+temperature
+TCU
+towering cumulus
+TEMPO
+temporary
+THK
+thick
+THKNG
+thickening
+THN
+thin
+THNC
+thence
+THNG
+thinning
+THRU 
+through
+THRUT
+throughout
+THSD
+thousand
+TILL
+until
+TRML
+terminal
+TROF
+trough
+TROWAL
+trough of warm air aloft
+TRRN
+terrain
+TS
+thunderstorm 
+TURB
+turbulence 
+TWD 
+toward 
+UNSTBL 
+unstable 
+UPR 
+upper 
+UPSLP 
+upslope 
+UTC 
+co‑ordinated universal time
+VC 
+vicinity 
+VLY 
+valley 
+VRB 
+variable 
+VIS 
+visibility 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 26 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+137
+CONTRACTION
+PLAIN LANGUAGE
+VV 
+vertical visibility 
+W 
+west 
+WDLY 
+widely 
+WK 
+weak 
+WLY 
+westerly 
+WND 
+wind 
+WRM 
+warm 
+WS 
+wind shear 
+WV 
+wave 
+WX 
+weather 
+XCP 
+except 
+XT 
+extend 
+XTDG 
+extending 
+XTRM 
+extreme 
+XTSV 
+extensive 
+Z 
+ZULU (or UTC) 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 27 [pymupdf] ---
+
+138
+MET
+TC AIM	
+April 7, 2011
+3.7	
+Turbulence Reporting Criteria Table
+INTENSITY 
+AIRCRAFT REACTION 
+REACTION INSIDE AIRCRAFT 
+LIGHT 
+Turbulence that momentarily causes slight, erratic changes in 
+altitude and/or attitude (pitch, roll, yaw).  
+Report as “Light Turbulence”. 
+OR
+Turbulence that causes slight, rapid and somewhat rhythmic 
+bumpiness without appreciable changes in altitude or attitude. 
+Report as “Light Chop”. 
+Occupants may feel a slight strain 
+against seat belts or shoulder straps. 
+Unsecured objects may be displaced 
+slightly. Food service may be 
+conducted and little or no difficulty is 
+encountered in walking. 
+MODERATE 
+Turbulence that is similar to Light Turbulence but of greater 
+intensity. Changes in altitude and/or attitude occur but the aircraft 
+remains in positive control at all times. It usually causes variations 
+in indicated airspeed. Report as “Moderate Turbulence”. 
+OR
+Turbulence that is similar to Light Chop but of greater intensity. It 
+causes rapid bumps or jolts without appreciable changes in aircraft 
+altitude or attitude. Report as “Moderate Chop”. 
+Occupants feel definite strains 
+against seat belts or shoulder straps. 
+Unsecured objects are dislodged.  
+Food service and walking are difficult. 
+SEVERE 
+Turbulence that causes large, abrupt changes in altitude and/or 
+attitude. It usually causes large variations in indicated airspeed. 
+Aircraft may be momentarily out of control.  
+Report as “Severe Turbulence”. 
+Occupants are forced violently 
+against seat belts or shoulder straps. 
+Unsecured objects are tossed about. 
+Food service and walking impossible. 
+NOTES 1: Occasional: 
+Less than 1/3 of the time.
+Intermittent: 1/3 to 2/3. 
+Continuous: 
+More than 2/3. 
+ 
+2: Pilots should report location(s), time (UTC), 
+ 
+ 
+intensity, whether in or near clouds, altitude, type of aircraft and, when applicable, duration of turbulence. Duration 
+may be based on time between two locations or over a single location. All locations should be readily identifiable. 
+ 
+Examples 
+ 
+ 
+1. 
+Over REGINA 1232Z, moderate turbulence, in cloud FL310, B737. 
+  
+2. 
+From 50 NM EAST of WINNIPEG to 30 NM WEST of Brandon 1210 to 1250Z occasional moderate chop, 
+FL330, AIRBUS. 
+ 
+3: High level turbulence (normally above 15  000  feet ASL) not associated with cumuloform clouds, including 
+thunderstorms, should be reported as CAT (clear air turbulence) preceded by the appropriate intensity, or light or 
+moderate chop. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 28 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+139
+3.8	
+Aerodrome Forecast Locations
+Artic
+Ocean
+Artic
+Ocean
+Atlantic
+Ocean
+Atlantic
+Ocean
+Hudson
+Bay
+Hudson
+Bay
+Provincial Boundary
+International Boundary
+24-hour forecast service is mandatory
+only at international airports.
+AERODROME FORECAST
+INDICATES ADVISORY
+INDICATES 24-HOUR FORECAST
+INDICATES 30-HOUR FORECAST
+INDICATES SEASONAL 24-HOUR FORECAST
+3.9	
+Aerodrome Forecast – TAF 
+3.9.1	
+General
+TAF is the international meteorological code for an aerodrome 
+forecast, which is a description of the most probable weather 
+conditions expected to occur at an aerodrome, together with 
+their most probable time of occurrence. It is designed to meet 
+the pre-flight and in-flight requirements of flight operations. 
+The abbreviations of expected weather conditions will follow 
+the same form and order of the METAR (see MET 3.15), and 
+will have the same meaning.
+TAFs are intended to relate to weather conditions for 
+flight operations within 5 NM of the centre of the runway 
+complex, depending on local terrain. A regular and complete 
+observation program that meets Environment Canada 
+standards is a prerequisite for the production of a TAF. 
+Aerodrome advisories are issued when this observation 
+program prerequisite cannot be completely satisfied.
+Aerodrome 
+advisories 
+are 
+identified 
+by 
+the 
+word 
+“ADVISORY” appearing after the date/time group, followed 
+by one of the qualifying reasons listed below. Advisories are 
+formatted in the same manner as the TAF.
+OFFSITE: The advisory is based on an observation that is not 
+taken at or near the airport. In normal situations, an observation 
+is considered representative of the specific weather conditions 
+at the aerodrome if it is taken within 1.6 NM (3 km) of the 
+geometric centre of the runway complex. “OFFSITE” is added 
+after the word “ADVISORY,” followed by one space, if an 
+observation is not considered representative. It is intended to 
+indicate to the users that the observations do not necessarily 
+reflect the actual conditions at the aerodrome.
+In cases where the 1.6 NM (3 km) criterion does not apply 
+because of local characteristics, the representativeness of 
+the observations shall be determined and approved by the 
+Regional Director of Environmental Services at Environment 
+Canada.
+OBS INCOMPLETE or NO SPECI: The advisory is based 
+on incomplete data, either because the observations could 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 29 [pymupdf] ---
+
+140
+MET
+TC AIM	
+April 7, 2011
+not be completed, or the aerodrome does not have an 
+on-going weather watch in order to produce SPECIs. “OBS 
+INCOMPLETE” or “NO SPECI” shall be added after the 
+word “ADVISORY,” followed by one space.
+3.9.2	 National Variations
+As with the METAR code, even though TAF is an international 
+code, there are national variations. For example, “CAVOK” 
+is not authorized for use in Canadian TAFs, while “RMK” 
+is used, but is not part of the international code. A detailed 
+account of the differences that Canada has filed with the 
+World Meteorological Organization (WMO) may be found 
+in the WMO Manual on Codes, Volume II, Regional Codes 
+and National Coding Practices (No.  306). (See MET  1.1.7 
+for ordering information and MET 1.1.8 for differences from 
+ICAO Annex 3.)
+ 3.9.3	 Sample Message
+TAF CYXE 281139Z 2812/2912 24010G25KT 
+WS011/ 27050KT 3SM –SN BKN010 OVC040 
+TEMPO 2818/2901 1 1/2SM –SN BLSN BKN008 
+PROB30 2820/2822 1/2SM SN VV005 FM290130Z 
+280010KT 5SM –SN BKN020 BECMG 2906/2908 
+000000KT P6SM SKC RMK NXT FCST BY 281800Z
+(a) Sample 
+Message 
+Decoded: 
+Aerodrome 
+Forecast; 
+Saskatoon, Saskatchewan; issued on the 28th day of the 
+month at 1139Z; covers the period from the 28th day of the 
+month at 1200Z  to the 29th day of the month at 1200Z; 
+surface wind 240° true at 10 kt, gusting to 25 kt; wind shear 
+is forecast to exist in the layer from the surface to 1 100 
+ft AGL, with the wind at the shear height of 270° true at 
+50 kt; forecast prevailing visibility is 3 SM in light snow; 
+forecast cloud layers are broken at 1 000 ft and overcast at 
+4 000 ft; between 1800Z on the 28th  day and 0100Z on the 
+29th day there will be a temporary change to the prevailing 
+visibility to 1 1/2 SM in light snow and moderate blowing 
+snow with a broken cloud layer at 800 ft; there is a 30% 
+probability between 2000Z and 2200Z on the 28th day that 
+the prevailing visibility will be 1/2 SM in moderate snow 
+and create an obscuring phenomena, resulting in a vertical 
+visibility of 500 ft; at 0130Z on the 29th day there will be 
+a permanent change, the wind is forecast to be 280° true 
+at 10 kt with a prevailing visibility of 5 SM in light snow 
+and a broken cloud layer at 2 000 ft; between 0600Z and 
+0800Z on the 29th day there will be a gradual change in 
+the weather to calm winds and a forecast visibility greater 
+than 6 SM, and the sky will be clear of clouds; Remarks: 
+the next routine aerodrome forecast for this site will be 
+issued by 1800Z on the 28th day.
+(b)  Report Type: The code name “TAF” is given in the first 
+line of text. It may be followed by “AMD” for amended or 
+corrected forecasts.
+(c)  Location Indicator: A four-letter ICAO location indicator 
+is used, as in the METAR.
+(d)  Date/Time of Origin: As with the METAR format, the date 
+(day of the month) and time (UTC) of origin are included 
+in all forecasts. TAFs are issued approximately 30 min 
+before the validity period. Some forecasts have update 
+cycles as frequent as every three hours; however, the next 
+issue time will always be indicated in the “Remarks” 
+section.
+(e)  Period of Validity: The period of validity for the TAF 
+is indicated by two four-digit date/time groups; the first 
+four‑digit group indicates the start date and time of the 
+TAF, and the second four-digit group indicates the end 
+date and time of the TAF. A TAF is considered to be valid 
+from the moment it is issued (e.g. a TAF with an indicated 
+period of validity from 1100Z to 2300Z that was issued 
+at 1040Z is considered to be valid from 1040Z) until it 
+is amended; until the next scheduled TAF for the same 
+aerodrome is issued; or until the period of validity ends 
+and no new TAF has been issued. The maximum period 
+of validity for a TAF is 30 hr; however, some TAFs have 
+staggered issue times and more frequent update cycles, 
+which affects their periods of validity.
+(f)  Wind: This group forecasts the 2-min mean wind direction 
+and speed to the nearest 10° true, and speed to the nearest 
+whole knot. “KT” is used to indicate the speed units. If the 
+maximum gust speed is forecast to exceed the mean speed 
+by 10 kt or more, the letter G and the value of the gust 
+speed, in knots, is added between the mean wind and the 
+unit indicator (KT). “VRB” is normally coded for variable 
+direction only if the wind speed is 3 kt or less; however, it 
+may also be coded with higher speeds when it is impossible 
+to forecast a single direction (e.g. when a thunderstorm 
+passes). A north wind of 20 kt would be coded as 36020KT, 
+while calm wind is coded as “00000KT.”
+(g)  Low-Level Wind Shear: This group is used if the forecaster 
+has strong evidence to expect significant, non-convective 
+wind shear that could adversely affect aircraft operation 
+within 1 500 ft AGL over the aerodrome. The height of the 
+top of the shear layer (in hundreds of feet AGL) is given, 
+followed by the forecast wind speed and direction at that 
+height.
+ 
+While the main effect of turbulence is related to erratic 
+changes in altitude or attitude of the aircraft, or both, the 
+main effect of wind shear is the rapid gain or, more critical, 
+loss of airspeed. Therefore, for forecasting purposes, any 
+cases of strong, non-convective low-level wind shear 
+within 1 500 ft AGL will be labelled as “WS.”
+ 
+To a large extent, wind shear is an element that, for the 
+time being, cannot be satisfactorily observed from the 
+ground. As a result, aircraft observations and radiosonde 
+reports represent the only available evidence. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 30 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+141
+ 
+However, the following guidelines are used to establish 
+whether significant non-convective wind shear hazardous 
+to aircraft exists:
+(i)  vector magnitude exceeding 25 kt within 500 ft 
+AGL;
+(ii)  vector magnitude exceeding 40 kt within 1 000 ft 
+AGL;
+(iii)  vector magnitude exceeding 50 kt within 1 500 ft 
+AGL;
+(iv)  a pilot report of loss or gain of IAS of 20 kt or more 
+within 1 500 ft AGL.
+(h)  Prevailing Visibility: The horizontal prevailing visibility 
+is indicated in statute miles and fractions up to 3 SM, 
+then in whole miles up to 6 SM. Visibilities greater than 
+6 SM are indicated as P6SM. The letters “SM” are added, 
+without a space, to each forecast visibility, to identify the 
+unit.
+(i) 	Significant Weather: Forecast significant weather may 
+be decoded using the list of significant weather given in 
+the “WMO Code, Table 4678” (MET 3.15.3). Intensity 
+and proximity qualifiers, descriptors, precipitation, 
+obscuration and other phenomena are included as 
+required. A maximum of three significant weather groups 
+is allowed per forecast period. If more than one group 
+is used, they are considered one entity. When one of the 
+significant weather groups is forecast to change, all the 
+significant weather groups that will apply after the change 
+are indicated following the change group. Details on the 
+specific effects of change groups on significant weather 
+will be addressed under the change group headings.
+NOTE: The meaning of the proximity qualifier, vicinity 
+(VC), in the TAF code differs slightly from that in 
+the METAR. In the METAR code, “VC” means 
+elements observed within 5 mi., but not at the station. 
+In the TAF code, “VC” means between 5 and 10 NM 
+from the centre of the runway complex. 
+(j)  Sky Condition: Sky condition is decoded as in a METAR. 
+Possible codes for sky cover amounts are SKC, FEW, SCT, 
+BKN, OVC and VV.
+ 
+In case of a significant change in a cloud layer, as forecast 
+using “BECMG” or “TEMPO”, the entire cloud group, 
+including those cloud layers not expected to change, shall 
+be repeated.
+ 
+CB layers are the only forecast layers to have cloud type 
+identified, e.g. “BKN040CB.”
+(k)  Change Groups: In all change groups, multiple elements 
+within a significant weather or sky condition group, or 
+both, are considered as single entities for the purposes 
+of revising their elements, i.e. a forecast of “SCT030 
+BKN050 OVC080....change indicator....BKN050” would 
+indicate that there is only a single cloud layer forecast 
+after the change indicator, and the other three cloud layers 
+forecast prior to the change indicator will no longer exist.
+ 
+FM—Permanent Change Group (Rapid): FM is the 
+abbreviation for “from.” It is used for a permanent 
+change to the forecast that will occur rapidly. All forecast 
+conditions given before this group are superseded by the 
+conditions indicated after the group. In other words, a 
+complete forecast will follow and all elements must be 
+indicated, including those for which no change is forecast. 
+The time group represents hours and minutes in UTC.
+ 
+Example:  “FM280945” would decode as the beginning of 
+a new part period forecast from the 28th day of the month 
+at 0945Z.
+NOTE: Where the permanent change group indicator 
+(FM) indicates a change after the beginning 
+of a whole hour, as in the example above, any 
+subsequent use of a gradual change group 
+(BECMG) or transitory change group (TEMPO) 
+shall indicate changes after the time indicated 
+in hours and minutes in the “from” (FM) 
+indicator. Using the above example, if there was 
+a subsequent use of “TEMP0 2809/2811,” the 
+temporary change would be between 0945Z and 
+1100Z on the 28th day of the month. 
+ 
+BECMG—Permanent Change Group (Gradual): If a 
+permanent change in a few weather elements is forecast 
+to occur gradually, with conditions evolving over a period 
+of time (normally one to two hours, but not more than 
+four hours), the new conditions that differ from those 
+immediately prior are indicated following “BECMG.” 
+Normally only those elements for which a change is 
+forecast to occur will follow “BECMG.” Any forecast 
+weather element not indicated as part of the “BECMG” 
+group remains the same as in the period prior to the onset 
+of the change.
+ 
+If a significant change in weather or visibility is forecast, 
+all weather groups, as well as the visibility, are indicated 
+following “BECMG,” including those that are unchanged. 
+When the ending of significant weather is forecast, the 
+abbreviation “NSW” (no significant weather) is used.
+ 
+The start and stop time of the change period is indicated 
+by two four-digit date/time groups following “BECMG.” 
+The first two digits of each group indicate the date, while 
+the last two digits of each group indicate the time in whole 
+UTC hours.
+ 
+As a general rule, to keep the forecast clear and 
+unambiguous, the use of the “BECMG” change group is 
+kept to a minimum, and confined to those cases where 
+only one, or at most two, weather groups are expected to 
+change while all the others stay the same. In those cases 
+where more than two groups are expected to change, the 
+permanent change group “FM” will be used to start a new 
+self-contained part period.
+ 
+For the purposes of flight planning, and specifically 
+the selection of IFR alternate aerodromes, if forecast 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 31 [pymupdf] ---
+
+142
+MET
+TC AIM	
+April 7, 2011
+conditions are improving, the new conditions will apply 
+when the change period is complete, and if the conditions 
+are deteriorating, the new conditions will apply at the 
+beginning of the period.
+ 
+Example: “BECMG 2808/2809 OVC030” would decode 
+as a change towards overcast sky conditions at 3 000 ft 
+AGL occurring gradually between 0800Z and 0900Z on 
+the 28th day of the month; and
+(a) 
+if the previous sky condition forecast was for better 
+than overcast conditions at 3 000 ft AGL, then the 
+change would apply as of 0800Z; or
+(b) 
+if the previous sky condition forecast was for worse 
+than overcast conditions at 3 000 ft AGL, then the 
+change would apply as of 0900Z.
+	
+TEMPO—Transitory Change Group: If a temporary 
+fluctuation in some or all of the weather elements is forecast 
+to occur during a specified period, the new conditions 
+that differ from those immediately prior are indicated 
+following “TEMPO.” In other words, when an element is 
+not indicated after “TEMPO,” it shall be considered to be 
+the same as that for the prior period. The time period, as 
+with “BECMG,” is indicated by two four-digits date/time 
+groups following “TEMPO.” The first two digits of each 
+group indicate the date, while the last two digits of each 
+group indicate the time in whole UTC hours.
+ 
+Example: …FM281100 VRB03KT 3SM RA BR OVC020 
+TEMPO 2812/2815 1SM RA BR FM281500…
+ 
+In this example, the cloud group “OVC020” is not repeated 
+after “TEMPO” because it is forecast to remain unchanged. 
+On the other hand, the weather group “RA BR” is repeated 
+after “TEMPO” because a significant change in visibility 
+is forecast.
+ 
+When a significant change in weather or visibility is 
+forecast, all weather groups are indicated following 
+“TEMPO,” including those that are unchanged, and any 
+weather element not indicated is forecast to remain the 
+same as in the period prior to the temporary fluctuation. 
+When the ending of significant weather is forecast, the 
+abbreviation “NSW” (no significant weather) is used.
+ 
+“TEMPO” is only used when the modified forecast 
+condition is expected to last less than one hour in each 
+instance, and if expected to recur, the total period of the 
+modified condition will not cover more than half of the 
+total forecast period. The total period of the modified 
+condition is the time period during which the actual 
+modified weather condition is expected to occur, and not 
+the total time stated for the “TEMPO” time period. When 
+the modified forecast condition is expected to last more 
+than one hour, either “FM” or “BECMG” must be used.
+ 
+PROB—Probability Group: In order to indicate the 
+probability of occurrence of alternative values of forecast 
+groups, PROB30 (a 30% probability) or PROB40 (a 40% 
+probability) is placed directly before the change group’s 
+validity period and alternative value(s) to indicate that 
+different conditions will occur within the specified time 
+period. The time period is given in whole UTC hour 
+values. For example, “PROB30 2817/2821” would indicate 
+that between 1700Z and 2100Z on the 28th day of the month 
+there is a 30% probability that the indicated weather will 
+occur. The weather elements used in the PROB group are 
+restricted to hazards to aviation, which include, but are not 
+limited to, the following:
+• 
+thunderstorms; 
+• 
+freezing precipitation; 
+• 
+low-level wind shear below 1 500 ft AGL; or 
+• 
+ceiling and visibility values important to 
+aircraft operations (e.g. threshold such as 
+alternate limits, lowest approach limits). 
+ 
+A probability of less than 30% of actual values deviating 
+from those forecasts is not considered to justify the use of 
+the PROB group. When the possibility of an alternative 
+value is 50% or more, this shall be indicated by the use 
+of BECMG, TEMPO or FM, as appropriate. The PROB 
+group will not be used in combination with the TEMPO or 
+BECMG groups.
+ 
+IFR Alternate Selection: The following criteria apply to 
+the selection of alternate IFR aerodromes and are also 
+published in the CAP “General Pages” (CAP GEN), as 
+well as in RAC 3.14.
+(l) Remarks: Remarks will appear in TAF from Canada, 
+prefaced by “RMK.” Currently, the following remarks are 
+allowed:
+(i) 
+“FCST BASED ON AUTO OBS”
+ 
+This remark indicates that the TAF is based on 
+observations taken by an AWOS.
+(ii)  “NXT FCST BY 290000Z”
+ 
+This remark indicates the date and time (UTC) 
+the next regular TAF will be issued, which will 
+correspond to the beginning of its new period of 
+validity. This remark will normally mark the end of 
+the TAF.
+(iii)  PARTIAL PROGRAM NOTICES
+ 
+For aerodromes with a partial observing program 
+(e.g. no night-time observations are taken), a 
+remark is included in the last regular TAF issued 
+for the day, to indicate when forecast coverage will 
+resume, e.g. “NXT FCST BY 291045Z,” “NO FCST 
+COVERAGE 2820–2911Z,” or “NO FCST ISSUED 
+UNTIL FURTHER NOTICE.”
+(iv) POSSIBLE DISCREPANCIES
+ 
+Forecasters will use remarks to explain possible 
+discrepancies between an AWOS and a TAF if 
+the forecasters have reason to believe that the 
+AWOS observations are not representative of the 
+actual weather at the aerodrome. For example, 
+the remarks could be “RMK AUTO OBS REPG 
+NON‑REPRESENTATIVE WND SPD” or “RMK 
+AUTO OBS REPG NON-REPRESENTATIVE VIS.”
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 32 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+143
+3.9.4	 TAFs from AWOS Sites
+At some sites equipped with AWOS, Environment Canada 
+forecasters will issue a TAF based in part on the AUTO (or 
+AUTOA) observations made by the AWOS at the aerodrome. 
+The only visible distinction between this forecast and a 
+normal TAF will be the comment at the end of the TAF “FCST 
+BASED ON AUTO OBS.” The TAF based on automated 
+observations, like the TAF based on human observations, 
+provides a description of the most probable weather conditions 
+expected to occur at an aerodrome, together with the most 
+probable time of occurrence.
+The abbreviated comment “FCST BASED ON AUTO 
+OBS” at the end of the TAF is meant to inform pilots that 
+the forecast has been developed from an automated weather 
+observation. The pilot using this forecast should be familiar 
+with the characteristics of AWOS weather observations, 
+and the comparison of automated and human observations 
+contained in MET 3.15.5, e.g. the AWOS cloud height 
+sensor tends to under-read during precipitation events. The 
+forecaster is also familiar with AWOS characteristics and 
+has taken time to analyze not only AWOS data, but also 
+additional information such as satellite and radar imagery, 
+lightning data, remote video imagery, pilot reports, and 
+observations from surrounding stations. Based on integration 
+of this data, the forecaster may have inferred actual weather 
+conditions that differ slightly from the AWOS report. On 
+those few occasions when there are differences between an 
+AWOS report and a TAF, it may not imply that the TAF is 
+inaccurate, or that an amendment is required. In the event that 
+an AWOS sensor is missing, inoperative, or functioning below 
+standards, the forecaster will attempt to infer the value of the 
+missing weather element from other available data. If the 
+forecaster is unable to infer the weather conditions, a decision 
+may be made to cancel the TAF, pending correction of the 
+problem. The decision to cancel will depend on the weather 
+conditions prevailing at the time, and how critical the missing 
+information is to the issuance of a credible TAF based on the 
+automated data that is available.
+3.10	 Canadian Forecast Winds and Temperatures Aloft Network
+￼Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 33 [pymupdf] ---
+
+144
+MET
+TC AIM	
+April 7, 2011
+3.11	 Upper Level Wind And Temperature 
+Forecasts (FD) 
+Upper level wind and temperature forecasts (FD) are upper 
+level forecasts of wind velocity, expressed in knots (kt) and 
+to the nearest 10˚ true, and temperature, expressed in degrees 
+Celsius (˚C). Temperatures are not forecast for 3 000 ft; in 
+addition, this level is omitted if the terrain elevation is greater 
+than 1 500 ft. All forecast temperatures for altitudes over 
+24 000 ft are negative. 
+Data for the production of FDs are derived from a variety 
+of atmospheric data sources, including upper air sounding 
+measurements of pressure, temperature, relative humidity 
+and wind velocity, taken at 32 sites twice daily (at 0000Z and 
+1200Z). Following the computer run of a subsequent numeric 
+weather model, FDs are available at the times issued or during 
+the periods of coverage indicated in MET 3.2.1.
+Upper Wind and Temperature Forecasts 
+FDCN01 CWAO 071530
+FCST BASED ON 071200 DATA VALID 080000 FOR USE 
+21–06
+FT
+3 000 
+6 000 
+9 000 
+12 000 
+18 000 
+YVR 
+9900 
+2415‑07 
+2430‑10 
+2434‑10 
+2542‑26 
+YYF 
+2523 
+2432‑04 
+2338‑08 2342‑13 
+2448‑24 
+YXC 
+2431‑02 
+2330‑06 2344‑11 
+2352‑22 
+YYC 
+2426‑03 
+2435‑06 2430‑12 
+2342‑22 
+YQL 
+2527‑01 
+2437‑05 
+2442‑10 
+2450‑21 
+FDCN1 KWBC 080440 
+DATA BASED ON 080000Z VALID 091200Z FOR USE 0900–
+1800Z. TEMPS NEG ABV 24000
+FT 
+24 000
+ 30 000 
+34 000
+39 000 
+YVR
+2973‑24 
+293040
+283450
+273763
+YYF
+3031‑24
+314041
+304551
+204763
+YXC
+3040‑27
+315143
+316754
+ 306761
+YYC
+3058‑29
+317246
+317855 
+306358
+YQL
+2955‑28
+306845
+307455 
+791159
+When the forecast speed is less than 5 kt, the code group is 
+“9900,” which reads “light and variable.” 
+Encoded wind speeds from 100 to 199 kt have 50 added 
+to the direction code and 100 subtracted from the speed. 
+Wind speeds that have had 50 added to the direction can be 
+recognized when figures from 51 to 86 appear in the code. 
+Since no such directions exist (i.e. 510˚ to 860˚), obviously 
+they represent directions from 010˚ to 360˚. 
+Should the forecast wind speed be 200 kt or greater, the wind 
+group is coded as 199 kt, that is, 7799 is decoded as 270˚ at 
+199 kt or greater.
+Examples of decoding FD winds and temperatures are as 
+follows (the third and fourth examples are both for altitudes 
+above 24 000 ft):
+EXAMPLE 
+DECODED 
+9900 + 00 
+Wind light and variable, temperature 0˚C 
+2523 
+250˚ true at 23 kt 
+791159 
+290˚ true (79 ‑ 50 = 29) at 111 kt  
+(11 + 100 = 111), temperature ‑ 59˚C 
+859950 
+350˚ true (85 ‑ 50 = 35) at 199 kt  
+or greater, temperature ‑50˚C 
+3.12	 Upper Level Charts 
+Upper level charts depict two forms of data: actual and 
+forecast. Actual measured conditions are represented on 
+analysed charts (ANAL) (see MET 3.20). These charts show 
+conditions as they were at a specific time in the past. The other 
+type, prognostic charts (PROG), show forecast conditions for 
+a specific time in the future. Always check the map label for 
+the type, date and valid time of the chart.
+Prognostic Charts—PROG 
+Upper Level Winds and Temperature Charts 
+Upper level wind and temperature charts are issued by the 
+world area forecast centre (WAFC), through the U.S. National 
+Oceanic and Atmospheric Administration’s (NOAA) National 
+Weather Service (NWS) in Washington, D.C. Winds are 
+depicted for FL240, FL340 and FL450 using arrow shafts 
+with pennants (50 kt each), full feathers (10 kt each) and half 
+feathers (5 kt each). The orientation of the shaft indicates 
+wind direction (degree true) and a small number at pennant 
+end gives the 10’s digit of the wind direction.
+Temperatures (˚C) are presented in circles at fixed grid points 
+for the flight level. All temperatures are negative unless 
+otherwise noted. 
+Wind and temperature information from these charts, in 
+conjunction with the upper level wind and temperature 
+forecast (FD) and significant weather charts (SIGWX), can 
+be used to determine wind shear and other salient information 
+such as the probability of clear air turbulence (CAT) over 
+given points. Remember, the wind speed is normally highest 
+at the tropopause and decreases above and below at a relatively 
+constant rate.
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 34 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+145
+3.13	 Significant Weather Prognostic High 
+Level Charts (SIGWX HI LVL)
+These charts, produced for the mid- and high-levels, show 
+occurring or forecast weather conditions considered to be of 
+concern to aircraft operations. The world area forecast centre 
+(WAFC), through the U.S. National Oceanic and Atmospheric 
+Administration’s (NOAA) National Weather Service (NWS) 
+issues a chart depicting forecast weather conditions between 
+FL250 and FL630. The meteorological conditions depicted 
+and the symbols used are:
+(a) active thunderstorms—the cumulonimbus (CB) symbol is 
+used when thunderstorms occur, or are forecast to occur, 
+over a widespread area, along a line, embedded in other 
+cloud layers, or when concealed by a hazard. The amounts 
+and the spatial coverage (in brackets) are indicated as:  
+ISOLD (isolated)	
+–	 for individual CBs (less than 25%)
+OCNL (occasional)	–	 for well‑separated CBs (25 – 50% 
+inclusive)
+NMRS (numerous)	 –	 for CBs with little or no separation 
+(greater than 50%)
+ 
+Embedded CBs may or may not be protruding from the 
+cloud or haze layer. The following abbreviations are used to 
+indicate the presence of CBs: ISOL embedded CB, OCNL 
+embedded CB, FRQ embedded CB and FRQ CB. All other 
+clouds are depicted using OKTA amounts, followed by the 
+cloud type. In certain cases the abbreviation LYR (layer or 
+layered) is used to indicate cloud structure. 
+(b) cloud heights—when cloud tops or bases exceed the upper 
+or lower limits of a significant weather prognostic chart, an 
+XXX symbol is used on the appropriate side of the dividing 
+line. Consider, for example, the significant weather 
+prognostic chart that extends from FL250 to FL630. If 
+well-separated embedded CBs based below FL250 and 
+topped at FL450 were present, this would be depicted 
+as follows:
+ 
+The scalloped line indicates the area in which the 
+conditions written inside apply. 
+(c) tropopause height—tropopause heights are depicted as 
+flight levels, except when defining areas of very flat slope, 
+and are enclosed in a rectangular box. The centre of the 
+box represents the grid point being forecast.
+(d) jet streams—the height and speed of jet streams having 
+a core speed of 80 kt or more are shown oriented to true 
+north using arrows with pennants and feathers for speed, 
+and spaced sufficiently close to give a good indication of 
+speed and height changes. A double-hatched line across 
+the jet stream core indicates a speed increase or decrease. 
+The double-hatched line indicates 20 kt changes at 100 kt, 
+120 kt, 140 kt, or higher. For example, a 120 kt jet stream 
+initially at FL420 dropping to 80 kt at FL370 would be 
+depicted as:
+ 
+The vertical depth of the jet stream is depicted by two 
+numbers, indicating the height of the 80-kt isotach in 
+hundreds of feet below and above the jet stream. In the 
+above example, the 80-kt isotach is forecast to be at FL320 
+below and FL520 above the depicted jet stream elevation 
+of FL420. Only jet streams with a speed of 120 kt or more 
+will contain vertical depth information.
+(e)	 turbulence—areas of moderate or severe turbulence in 
+cloud or clear air are depicted using heavy dashed lines, 
+height symbols, a 
+ for moderate turbulence and a 
+for severe. Wind shear and mountain wave turbulence are 
+included; convective turbulence is not. For example, an 
+area of moderate turbulence between FL280 and FL360 
+would be shown as: 
+(f) severe squall lines—severe squall lines are depicted 
+using the symbol ￼
+and are oriented to true north with a 
+representative length. An area of frequent CBs associated 
+with a squall line would be shown as:
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 35 [pymupdf] ---
+
+146
+MET
+TC AIM	
+April 7, 2011
+(g) icing and hail—icing and hail are not specifically noted 
+but rather the following statement is included in the label 
+on each chart: 
+SYMBOL CB IMPLIES HAIL, MODERATE OR GREATER 
+TURBULENCE AND ICING 
+(h) widespread sandstorm or duststorm—areas of these 
+conditions are shown using a scalloped line, height symbol 
+and a  . For example:
+(i) tropical cyclones—the symbol  is used to depict tropical 
+cyclones and, if any of the previous criteria are met, these 
+will be included. For example, an area of frequent CBs 
+between 10 000 ft and 50 000 ft with an associated tropical 
+storm named “William” would be shown as:
+￼ Significant weather prognostic charts depicting the tropical 
+cyclone symbol will have a statement to the effect that the 
+latest tropical cyclone advisory, rather than the tropical 
+cyclone’s prognostic position on the chart, is to be given 
+public dissemination. 
+(j) convergence zones—well-defined intertropical conver­
+gence zones with other associated conditions meeting 
+the previously-stated conditions will be shown within 
+scalloped lines. For example, a convergence zone with 
+one area having frequent CBs topped at FL450 and 
+bases below FL250, and the other area having occasional 
+embedded CBs topped at FL350 and based below the chart 
+level would be shown as:
+(k) frontal positions—the surface positions of frontal systems 
+associated with significant weather phenomena are 
+shown for the validity period of the chart using standard 
+frontal symbology along with the speed and direction of 
+movements oriented to true north.
+(l) volcanic eruption—information on the location of volcanic 
+eruptions that are producing ash clouds of significance 
+to aircraft operations are shown as follows: the volcanic 
+eruption symbol 
+ is shown at the location of the volcano; 
+on the side of the chart, a box is shown containing the 
+volcano eruption symbol 
+, the name and international 
+number of the volcano (if known), the latitude/longitude, 
+and date and time of the first eruption (if known). Check 
+SIGMETs and NOTAM or ASHTAM for volcanic ash.
+3.14	 Significant Weather Prognostic 
+Charts — CMC 
+The Canadian Meteorological Centre (CMC) issues a series 
+of significant weather prognostic charts for the lower levels 
+700 to 400 mb (FL100 to FL240). They use the same criteria 
+as above, plus the following: 
+(a) moderate to severe icing; 
+(b) cloud layers of significance; 
+(c) marked mountain waves; 
+(d) freezing level line (0˚C) at 5 000‑ft intervals, and labeled 
+in hundreds of feet; and/ or 
+(e) surface positions and direction of motion (in kt) of highs, 
+lows, and other significant features (front, trough). 
+Symbols used on the Significant Weather Prognostic Charts 
+by the CMC:
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 36 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+147
+SIGNIFICANT WEATHER SYMBOLS 
+* ABBREVIATIONS 
+CAT  
+ 
+– clear air turbulence
+ISOL 
+ 
+– isolated
+FRQ  
+ 
+– frequent
+LYR  
+ 
+– layers
+MXD 
+ 
+– mixed 
+OCNL 
+ 
+– occasional 
+LEE WV 
+ 
+– lee/mountain waves
+CLR  
+ 
+– clear
+FZLVL 
+ 
+– freezing level
+FRONTS AND OTHER CONVENTIONS
+￼
+￼
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 37 [pymupdf] ---
+
+148
+MET
+TC AIM	
+April 7, 2011
+3.15	 Aviation Routine Weather Report ‑ 
+METAR 
+3.15.1	 The METAR Code 
+An aviation report describes the actual weather conditions 
+at a specified location and at a specified time as observed 
+from the ground. METAR is the name of the international 
+meteorological code for an aviation routine weather report. 
+METAR observations are normally taken and disseminated 
+on the hour. A SPECI, the name of the code for an aviation 
+selected special weather report, will be reported when 
+weather changes of significance to aviation are observed (see 
+MET 3.15.4). 
+In Canada, METAR and SPECI reports are not encoded by 
+the observer, but are generated by computer software, based 
+on hourly or special observations taken at either staffed or 
+automatic sites. 
+The code is composed of several groups which are always 
+in the same relative position to one another. When a weather 
+element or phenomenon does not occur, the corresponding 
+group (or extension) is omitted. Certain groups may be 
+repeated. 
+3.15.2	 National Variations 
+Despite the fact that METAR is an international code, there 
+are some national variations. For example, wind speed may 
+be reported in different units; however, the units are always 
+appended to the values to avoid any misunderstanding. A 
+detailed account of the differences that Canada has filed with 
+the World Meteorological Organization (WMO) may be found 
+in the WMO Manual on Codes, Volume II, Regional Codes 
+and National Coding Practices (No. 306). (See MET 1.1.7 for 
+ordering and MET 1.1.8 for differences from ICAO Annex 3.) 
+3.15.3	 Sample Message 
+METAR CYXE 292000Z CCA 30015G25KT 3/4SM 
+R33/4000FT/D ‑SN BLSN BKN008 0VC040 M05/M08 
+A2992 REFZRA WS RWY33 RMK SF5 SC3 VIS 3/8 TO NW 
+SLP134 
+(a) Decode of Example: Aviation Routine Weather Report; 
+Saskatoon, Saskatchewan, issued on the 29th day of 
+the month at 2000 UTC; first correction to the original 
+observation; wind 300˚ true, 15 KT with gusts to 25 KT; 
+visibility 3/4  SM; runway visual range for Runway  33 
+is 4000 feet and has had a downward tendency; present 
+weather is light snow and moderate blowing snow; broken 
+clouds at 800  feet AGL, and combined with the lower 
+layer, overcast clouds at 4000  feet; temperature minus 
+5˚C; dew point minus 8˚C; altimeter setting 29.92 inches; 
+recent freezing rain; recent wind shear Runway  33; 
+Remarks, stratus fractus 5/8, stratocumulus 3/8, visibility 
+to the northwest 3/8 SM, sea level pressure 1013.4 hPa. 
+(b) Report Type: The code name METAR (or SPECI), is given 
+in the first line of text. A “SPECI” report is issued only 
+when significant changes in weather conditions occur off 
+the hour. 
+(c) Location Indicator: Canadian aviation weather reporting 
+stations are assigned four‑letter ICAO indicators 
+commencing with C and followed by either W, Y, or Z. 
+These stations are normally located within 1.6 NM (3 km) 
+of the geometric centre of the runway complex. Aviation 
+weather reporting sites are listed in the Canada Flight 
+Supplement (CFS). 
+(d) Date/Time of Observation: The date (day of the month) and 
+time (UTC) of the observation is included in all reports. 
+The official time of the observation (on the hour) is used 
+for all METAR reports that do not deviate from the official 
+time by more than 10 minutes. In SPECI reports, the time 
+refers to the time of occurrence (hours and minutes) of the 
+change(s) which required the issue of the report. 
+(e) Report Modifier: This field may contain two possible codes; 
+they are “AUTO” or “CCA”. Both codes may also appear 
+simultaneously, i.e., “AUTO CCA”. “AUTO” will be used 
+when data for the primary report is gathered by an AWOS. 
+Should a human observer augment the AWOS, additional 
+information will be coded into the remarks section. 
+See MET 3.15.5 for more information about autostation 
+reports. “CCA” is used to indicate corrected reports; the 
+first correction as CCA, the second as CCB, etc. 
+(f)  Wind: This group reports the 2‑minute mean wind 
+direction and speed, along with gusts. Wind direction is 
+always three digits, given in degrees (true) but rounded off 
+to the nearest 10 degrees (the third digit is always a “0”). 
+Wind speeds are two digits (or three digits if required), in 
+knots. Calm is encoded as “00000KT”. In Canada the unit 
+for wind speed is knots (nautical miles per hour) and is 
+indicated by including “KT” at the end of the wind group. 
+Other countries may use kilometres per hour (KMH), or 
+metres per second (MPS). 
+(i)  Wind Gusts: Gust information will be included if 
+gust speeds exceed the average wind speed by 5 
+knots or more in the 10‑minute period preceding the 
+observation and the peak gust reaches a maximum 
+speed of 15 knots or more. “G” indicates gusts and 
+the peak gust is reported, using two or three digits 
+as required. 
+(ii) Variations in Wind Direction:
+Example: METAR CYWG 172000Z 30015G25KT 260V340
+ 
+This group reports variations in wind direction. 
+It is only included if, during the 10‑minute 
+period preceding the observation, the direction 
+varies by 60 degrees or more and the mean speed 
+exceeds 3  knots. The two extreme directions are 
+encoded in clockwise order. In the example above, 
+the wind is varying from 260  degrees (true) to 
+340 degrees (true). 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 38 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+149
+(g) Prevailing Visibility: The prevailing visibility is reported 
+in statute miles and fractions. There is no maximum 
+visibility value reported. Lower sector visibilities which 
+are half or less of the prevailing visibility are reported as 
+remarks at the end of the report. 
+(h) Runway Visual Range: The runway visual range for the 
+touchdown zone of up to four available landing runways is 
+reported as a 10‑minute average, based on the operational 
+runway light settings at the time of the report. It is 
+included if the prevailing visibility is 1 statute mile or less, 
+and/or the runway visual range is 6000 feet or less. “R”, 
+the group indicator, is followed by the runway designator 
+(e.g., “06”), to which may be appended the letters “L”, 
+“C”, or “R” (left, centre, or right) if there are two or more 
+parallel runways. The value of runway visual range is then 
+reported in hundreds of feet, using three or four digits. 
+FT indicates the units for runway visual range are feet. “M” 
+preceding the lowest measurable value (or “P” preceding 
+the highest) indicates the value is beyond the instrument 
+range. The runway visual range trend is then indicated if 
+there is a distinct upward or downward trend from the first 
+to the second 5‑minute part‑period such that the runway 
+visual range changes by 300 feet or more (encoded “/U” or 
+“/D” for upward or downward) or if no distinct change is 
+observed, the trend “/N” is encoded. If it is not possible to 
+determine the trend the field will be left blank. 
+(i) 
+Variations in Runway Visual Range: Two runway 
+visual range values may be reported, the minimum 
+and maximum one‑minute mean runway visual 
+range values during the 10‑minute period preceding 
+the observation, if they vary from the 10‑minute 
+mean by at least 20% (and by 150 feet).
+Example:“R06L/1000V2400FT/U” 
+decodes 
+as:
+the minimum runway visual range for 
+Runway 06 Left is 1000 feet; the maximum 
+runway visual range is 2400 feet; and the 
+trend is upward. 
+(i) N/A 
+(j) Present Weather: The present weather is coded in 
+accordance with the World Meteorological Organization 
+(WMO) Code, Table 4678, which follows. As many groups 
+as necessary are included, with each group containing 
+from 2 to 9 characters. 
+ 
+Present weather is comprised of weather phenomena, which 
+may be one or more forms of precipitation, obscuration, or 
+other phenomena. Weather phenomena are preceded by 
+one or two qualifiers; one of which describes either the 
+intensity or proximity to the station of the phenomena, 
+the other of which describes the phenomena in some 
+other manner. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 39 [pymupdf] ---
+
+150
+MET
+TC AIM	
+April 7, 2011
+WMO Code, Table 4678  
+(incorporating Canadian differences) 
+SIGNIFICANT PRESENT WEATHER CODES 
+QUALIFIER 
+WEATHER PHENOMENA 
+INTENSITY or 
+PROXIMITY
+1 
+DESCRIPTOR 
+2
+PRECIPITATION 
+3
+OBSCURATION 
+4 
+OTHER 
+5  
+Note:
+Precipitation 
+intensity 
+refers to 
+all forms 
+combined. 
+MI 
+Shallow 
+DZ 
+Drizzle 
+BR 
+Mist 
+(Vis ≥ 5/8 SM) 
+PO 
+Dust/sand 
+Whirls (Dust Devils) 
+BC 
+Patches 
+RA 
+Rain 
+FG 
+Fog 
+(Vis < 5/8 SM) 
+SQ 
+Squalls 
+PR 
+Partial 
+SN 
+Snow 
+DR 
+Drifting 
+SG 
+Snow Grains 
+FU
+Smoke 
+(Vis ≤ 6 SM) 
++FC
+Tornado or 
+Waterspout 
+– Light 
+BL 
+Blowing 
+IC 
+Ice Crystals 
+(Vis ≤ 6 SM) 
+DU 
+Dust 
+(Vis ≤ 6 SM) 
+FC 
+Funnel Cloud 
+SH 
+Shower(s) 
+Moderate 
+(no qualifier) 
+TS 
+Thunderstorm 
+PL 
+Ice Pellets 
+SA 
+Sand 
+(Vis ≤ 6 SM) 
+SS 
+Sandstorm 
+(Vis < 5/8 SM) 
+(+SS Vis < 5 16 SM) 
+GR 
+Hail 
++Heavy 
+FZ
+Freezing
+GS 
+Snow Pellets 
+HZ 
+Haze 
+(Vis ≤ 6 SM) 
+DS 
+Duststorm 
+(Vis < 5/8 SM) 
+(+DS Vis < 5 16 SM) 
+VC  
+In the vicinity
+UP 
+Unknown 
+precipitation  
+(AWOS only) 
+VA 
+Volcanic Ash 
+(with any 
+visibility) 
+(i) Qualifiers: 
+	
+Intensity (–) light     (no sign) moderate     (+) heavy 
+ 
+If the intensity of the phenomena being reported in a 
+group is either light or heavy, this is indicated by the 
+appropriate sign. No sign is included if the intensity 
+is moderate, or when an intensity is not relevant. 
+ 
+If more than one type of precipitation is reported 
+together in a group, the predominant type is given 
+first; however, the reported intensity represents 
+the “overall” intensity of the combined types 
+of precipitation. 
+Proximity: 
+ 
+The proximity, qualifier “VC”, is used in conjunction 
+with the following phenomena:
+SH
+FG
+BLSN, BLDU, BLSA
+PO
+DS
+SS
+(showers);
+(fog);
+(blowing snow, blowing 
+dust, blowing sand);
+(dust/sand whirls);
+(duststorm);
+(sandstorm)
+ 
+“VC” is used if these phenomena are observed within 
+5 SM, but not at the station. When VC is associated 
+with “SH”, the type and intensity of precipitation is 
+not specified because it cannot be determined.
+Descriptor:
+ 
+No present weather group has more than 
+one descriptor. 
+ 
+The descriptors MI  (shallow), BC  (patches) and 
+PR (partial) are used only in combination with the 
+abbreviation FG (fog), e.g., “MIFG”. 
+ 
+The descriptors DR (drifting) and BL (blowing) are 
+used only in combination with SN (snow), DU (dust) 
+and SA (sand). Drifting is used if the snow, dust or 
+sand is raised less than two metres above ground; 
+if two metres or more, blowing is used. If blowing 
+snow (BLSN) and snow (SN) are occurring together, 
+both are reported but in separate present weather 
+groups, e.g., “SN BLSN”. 
+	
+SH  (shower) is used only in combination with 
+precipitation types RA  (rain), SN  (snow), PL  (ice 
+pellets), GR  (hail) and GS  (snow pellets) if 
+occurring at the time of observation, e.g., “SHPL” or 
+“–SHRAGR”. 
+	
+TS  (thunderstorm) is either reported alone or in 
+combination with one or more of the precipitation 
+types. The end of a thunderstorm is the time at which 
+the last thunder was heard, followed by a 15‑minute 
+period with no further thunder. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 40 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+151
+NOTE: TS 
+and 
+SH 
+are 
+not 
+used 
+together, 
+since 
+present 
+weather 
+groups 
+can 
+have 
+only 
+one descriptor. 
+	
+FZ (freezing) is used only in combination with the 
+weather types DZ (drizzle), RA (rain) and FG (fog). 
+(ii) Weather Phenomena:
+ 
+Different forms of precipitation are combined in 
+one group, the predominant form being reported 
+first. The intensity qualifier selected represents 
+the overall intensity of the entire group, not just 
+one component of the group. The one exception 
+is freezing precipitation (FZRA or FZDZ), 
+which is always reported in a separate present 
+weather group. 
+ 
+Obstructions to vision are generally reported 
+if the prevailing visibility is 6  SM or less, with 
+some exceptions. 
+ 
+Any obscuration occurring simultaneously with 
+one or more forms of precipitation is reported in a 
+separate present weather group. 
+ 
+Other phenomena are also reported in separate 
+groups, and, when funnel clouds, tornados or 
+waterspouts are observed, they will be coded in the 
+present weather section, as well as being written out 
+in their entirety in remarks. 
+(k) Sky Conditions: This group reports the sky condition 
+for layers aloft. A vertical visibility  (VV) is reported 
+in hundreds of feet when the sky is obscured. All cloud 
+layers are reported based on the summation of the layer 
+amounts as observed from the surface up, reported as a 
+height above the station elevation in increments of 100 feet 
+to a height of 10 000 feet, and thereafter in increments 
+of 1 000 feet. The layer amounts are reported in eighths 
+(oktas) of sky coverage as follows:
+SKC 
+FEW
+SCT 
+BKN
+OVC
+CLR
+– “sky clear”
+– “few”
+– “scattered”
+– “broken”
+– “overcast”
+– “clear”
+– no cloud present 
+– >0 to 2/8 summation amount 
+– 3/8 to 4/8 summation 
+amount 
+– 5/8 to <8/8 summation  
+amount
+– 8/8 summation amount
+– clear below 10 000 feet as 
+interpreted by an autostation
+ 
+Significant convective clouds (CB or TCU only), 
+if observed, are identified by the abbreviations CB 
+(Cumulonimbus) or TCU (Towering Cumulus) appended 
+to the cloud group without a space, e.g., “SCT025TCU”. 
+Where observed, other cloud types and their layer 
+opacity’s are reported in the remarks. 
+ 
+AWOS cannot report cloud types; cloud layers are limited 
+to four, and will report clear (CLR) when no layers exist 
+below 10 000 feet. 
+ 
+A cloud ceiling is said to exist at the height of the first 
+layer for which a coverage symbol of BKN or OVC is 
+reported. The existence of a vertical visibility constitutes 
+an obscured ceiling. 
+(l) Temperature and Dew Point: This group reports the air 
+temperature and the dew point temperature, rounded to 
+the nearest whole Celsius degree (e.g., +2.5˚C would be 
+rounded to +3˚C). Negative values are preceded by the 
+letter M, and values with a tenths digit equal to precisely 5 
+(e.g., 2.5, –0.5, –1.5, –12.5 etc.) are rounded to the warmer 
+whole degree. 
+(m) Altimeter Setting: This group reports the altimeter setting. 
+A is the group indicator, followed by the altimeter setting 
+indicated by a group of four figures representing tens, 
+units, tenths and hundredths of inches of mercury. To 
+decode, place a decimal point after the second digit (e.g., 
+A3006 becomes 30.06). 
+(n) Recent Weather: This group reports recent weather 
+of 
+operational 
+significance. 
+The 
+group 
+indicator 
+RE is followed, without a space, by the appropriate 
+abbreviation(s) for weather observed during the period 
+since the last (scheduled) routine report (“METAR”), but 
+not observed at the time of observation. Recent weather is 
+included in “METAR” and “SPECI” reports. 
+ 
+The 
+following 
+may 
+be 
+reported 
+as 
+recent 
+weather phenomena: 
+• freezing precipitation; 
+• moderate or heavy drizzle, rain or snow; 
+• moderate or heavy ice pellets, hail or snow pellets; 
+• moderate or heavy blowing snow; 
+• sandstorm or duststorm; 
+• tornado, waterspout or funnel cloud; 
+• thunderstorm; or 
+• volcanic ash. 
+ 
+The same phenomenon is only reported as present weather 
+and recent weather if it was of greater intensity during the 
+period since the last routine report. For example, with a 
+moderate rainshower at 1800Z and a heavy rainshower 
+at 1700Z (or later), the 1800Z METAR would report 
+“SHRA” in present weather and “RERA” in the recent 
+weather group. 
+(o) Wind shear: This group contains reports of low level wind 
+shear (within 1600 feet AGL) along the takeoff or approach 
+path of the designated runway. The two number runway 
+identifier is used, to which the letters “L”, “C”, or “R” may 
+be appended. If the existence of wind shear applies to all 
+runways, “WS ALL RWY” is used. 
+(p) Remarks: Remarks will appear in reports from Canada, 
+prefaced by RMK. Remarks will include, where observed, 
+layer type and opacity in eighths of sky concealed (oktas) 
+of clouds and/or obscuring phenomena, general weather 
+remarks, and sea level pressure, as required. The sea level 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 41 [pymupdf] ---
+
+152
+MET
+TC AIM	
+April 7, 2011
+pressure, indicated in hectopascals, will always be the last 
+field of the METAR report, prefixed with “SLP”. 
+Abbreviations for cloud types: 
+CI = cirrus 
+NS = nimbostratus 
+CS = cirrostratus 
+ST = stratus  
+CC = cirrocumulus 
+SF = stratus fractus 
+AS = altostratus 
+SC = stratocumulus 
+AC = altocumulus 
+ACC = altocumulus 
+ 
+castellanus 
+CU = cumulus 
+CUFRA = cumulus fractus 
+TCU = towering cumulus 
+CB = cumulonimbus 
+3.15.4	 Special Weather Reports (SPECI) 
+Criteria for Taking Special Weather Reports 
+Special observations will be taken promptly to report changes 
+that occur between scheduled transmission times, whenever 
+one or more of the following elements has changed in the 
+amount specified. The amount of change is with reference to 
+the preceding routine or special observation. 
+(a) Ceiling: The ceiling decreases to less than, or increases to 
+equal or exceed the following values of height: 
+(i) 
+1 500 ft 
+(ii) 
+1 000 ft 
+(iii) 500 ft 
+(iv) 400 ft* 
+(v) 
+300 ft 
+(vi) 200 ft* 
+(vii) 100 ft* 
+(viii) the lowest published minimum
+(b) Sky condition: A layer aloft is observed below 1 000 ft and 
+no layer aloft was reported below this height in the report 
+immediately previous, or below the highest minimum 
+for IFR straight-in landing or takeoff, and no layer was 
+reported below this height in the report immediately 
+previous. 
+(c) Visibility: Prevailing visibility decreased to less than, or 
+increases to equal or exceed: 
+(i) 
+3 SM  
+(ii) 
+1 1/2 SM 
+(iii) 1 SM 
+(iv) 3/4 SM 
+(v) 
+1/4 SM* 
+(vi) the lowest published minimum
+Criteria marked with an asterisk (*) are applicable only at 
+aerodromes with precision approach equipment (i.e. ILS, 
+MLS, ground controlled approach [GCA]), and only down 
+to and including the lowest published minima for these 
+aerodromes. 
+(d) Tornado, waterspout or funnel cloud: 
+(i) is observed; 
+(ii) disappears from sight; or
+(iii) is reported by the public (from reliable 
+sources) to have occurred within the 
+preceding six hours and not previously 
+reported by another station. 
+(e) Thunderstorm: 
+(i) begins; 
+(ii) intensity increases to become 
+“heavy” thunderstorm; or 
+(iii) ends (SPECI shall be made when 
+15 min have elapsed without the 
+occurrence of thunderstorm activity). 
+(f) Precipitation: 
+(i) hail begins or ends.; 
+(ii) freezing rain, freezing drizzle or non-showery 
+ice pellets begin, end or change intensity; 
+(iii) rain, drizzle, snow, snow grains, 
+snow pellets, showery ice pellets 
+or ice crystals begin or end; 
+(iv) special observations shall be taken as 
+required to report the beginning and ending 
+of each individual type of precipitation, 
+regardless of simultaneous occurrences of 
+other types. A leeway of up to 15 min is 
+allowed after the ending of precipitation 
+before an SPECI is mandatory; 
+(v) changes in character of precipitation do not 
+require a special observation if the break 
+in precipitation does not exceed 15 min. 
+Example: –RA to RASH, SPECI not required. 
+(g) Wind: 
+(i) speed (two-minute mean) increases 
+suddenly to at least double the previously 
+reported value and exceeds 30 kt; 
+(ii) direction changes sufficiently to fulfil 
+criteria required for a “wind shift.”
+(h) Temperature:
+(i) increases by 5°C or more from the 
+previous reported value and the previous 
+reported value was 20°C or higher; or
+(ii) decreases to a reported value of 2°C or lower.
+Local Criteria 
+Additional criteria may be established to meet local 
+requirements.
+Observer’s Initiative 
+The criteria specified in the preceding paragraphs shall be 
+regarded as the minimum requirements for taking special 
+observations. In addition, any weather condition that, in 
+the opinion of the observer is important for the safety and 
+efficiency of aircraft operations, or otherwise significant, 
+shall be reported by a special observation. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 42 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+153
+Check Observations 
+Check observations are taken between regular hourly 
+observations to ensure that significant changes in weather do 
+not remain unreported. If such an observation does not reveal 
+a significant change, it is designated as a “check observation.” 
+If a significant change has occurred, the report is treated as a 
+“special observation.”
+A check observation shall be taken whenever a PIREP is 
+received from an aircraft within 1 1/2 SM of the boundary of 
+an airfield, and the PIREP indicates that weather conditions, 
+as observed by the pilot, differ significantly from those 
+reported by the current observation (i.e. the PIREP indicated 
+that a special report may be required). This check observation 
+should result in one of the following: 
+(a) transmission of a special observation over regular 
+communications channels; or 
+(b) if no special observation is warranted, transmission of 
+the check observation, together with the PIREP, to local 
+airport agencies. 
+The following airports have been identified for SPECI criteria 
+for significant temperature changes between hourly reports:
+• 
+Calgary Intl, Alta. 
+• 
+Edmonton Intl, Alta. 
+• 
+Gander Intl, N.L. 
+• 
+Moncton/Greater Moncton Intl, N.B. 
+• 
+Montréal/Pierre Elliott Trudeau Intl, Que. 
+• 
+Montréal Intl (Mirabel), Que. 
+• 
+Ottawa/Macdonald-Cartier Intl, Ont. 
+• 
+St. John’s Intl, N.L. 
+• 
+Toronto/Lester B. Pearson Intl, Ont. 
+• 
+Vancouver, B.C. 
+• 
+Victoria Intl, B.C. 
+• 
+Halifax Intl, N.S. 
+• 
+London, Ont. 
+• 
+Québec/Jean Lesage Intl, Que. 
+• 
+Whitehorse Intl, Y.T. 
+• 
+Winnipeg Intl, Man. 
+• 
+Yellowknife, N.W.T. 
+• 
+Charlottetown, P.E.I. 
+• 
+Fredericton, N.B. 
+• 
+Prince George, B.C. 
+• 
+Regina Intl, Sask. 
+• 
+Saint John, N.B. 
+• 
+Saskatoon/John G. Diefenbaker Intl, Sask. 
+• 
+Thunder Bay, Ont. 
+3.15.5	 Reports from Automated Weather 
+Observation Systems (AWOS) 
+Various combinations of automated meteorological sensors 
+have been generating weather observation data in Canada 
+since 1969. Most of the early autostations had characteristics 
+that did not permit use of their reports for aviation. 
+AWOS was developed to provide an alternative method of 
+collecting and disseminating weather observations from sites 
+where human observation programs could not be supported. 
+AWOS provides highly accurate and reliable data, but it does 
+have limitations and idiosyncrasies that are important to 
+understand when using the information. 
+The aviation AWOS is a modular system that currently 
+incorporates sensors capable of measuring cloud‑base height 
+(up to 10  000  ft AGL); sky cover; visibility; temperature; 
+dew point; wind velocity; altimeter setting; precipitation 
+occurrence, type, amount, and intensity; and the occurrence 
+of icing. It incorporates fail‑safe dual atmospheric pressure 
+sensors for determining altimeter setting that will shut down 
+if there are significant discrepancies between the two sensors. 
+Some systems are equipped with a voice generator module 
+(VGM) and VHF transmitter. 
+The AWOS observations, which use the word “AUTO” to 
+indicate an automated observation, are reported in the normal 
+METAR/SPECI format. “METAR AUTO” observations are 
+reported on the hour and “SPECI AUTO” observations are 
+issued to report significant changes in cloud ceiling, visibility 
+and wind velocity, as well as the onset and cessation of 
+precipitation or icing. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 43 [pymupdf] ---
+
+154
+MET
+TC AIM	
+April 7, 2011
+The AWOS sensors sample the atmosphere and prepare a data 
+message every minute. If the weather conditions have changed 
+significantly enough to meet the SPECI criteria, and subject 
+to the various processing algorithms, a SPECI will be issued. 
+Human observers view the entire celestial dome and horizon; 
+this results in a naturally smoothed and more representative 
+value for ceiling and visibility. Because of the precise 
+measurement, continuous sampling and unidirectional views 
+of the AWOS, it will produce more SPECI observations than 
+staffed sites (5%–6% of the time AWOS SPECI counts exceed 
+6 per hour). In cases where there are several AWOS reports 
+issued over a short period of time, it is important to summarize 
+the observations to gain an appreciation of the weather trend. 
+One report in a series should not be expected to represent 
+the prevailing condition. There are other peculiarities of the 
+AWOS observation. A comparison of human observations 
+and AWOS appears in the table below.
+OBSERVATION COMPARISON TABLE 
+WX Report 
+Parameter 
+Human Observation 
+AWOS Observation 
+Report type 
+METAR or SPECI 
+METAR or SPECI 
+Location 
+indicator 
+Four‑letter indicator (e.g., CYQM, CYVR).
+No difference. 
+At stations where the observer is not on the aerodrome, 
+(beyond 1.6 NM (3 km) of the geometric centre of the 
+runway complex) the Wx report indicator differs from 
+the aerodrome indicator, e.g., Dease Lake aerodrome is 
+CYDL; the Wx report is identified as CWDL. 
+All AWOS are located on aerodromes. 
+Report time 
+Date and time in UTC, followed by a “Z”, e.g. 091200Z. 
+No difference. 
+AWOS 
+indicator 
+AUTO 
+Corrections 
+indicator 
+Corrections can be issued, e.g., “CCA”, the “A” indicates 
+the first correction. 
+No difference. 
+Wind 
+A two‑minute average direction in degrees true, speed 
+in kt, “G” represents a gust, e.g. 12015G25KT. 
+No difference. 
+If wind information is missing, five forward slashes (/) 
+are placed in the wind field, e.g., /////.
+No difference.
+NOTE:	 When a VGM is installed, the wind 
+direction will be broadcast in degrees 
+Magnetic if the AWOS is located in Southern 
+Domestic Airspace, elsewhere it will be 
+broadcast in degrees true. 
+Variable wind 
+group 
+Wind direction variation of 60˚ or greater 
+Not reported in the AWOS METAR  
+or SPECI message. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 44 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+155
+OBSERVATION COMPARISON TABLE 
+WX Report 
+Parameter 
+Human Observation 
+AWOS Observation 
+Visibility 
+Reported in statute miles (SM) up to 15 miles. After 15 
+miles, it is reported as 15+, e.g., 10SM.
+Reported in statute miles (SM) up to 9 miles. 
+Fractional visibilities are reported.
+No difference.  
+Visibility is prevailing visibility, i.e., common to at least 
+half the horizon circle.
+Visibility is measured using fixed, 
+unidirectional, forward scatter techniques. .
+Reported visibilities tend to be comparable 
+to (especially with visibility less than 1 SM) 
+or higher than human observations in 
+precipitation. 
+Reported visibilities at night are the same 
+as the day and tend to be comparable to or 
+higher than human observations.
+Runway visual 
+range 
+Runway direction, followed by the visual range in 
+feet, followed by a trend. Runway visual range will be 
+reported where equipment is available. 
+Not currently reported by AWOS. 
+Weather group 
+See the table following MET 3.15.3(j) for the symbols 
+used for obstructions to visibility (e.g., smoke, haze). 
+Obstructions to visibility are not identified in 
+the AWOS reports; therefore, the reason for 
+reduced visibility may not be apparent. Consult 
+the graphic area forecast (GFA) or aerodrome 
+forecast (TAF). 
+See the table following MET 3.15.3(j) for the symbols 
+used for the description of weather. 
+AWOS will report weather phenomena using 
+the following symbols: 
+RA, DZ—rain, drizzle 
+FZRA—freezing rain, 
+FZDZ—freezing drizzle 
+GR—hail 
+SN—snow 
+UP—unknown precipitation type 
+“+” or “–” is used to indicate weather intensity. 
+No difference. Squalls are not reported. 
+AWOS does not report “in the  
+vicinity” phenomena.
+AWOS may sporadically report freezing 
+precipitation at temperatures above 0 and 
+below +10 degrees Celsius, during periods of 
+either wet snow, rain, drizzle or fog. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 45 [pymupdf] ---
+
+156
+MET
+TC AIM	
+April 7, 2011
+OBSERVATION COMPARISON TABLE 
+WX Report 
+Parameter 
+Human Observation 
+AWOS Observation 
+Cloud amount 
+and sky 
+conditions 
+Observer views entire celestial dome and determines 
+cloud‑base height, layer amounts and opacity, and 
+cumulative amount and opacity.
+Laser ceilometer views one point directly over 
+the station. It measures the cloud‑base height, 
+then uses time integration to determine  
+layer amounts. 
+SKC or height of cloud base plus FEW, SCT, BKN, OVC. 
+Height of cloud base plus FEW, SCT, BKN, OVC. 
+Cloud‑height measurement is possible only to 
+10 000 ft AGL. “CLR” is reported if no cloud 
+below 10 000 ft AGL is detected. 
+Surface‑based layers are prefaced by “VV” and a 
+three‑figure vertical visibility. 
+No difference.
+The cloud layer amounts are cumulative.
+No difference.
+Ceilometer may occasionally report the true 
+occurrence of multiple overcast layers.
+Multiple overcast layers can be detected and 
+reported by the ceilometer. 
+Ceilometer may occasionally detect ice crystals 
+or strong temperature inversion aloft and 
+report them as cloud layers. Check GFA and 
+TAF for further information.
+Reported cloud layers in precipitation 
+are comparable to or lower than human 
+observations.
+On rare occasions, the laser ceilometer may 
+report CLR during reduced visibility and 
+precipitation situations—a report of sky CLR 
+may be false.
+Check the TAF and the GFA for further 
+information.
+Temperature 
+and dew point.
+Temperature then dew point expressed as a two-digit 
+number in degrees Celsius, separated by a forward 
+slash (/) and preceded by an “M” for below freezing 
+temperatures, e.g., 03/M05.
+No difference.
+Altimeter 
+setting 
+An “A” followed by a four‑digit number in inches of 
+mercury. e.g., A2997. 
+No difference.
+Recent 
+weather 
+Recent weather of operational significance, but not 
+occurring at the time of the observation, shall  
+be reported. 
+Not reported in the AWOS METAR or SPECI 
+message. The VGM is capable of reporting  
+recent freezing precipitation. 
+Wind shear 
+Existence in the lower layers shall be reported 
+Not reported by AWOS.
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 46 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+157
+OBSERVATION COMPARISON TABLE 
+WX Report 
+Parameter 
+Human Observation 
+AWOS Observation 
+Supplementary 
+information 
+(Remarks)
+See the table in MET 3.15.3(j) for the symbols used to 
+describe clouds and obscuring phenomena.
+Clouds and obscuring phenomena are not 
+described in METAR AUTO or  
+SPECI AUTO reports. 
+Significant weather or variation not reported elsewhere 
+in the report.
+Currently, “Remarks” are limited. When the 
+visibility is variable, the remark “VIS VRB” 
+followed by the limits will appear, e.g., VIS VRB 
+0.5V3.0 (visibility reported in tenths). 
+When icing is detected, “ICG”, “ICG INTMT” 
+or “ICG PAST HR” will appear. Remarks on 
+precipitation amount, rapid changes in pressure 
+may also appear. 
+Barometric 
+pressure
+The last remark in the METAR or SPECI is the mean sea 
+level pressure in hectopascals, e.g., SLP127 (1012.7 hPa).
+No difference.
+The following compares a routine observation made from a 
+human observer with the equivalent observation that might 
+have been made by an AWOS. 
+Human METAR/SPECI Observation 
+METAR CYEG 151200Z CCA 12012G23KT 3/4SM R06R/4000FT/D 
+–RA BR FEW008 SCT014 BKN022 OVC035 10/09 A2984 RETSRA 
+RMK SF1SC2SC4SC1 VIS W2 SLP012= 
+AWOS METAR AUTO/SPECI AUTO Observation 
+METAR CYEG 151200Z AUTO CCA 12012G23KT 3/4SM –RA 
+FEW008 SCT014 BKN022 OVC035 10/09 A2984 RMK SLP012= 
+NOTE: If an AWOS sensor is malfunctioning or has shut 
+down, that report parameter will be missing from the 
+METAR AUTO or SPECI AUTO.
+3.15.6	 Other Automated Reports 
+3.15.6.1	 Limited Weather Information System (LWIS) 
+The LWIS is for use at aerodromes where provision of a full 
+surface weather observation program is not justified, but 
+full‑ or part‑time support for a Canada Air Pilot approach 
+is required. 
+A LWIS comprises a subset of the usual automated 
+meteorological sensors, a data processing system, a 
+communication system and, at some sites, a voice generator 
+module (VGM) with VHF transmitter. The on‑the‑hour data 
+collection is coded and disseminated as an hourly, limited 
+weather observation. No special (SPECI) observations are 
+issued by LWIS. 
+LWIS reports wind direction, speed and gust; temperature; 
+dew point; and altimeter setting, which has fail‑safe sensors. 
+The wind direction is reported in degrees true, unless using 
+the VGM, which is reported in degrees Magnetic in Southern 
+Domestic Airspace.
+An example of a LWIS message is: 
+LWIS CWDL 291700Z AUTO 25010G15KT 03/M02 A3017= 
+3.15.6.2	 Voice Generator Module Reports 
+Where a VGM, VHF radio and/or telephone are connected to 
+the AWOS or LWIS, the most recent data gathered once each 
+minute will be broadcast to pilots on the VHF frequency and/
+or by calling the telephone number published in the Canada 
+Flight Supplement (CFS). A pilot with a VHF receiver should 
+be able to receive the VGM transmission at a range of 75 NM 
+from the site at an altitude of 10 000 ft AGL. Weather data will 
+be broadcast in the same sequence as that used for METARs 
+and SPECIs. 
+The human‑observed METAR or SPECI shall take priority 
+over the AWOS or LWIS VGM report. During the hours when 
+a human observation program is operating and there is no 
+direct VHF communication between the pilot and weather 
+observer, the VGM VHF transmitter will normally be off. 
+This will eliminate the risk of a pilot possibly receiving two 
+contradictory and confusing weather reports. 
+In variable weather conditions, there may be significant 
+differences between broadcasts only a few minutes apart. It 
+is very important during these conditions to obtain several 
+broadcasts of the minutely data for comparison to develop 
+an accurate picture of the actual conditions to be expected at 
+the location. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 47 [pymupdf] ---
+
+158
+MET
+TC AIM	
+April 7, 2011
+Below is the typical format of an AWOS VGM message: 
+“(site name) AUTOMATED WEATHER OBSERVING SYSTEM—
+CURRENT OBSERVATION TAKEN AT (time) UNIVERSAL — WIND 
+(direction) (MAGNETIC/TRUE) (speed) KNOTS — VISIBILITY 
+(visibility data) STATUTE MILES — (present weather data) — 
+(sky condition/cloud data) — TEMPERATURE (temperature 
+data) CELSIUS — DEW POINT (dew point data) CELSIUS — 
+ALTIMETER (altimeter data) INCHES” 
+Below is an example of the LWIS VGM message: 
+“(site name) LIMITED WEATHER INFORMATION SYSTEM—
+CURRENT OBSERVATION TAKEN AT (time) UNIVERSAL — WIND 
+(direction) (MAGNETIC/TRUE) (speed) KNOTS — TEMPERATURE 
+(temperature data) CELSIUS — DEW POINT (dew point data) 
+CELSIUS — ALTIMETER (altimeter data) INCHES” 
+NOTE:  Missing data or data that has been suppressed is 
+transmitted as “MISSING”
+3.16	 EC/DND Weather Radar Network
+XGO
+WTP 
+XMB
+XNC CHIPMAN
+XME 
+XAM
+XLA
+WMB
+WMN
+WVY VILLEROY
+WKR
+WBI
+XDR
+WSO
+XFT
+WGJ
+XNI
+XBE
+XBU
+WHK
+XFW
+WHN
+XRA
+WWW 
+XSM
+XWL
+WUJ
+XSS
+XPG 
+3.17	 PIREP
+General 
+PIREPs are reports of weather conditions encountered by 
+aircraft during flight. PIREPs are extremely useful to other 
+pilots, aircraft operators, weather briefers and forecasters, 
+as they supplement weather information received from 
+meteorological observing stations. Pilots are encouraged to 
+file brief reports of weather conditions when giving position 
+reports, especially reports of any significant atmospheric 
+phenomena. PIREPs received by flight service personnel are 
+immediately disseminated on meteorological communications 
+circuits and provided to other ATS units and the Canadian 
+Meteorological Aviation Centres (CMAC). 
+Example: 
+UACN10 CYXU 032133 YZ UA /OV YXU 090010 /TM 2120 /FL080 
+/TP PA31 /SK 020BKN040 110OVC /TA ‑12 /WV 030045 /TB MDT 
+BLO 040 /IC LGT RIME 020‑040 /RM NIL TURB CYYZ‑CYHM
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 48 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+159
+PIREP 
+EXAMPLE 
+DECODED EXAMPLE 
+UACN10 
+Message Type: Regular PIREP. Urgent PIREPs 
+are encoded as UACN01. 
+CYXU
+Issuing office: London flight information 
+centre (FIC). 
+032133 
+Date/Time of Issue: 3rd day of the month, 
+at 2133Z. 
+YZ 
+Flight Information Region (FIR): Toronto FIR. 
+If the PIREP extends into an adjacent FIR, 
+both FIRs will be indicated. 
+UA /OV YXU 
+090010 
+Location: London VOR 090˚ radial, 10 NM. 
+PIREP location will be reported with 
+reference to a NAVAID, airport or geographic 
+coordinates (latitude/ longitude). 
+/TM 2120 
+Time of PIREP: 2120Z 
+/FL080 
+Altitude: 8 000 ft ASL. Altitude may also 
+be reported as “DURD” (during descent), 
+“DURC” (during climb) or “UNKN” 
+(unknown). 
+/TP PA31 
+Aircraft Type: Piper Navajo (PA31). 
+/SK 020BK 
+N040 110OVC 
+Sky Cover: First layer of cloud based at 
+2 000 ft with tops at 4 000 ft ASL. Second 
+layer of cloud based at 11 000 ft ASL. 
+/TA ‑12 
+Air Temperature: ‑12ºC. 
+/WV 030045 
+Wind Velocity: Wind direction 030 degrees 
+true, wind speed 45 kt. Wind direction 
+reported by pilots in degrees magnetic will 
+subsequently be converted to degrees true 
+for inclusion in PIREP. 
+/TB MDT 
+BLO 040 
+Turbulence: Moderate turbulence below 
+4 000 ft ASL. 
+/IC LGT RIME 
+020‑040 
+Icing: Light rime icing (in cloud) between 
+2 000 ft ASL and 4 000 ft ASL. 
+/RM NIL TURB 
+CYYZ-CYHM 
+Remarks: No turbulence encountered 
+between Toronto and Hamilton. 
+NOTE: Supplementary information for any of the PIREP 
+fields may be included in the remarks (RM) section 
+of the PIREP.
+3.18	 SIGMET
+General 
+These messages are intended to provide short‑term warnings 
+of certain potentially hazardous weather phenomena. The 
+list of phenomena is limited by international agreement to 
+the more serious hazards which are important to all types 
+of aircraft. 
+Warnings are issued for active thunderstorm areas, lines 
+of thunderstorms, heavy hail, severe turbulence or icing, 
+marked mountain waves, hurricanes, widespread sand or dust 
+storms, volcanic ash, and low level windshear. SIGMETs are 
+broadcast on the appropriate IFR and VFR ATS frequencies 
+upon receipt. Each SIGMET weather phenomenon is coded 
+with a letter and number that is unique to the SIGMETs issued 
+by that regional weather forecast centre. Successively higher 
+numbers supersede SIGMETs previously issued by that 
+weather forecast centre for a given letter code. Meteorological 
+reference points that may be used in SIGMET and AIRMET 
+are outlined in MET 3.5.
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 49 [pymupdf] ---
+
+160
+MET
+TC AIM	
+April 7, 2011
+EXAMPLE 
+DECODE OF EXAMPLE 
+WSCN33 CWTO 171805 
+This SIGMET was issued by the Toronto Forecast Centre to describe 
+weather phenomena in the graphic area forecast area 33 (GFACN 33) on 
+the 17th day of the month at 1805 UTC. 
+SIGMET A5 VALID 171805/172205 CWTO 
+This SIGMET (Alfa 5) supersedes its predecessor (Alfa 4), which was issued 
+by the same weather centre to describe the same weather phenomenon 
+within that GFA area. The SIGMET is valid from 1805 to 2205 UTC. 
+WTN 30 NM OF LN /4622N 07925W/
+NORTH BAY –/ 4458N07918W/ 
+MUSKOKA – /4302N08109W/LONDON. 
+TS MAX TOPS 300 OBSD ON RADAR. LN 
+MOVG EWD AT 20 KT. LTL CHG IN INTSTY. 
+Thunderstorms have been observed on weather radar within 30 NM of a 
+line from North Bay to Muskoka to London. The maximum tops of the line 
+of thunderstorms is expected to be 30 000 ft. The line is moving in an 
+eastward direction at 20 kt. Little change in intensity is expected in the 
+development of the thunderstorms during the  
+valid period. 
+3.19	 Surface Weather Maps
+1. Check the time of the map, make sure that it is the latest 
+one available. 
+2. Always remember that weather moves. A map gives you 
+a static picture of weather conditions over a large area at 
+a specific time. Always use a map along with the latest 
+reports and forecasts. 
+3. The curving lines on the map which form patterns like 
+giant thumb‑prints are called isobars. Joining points of 
+equal sea level pressure, isobars outline the areas of High 
+and Low pressure, marked H and L, respectively. 
+4. The winds at 2000  feet AGL blow roughly parallel to 
+the isobars – in a clockwise direction around Highs and 
+counter‑clockwise around Lows. Wind speeds vary with 
+the distance between isobars. Where the lines are close 
+together, one can expect moderate to strong winds; where 
+they are far apart, expect light variable winds. 
+5. The red and blue lines are called Fronts. These lines 
+indicate the zones of contact between large air masses with 
+differing physical properties – cold vs. warm, dry vs. moist, 
+etc. Blue lines are for cold fronts – cold air advancing. Red 
+lines are for warm fronts – warm air advancing. Alternate 
+red and blue lines are for quasistationary fronts – neither 
+warm air nor cold air advancing. Hook marks in red and 
+blue are for trowals‑trough of warm air aloft. A purple 
+line is called an Occluded Front – where a cold front has 
+overtaken a warm front. Solid coloured lines are fronts 
+which produce air mass changes at the ground level as well 
+as in the upper air. Dashed coloured lines represent “upper 
+air” fronts – they also are important. Along all active 
+fronts one usually encounters clouds and precipitation. 
+6. When colours cannot be used to distinguish the various 
+kinds of fronts, monochromatic symbols are used. 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 50 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+161
+3.20	 Upper Level Charts – ANAL 
+Analysed Charts (ANAL) 
+Meteorological parameters in the upper atmosphere are 
+measured twice a day (0000Z and 1200Z). The data are 
+plotted and analysed on constant pressure level charts. 
+These charts always indicate past conditions. The 850  mb 
+(5 000 feet), 700 mb (10 000 feet), 500 mb (18 000 feet), and 
+250 mb (34 000 feet) analysed charts are available in Canada 
+and are generally in weather offices about three hours after 
+the data are recorded. 
+The maps have various fields analysed. 
+(a) Height: The solid lines (contours) on all the charts represent 
+the approximate height of the pressure level indicated by 
+the map. The contours are labelled in decametres (10’s of 
+metres) such that on a 500 mb map, 540 means 5 400 m 
+and on a 250 mb map, 020 means 10 200 m. Contours are 
+spaced 60 m (6 decametres) apart except at 250 mb where 
+the spacing is 120 m. 
+(b) Temperature: Temperature is analysed on the 850 and 
+700  mb charts only. Dashed lines are drawn at 5˚C 
+intervals and are labelled 5, 0, ‑ 5, etc. Temperatures at 500 
+and 250 mb are obtained by reading the number in the 
+upper left corner of each of the station plots. 
+(c) Wind Direction: Wind direction may be determined at any 
+point by using the height contours. The wind generally 
+blows parallel to the contours and the direction is 
+determined by keeping the “wind at your back with low 
+heights to the left”. The plotted wind arrows also provide 
+the actual wind direction at the stations. 
+(d) Wind Speed: Wind speed is inversely proportional to the 
+spacing of the height contours. (If the contours are close 
+together, the winds are strong; if far apart, the winds 
+are light.) The plotted wind arrows also provide the 
+wind speed. 
+ 
+On the 250  mb chart, wind speeds are analysed using 
+dashed lines for points with the same wind speed 
+(isotachs). The isotachs are analysed by a computer and 
+are drawn at 30 KT intervals starting at 30 KT. (NOTE: 
+Computer analysed charts have the analysed parameters 
+smoothed to some extent.) 
+3.21	 Volcanic Ash Prognostic Charts 
+(a) Availability and Coverage: These charts are produced 
+by Environment Canada (EC) only when volcanic ash 
+threatens Canadian domestic airspace or adjacent areas. 
+They are normally available 1  hour after the execution 
+of the Canadian Meteorological Centre (CMC) computer 
+model which generates them. The results are based on the 
+execution of the last global numerical weather prediction 
+model using either 0000 or 1200  UTC data. The areas 
+normally covered are Alaska, Canada, United States, the 
+North Atlantic and Northwest Pacific Oceans. 
+(b) Description: Each prognostic chart consists of six panels. 
+Each panel depicts the average ash density forecast for an 
+atmospheric layer at a specific time. The layers are surface 
+to FL200, FL200 to FL350, and FL350 to FL600. The 
+first chart depicts a 6 and 12 hour prognostic; the second 
+extends the forecast out to 18 and 24 hours. Additional 
+charts covering a time period of up to 72 hours ahead may 
+sometimes be produced. 
+ 
+The location of the volcano is indicated by the symbol 
+“s”. The average volcanic ash density in the atmospheric 
+layer is depicted as light, moderate or heavy. The isolines 
+are for 10, 100 and 1000  micrograms per cubic metre. 
+The areas between the isolines are enhanced as follows: 
+	
+10 – 100 	
+Light stippling 	
+(LGT) 
+	
+100 – 1000 	
+Dark stippling 	
+(MDT) 
+	
+> 1000 		
+No enhancement	(HVY) 
+CAUTION: Users are reminded to consult the latest SIGMET 
+for updates on the position and vertical extent of 
+the volcanic ash warning area. Even light (LGT) 
+concentrations constitute a potential danger to 
+aviation. Turbine engine flame‑outs have been 
+attributed to light volcanic ash clouds located up 
+to 1 000 NM from the source (see AIR 2.6). 
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 51 [pymupdf] ---
+
+162
+MET
+TC AIM	
+April 7, 2011
+Example of a Forecast of Visual Volcanic Ash Plume
+￼
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 
+
+
+--- Page 52 [pymupdf] ---
+
+MET
+April 7, 2011	
+TC AIM
+163
+Return to Table of Contents
+Return to Table of Contents
+Revision page
+Revision page
+Show bookmarks panel
+Show bookmarks panel
+Show highlighted revisions
+Show highlighted revisions
+ Previous page
+ Previous page
+Next page 
+Next page 

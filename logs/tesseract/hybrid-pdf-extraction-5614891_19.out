@@ -1,0 +1,866 @@
+================================================
+Hybrid PDF extraction task
+================================================
+Array job ID: 5614891
+Array task ID: 19
+SLURM job ID: 5614911
+Compute node: ib12be-005.science.gc.ca
+PDF list line: 20
+PDF: /home/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/4209a3ccd7b2_TP14371E-6.pdf
+Language: eng+fra
+DPI: 300
+Maximum pages: all
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891
+
+Python:
+/home/vib000/.conda/envs/canai-rag/bin/python
+Python 3.12.13
+
+Tesseract:
+/usr/bin/tesseract
+tesseract 4.1.1
+ leptonica-1.82.0
+  libgif 5.1.9 : libjpeg 8d (libjpeg-turbo 2.1.1) : libpng 1.6.37 : libtiff 4.3.0 : zlib 1.2.11 : libwebp 1.2.2 : libopenjp2 2.4.0
+ Found AVX512BW
+ Found AVX512F
+ Found AVX2
+ Found AVX
+ Found FMA
+ Found SSE
+ Found libarchive 3.6.0 zlib/1.2.11 liblzma/5.2.5 bz2lib/1.0.8 liblz4/1.9.3 libzstd/1.4.8
+
+Starting extraction...
+
+================================================
+Starting hybrid PDF extraction
+================================================
+PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/4209a3ccd7b2_TP14371E-6.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_19_4209a3ccd7b2_TP14371E-6
+Tesseract language: eng+fra
+Rendering DPI: 300
+Tesseract PSM: 3
+Minimum PyMuPDF text characters: 20
+SLURM job ID: 5614911
+SLURM array task: 19
+Compute node: ib12be-005.science.gc.ca
+Total pages in PDF: 160
+Pages being processed: 160
+
+Processing page 1 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4482
+Page runtime: 0.04 seconds
+
+Processing page 2 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4764
+Page runtime: 0.03 seconds
+
+Processing page 3 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5750
+Page runtime: 0.02 seconds
+
+Processing page 4 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5341
+Page runtime: 0.02 seconds
+
+Processing page 5 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4953
+Page runtime: 0.02 seconds
+
+Processing page 6 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4846
+Page runtime: 0.02 seconds
+
+Processing page 7 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4776
+Page runtime: 0.02 seconds
+
+Processing page 8 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3777
+Page runtime: 0.02 seconds
+
+Processing page 9 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4714
+Page runtime: 0.02 seconds
+
+Processing page 10 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4388
+Page runtime: 0.02 seconds
+
+Processing page 11 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4923
+Page runtime: 0.02 seconds
+
+Processing page 12 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5021
+Page runtime: 0.02 seconds
+
+Processing page 13 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3902
+Page runtime: 0.05 seconds
+
+Processing page 14 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4732
+Page runtime: 0.02 seconds
+
+Processing page 15 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4328
+Page runtime: 0.02 seconds
+
+Processing page 16 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3918
+Page runtime: 0.02 seconds
+
+Processing page 17 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4767
+Page runtime: 0.02 seconds
+
+Processing page 18 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4107
+Page runtime: 0.02 seconds
+
+Processing page 19 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3236
+Page runtime: 0.02 seconds
+
+Processing page 20 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4689
+Page runtime: 0.02 seconds
+
+Processing page 21 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 306
+Page runtime: 0.02 seconds
+
+Processing page 22 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 267
+Page runtime: 0.02 seconds
+
+Processing page 23 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 1441
+Page runtime: 0.12 seconds
+
+Processing page 24 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3074
+Page runtime: 0.04 seconds
+
+Processing page 25 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3940
+Page runtime: 0.03 seconds
+
+Processing page 26 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2995
+Page runtime: 0.04 seconds
+
+Processing page 27 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2919
+Page runtime: 0.02 seconds
+
+Processing page 28 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2684
+Page runtime: 0.02 seconds
+
+Processing page 29 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4483
+Page runtime: 0.02 seconds
+
+Processing page 30 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4190
+Page runtime: 0.02 seconds
+
+Processing page 31 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5088
+Page runtime: 0.02 seconds
+
+Processing page 32 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4611
+Page runtime: 0.02 seconds
+
+Processing page 33 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5256
+Page runtime: 0.02 seconds
+
+Processing page 34 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5435
+Page runtime: 0.02 seconds
+
+Processing page 35 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2997
+Page runtime: 0.05 seconds
+
+Processing page 36 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3979
+Page runtime: 0.03 seconds
+
+Processing page 37 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2581
+Page runtime: 0.02 seconds
+
+Processing page 38 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2040
+Page runtime: 0.02 seconds
+
+Processing page 39 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5051
+Page runtime: 0.02 seconds
+
+Processing page 40 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4588
+Page runtime: 0.02 seconds
+
+Processing page 41 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4814
+Page runtime: 0.02 seconds
+
+Processing page 42 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4833
+Page runtime: 0.02 seconds
+
+Processing page 43 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4829
+Page runtime: 0.02 seconds
+
+Processing page 44 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4255
+Page runtime: 0.02 seconds
+
+Processing page 45 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4320
+Page runtime: 0.02 seconds
+
+Processing page 46 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4238
+Page runtime: 0.02 seconds
+
+Processing page 47 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4452
+Page runtime: 0.02 seconds
+
+Processing page 48 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4718
+Page runtime: 0.02 seconds
+
+Processing page 49 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4699
+Page runtime: 0.02 seconds
+
+Processing page 50 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4486
+Page runtime: 0.02 seconds
+
+Processing page 51 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3964
+Page runtime: 0.02 seconds
+
+Processing page 52 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2767
+Page runtime: 0.03 seconds
+
+Processing page 53 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2748
+Page runtime: 0.04 seconds
+
+Processing page 54 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5334
+Page runtime: 0.02 seconds
+
+Processing page 55 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4873
+Page runtime: 0.02 seconds
+
+Processing page 56 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4906
+Page runtime: 0.02 seconds
+
+Processing page 57 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5500
+Page runtime: 0.02 seconds
+
+Processing page 58 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4962
+Page runtime: 0.02 seconds
+
+Processing page 59 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4013
+Page runtime: 0.02 seconds
+
+Processing page 60 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5338
+Page runtime: 0.02 seconds
+
+Processing page 61 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5592
+Page runtime: 0.02 seconds
+
+Processing page 62 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4140
+Page runtime: 0.02 seconds
+
+Processing page 63 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4313
+Page runtime: 0.02 seconds
+
+Processing page 64 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3638
+Page runtime: 0.02 seconds
+
+Processing page 65 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5530
+Page runtime: 0.02 seconds
+
+Processing page 66 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5536
+Page runtime: 0.02 seconds
+
+Processing page 67 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5544
+Page runtime: 0.02 seconds
+
+Processing page 68 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5140
+Page runtime: 0.02 seconds
+
+Processing page 69 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5008
+Page runtime: 0.02 seconds
+
+Processing page 70 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4584
+Page runtime: 0.02 seconds
+
+Processing page 71 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5200
+Page runtime: 0.02 seconds
+
+Processing page 72 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4998
+Page runtime: 0.02 seconds
+
+Processing page 73 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5380
+Page runtime: 0.02 seconds
+
+Processing page 74 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5356
+Page runtime: 0.02 seconds
+
+Processing page 75 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5138
+Page runtime: 0.02 seconds
+
+Processing page 76 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4388
+Page runtime: 0.02 seconds
+
+Processing page 77 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4906
+Page runtime: 0.02 seconds
+
+Processing page 78 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5022
+Page runtime: 0.02 seconds
+
+Processing page 79 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4524
+Page runtime: 0.02 seconds
+
+Processing page 80 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4965
+Page runtime: 0.02 seconds
+
+Processing page 81 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5094
+Page runtime: 0.02 seconds
+
+Processing page 82 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4477
+Page runtime: 0.02 seconds
+
+Processing page 83 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5037
+Page runtime: 0.02 seconds
+
+Processing page 84 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5179
+Page runtime: 0.02 seconds
+
+Processing page 85 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3041
+Page runtime: 0.02 seconds
+
+Processing page 86 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5070
+Page runtime: 0.02 seconds
+
+Processing page 87 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5088
+Page runtime: 0.02 seconds
+
+Processing page 88 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4496
+Page runtime: 0.02 seconds
+
+Processing page 89 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4494
+Page runtime: 0.02 seconds
+
+Processing page 90 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4860
+Page runtime: 0.02 seconds
+
+Processing page 91 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4376
+Page runtime: 0.02 seconds
+
+Processing page 92 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5021
+Page runtime: 0.02 seconds
+
+Processing page 93 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5172
+Page runtime: 0.02 seconds
+
+Processing page 94 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5147
+Page runtime: 0.02 seconds
+
+Processing page 95 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5002
+Page runtime: 0.02 seconds
+
+Processing page 96 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4478
+Page runtime: 0.02 seconds
+
+Processing page 97 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4890
+Page runtime: 0.02 seconds
+
+Processing page 98 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5806
+Page runtime: 0.02 seconds
+
+Processing page 99 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3450
+Page runtime: 0.02 seconds
+
+Processing page 100 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3615
+Page runtime: 0.02 seconds
+
+Processing page 101 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5331
+Page runtime: 0.02 seconds
+
+Processing page 102 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4176
+Page runtime: 0.02 seconds
+
+Processing page 103 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3960
+Page runtime: 0.02 seconds
+
+Processing page 104 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4538
+Page runtime: 0.02 seconds
+
+Processing page 105 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4403
+Page runtime: 0.02 seconds
+
+Processing page 106 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5850
+Page runtime: 0.02 seconds
+
+Processing page 107 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5557
+Page runtime: 0.02 seconds
+
+Processing page 108 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4445
+Page runtime: 0.02 seconds
+
+Processing page 109 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3873
+Page runtime: 0.02 seconds
+
+Processing page 110 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5369
+Page runtime: 0.02 seconds
+
+Processing page 111 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4369
+Page runtime: 0.02 seconds
+
+Processing page 112 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2928
+Page runtime: 0.02 seconds
+
+Processing page 113 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4606
+Page runtime: 0.02 seconds
+
+Processing page 114 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3696
+Page runtime: 0.04 seconds
+
+Processing page 115 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4918
+Page runtime: 0.02 seconds
+
+Processing page 116 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4893
+Page runtime: 0.02 seconds
+
+Processing page 117 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4371
+Page runtime: 0.02 seconds
+
+Processing page 118 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5076
+Page runtime: 0.02 seconds
+
+Processing page 119 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5017
+Page runtime: 0.02 seconds
+
+Processing page 120 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4727
+Page runtime: 0.02 seconds
+
+Processing page 121 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4766
+Page runtime: 0.02 seconds
+
+Processing page 122 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3695
+Page runtime: 0.03 seconds
+
+Processing page 123 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3921
+Page runtime: 0.02 seconds
+
+Processing page 124 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4547
+Page runtime: 0.02 seconds
+
+Processing page 125 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 795
+Page runtime: 0.02 seconds
+
+Processing page 126 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 832
+Page runtime: 0.03 seconds
+
+Processing page 127 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3924
+Page runtime: 0.02 seconds
+
+Processing page 128 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3421
+Page runtime: 0.02 seconds
+
+Processing page 129 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3369
+Page runtime: 0.02 seconds
+
+Processing page 130 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5225
+Page runtime: 0.02 seconds
+
+Processing page 131 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4558
+Page runtime: 0.02 seconds
+
+Processing page 132 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4014
+Page runtime: 0.03 seconds
+
+Processing page 133 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4324
+Page runtime: 0.02 seconds
+
+Processing page 134 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4505
+Page runtime: 0.02 seconds
+
+Processing page 135 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4910
+Page runtime: 0.02 seconds
+
+Processing page 136 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3962
+Page runtime: 0.02 seconds
+
+Processing page 137 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4354
+Page runtime: 0.02 seconds
+
+Processing page 138 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3481
+Page runtime: 0.02 seconds
+
+Processing page 139 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5127
+Page runtime: 0.02 seconds
+
+Processing page 140 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5291
+Page runtime: 0.02 seconds
+
+Processing page 141 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5248
+Page runtime: 0.02 seconds
+
+Processing page 142 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5097
+Page runtime: 0.02 seconds
+
+Processing page 143 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3591
+Page runtime: 0.02 seconds
+
+Processing page 144 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3599
+Page runtime: 0.03 seconds
+
+Processing page 145 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4801
+Page runtime: 0.02 seconds
+
+Processing page 146 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4745
+Page runtime: 0.02 seconds
+
+Processing page 147 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4223
+Page runtime: 0.02 seconds
+
+Processing page 148 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4587
+Page runtime: 0.02 seconds
+
+Processing page 149 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2960
+Page runtime: 0.02 seconds
+
+Processing page 150 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4106
+Page runtime: 0.02 seconds
+
+Processing page 151 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5110
+Page runtime: 0.02 seconds
+
+Processing page 152 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4207
+Page runtime: 0.02 seconds
+
+Processing page 153 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 5178
+Page runtime: 0.02 seconds
+
+Processing page 154 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4384
+Page runtime: 0.02 seconds
+
+Processing page 155 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4688
+Page runtime: 0.02 seconds
+
+Processing page 156 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4383
+Page runtime: 0.02 seconds
+
+Processing page 157 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 3145
+Page runtime: 0.02 seconds
+
+Processing page 158 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 4668
+Page runtime: 0.02 seconds
+
+Processing page 159 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 2062
+Page runtime: 0.02 seconds
+
+Processing page 160 of 160
+Extraction method: PyMuPDF
+PyMuPDF characters: 265
+Page runtime: 0.02 seconds
+
+================================================
+PDF processing finished
+================================================
+PDF status: success
+Pages attempted: 160
+Pages successful: 160
+Pages failed: 0
+Pages using PyMuPDF: 160
+Pages sent to Tesseract: 0
+OCR avoidance rate: 100.0%
+Characters extracted: 694254
+Total runtime: 4.09 seconds
+Successful pages per minute: 2345.94
+Text output: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_19_4209a3ccd7b2_TP14371E-6/4209a3ccd7b2_TP14371E-6_extracted.txt
+Page metrics: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_19_4209a3ccd7b2_TP14371E-6/page_metrics.csv
+PDF summary: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_19_4209a3ccd7b2_TP14371E-6/summary.csv
+
+Array task finished successfully.

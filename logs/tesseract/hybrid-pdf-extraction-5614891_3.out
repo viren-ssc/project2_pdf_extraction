@@ -1,0 +1,326 @@
+================================================
+Hybrid PDF extraction task
+================================================
+Array job ID: 5614891
+Array task ID: 3
+SLURM job ID: 5614895
+Compute node: ib12be-005.science.gc.ca
+PDF list line: 4
+PDF: /home/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/04d16a127fe7_TP14371E-5.pdf
+Language: eng+fra
+DPI: 300
+Maximum pages: all
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891
+
+Python:
+/home/vib000/.conda/envs/canai-rag/bin/python
+Python 3.12.13
+
+Tesseract:
+/usr/bin/tesseract
+tesseract 4.1.1
+ leptonica-1.82.0
+  libgif 5.1.9 : libjpeg 8d (libjpeg-turbo 2.1.1) : libpng 1.6.37 : libtiff 4.3.0 : zlib 1.2.11 : libwebp 1.2.2 : libopenjp2 2.4.0
+ Found AVX512BW
+ Found AVX512F
+ Found AVX2
+ Found AVX
+ Found FMA
+ Found SSE
+ Found libarchive 3.6.0 zlib/1.2.11 liblzma/5.2.5 bz2lib/1.0.8 liblz4/1.9.3 libzstd/1.4.8
+
+Starting extraction...
+
+================================================
+Starting hybrid PDF extraction
+================================================
+PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/04d16a127fe7_TP14371E-5.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_3_04d16a127fe7_TP14371E-5
+Tesseract language: eng+fra
+Rendering DPI: 300
+Tesseract PSM: 3
+Minimum PyMuPDF text characters: 20
+SLURM job ID: 5614895
+SLURM array task: 3
+Compute node: ib12be-005.science.gc.ca
+Total pages in PDF: 52
+Pages being processed: 52
+
+Processing page 1 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 4503
+Page runtime: 0.04 seconds
+
+Processing page 2 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 4731
+Page runtime: 0.02 seconds
+
+Processing page 3 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 4781
+Page runtime: 0.02 seconds
+
+Processing page 4 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 4552
+Page runtime: 0.02 seconds
+
+Processing page 5 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 5161
+Page runtime: 0.02 seconds
+
+Processing page 6 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 4937
+Page runtime: 0.02 seconds
+
+Processing page 7 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 4256
+Page runtime: 0.02 seconds
+
+Processing page 8 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 1344
+Page runtime: 0.02 seconds
+
+Processing page 9 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 3713
+Page runtime: 0.02 seconds
+
+Processing page 10 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2578
+Page runtime: 0.02 seconds
+
+Processing page 11 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2340
+Page runtime: 0.02 seconds
+
+Processing page 12 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 3596
+Page runtime: 0.02 seconds
+
+Processing page 13 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2984
+Page runtime: 0.02 seconds
+
+Processing page 14 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 1864
+Page runtime: 0.02 seconds
+
+Processing page 15 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 3337
+Page runtime: 0.02 seconds
+
+Processing page 16 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2090
+Page runtime: 0.02 seconds
+
+Processing page 17 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 1905
+Page runtime: 0.02 seconds
+
+Processing page 18 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2008
+Page runtime: 0.02 seconds
+
+Processing page 19 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 1716
+Page runtime: 0.02 seconds
+
+Processing page 20 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 265
+Page runtime: 0.02 seconds
+
+Processing page 21 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 306
+Page runtime: 0.06 seconds
+
+Processing page 22 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 469
+Page runtime: 0.06 seconds
+
+Processing page 23 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 1638
+Page runtime: 0.02 seconds
+
+Processing page 24 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 1619
+Page runtime: 0.02 seconds
+
+Processing page 25 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 1511
+Page runtime: 0.02 seconds
+
+Processing page 26 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 518
+Page runtime: 0.02 seconds
+
+Processing page 27 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2697
+Page runtime: 0.02 seconds
+
+Processing page 28 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2641
+Page runtime: 0.03 seconds
+
+Processing page 29 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 5767
+Page runtime: 0.02 seconds
+
+Processing page 30 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 5585
+Page runtime: 0.02 seconds
+
+Processing page 31 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 5539
+Page runtime: 0.02 seconds
+
+Processing page 32 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2483
+Page runtime: 0.03 seconds
+
+Processing page 33 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 4382
+Page runtime: 0.02 seconds
+
+Processing page 34 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 3882
+Page runtime: 0.02 seconds
+
+Processing page 35 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2991
+Page runtime: 0.02 seconds
+
+Processing page 36 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 541
+Page runtime: 0.02 seconds
+
+Processing page 37 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 5518
+Page runtime: 0.02 seconds
+
+Processing page 38 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2860
+Page runtime: 0.02 seconds
+
+Processing page 39 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 3313
+Page runtime: 0.02 seconds
+
+Processing page 40 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 5170
+Page runtime: 0.02 seconds
+
+Processing page 41 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 4082
+Page runtime: 0.02 seconds
+
+Processing page 42 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 3634
+Page runtime: 0.02 seconds
+
+Processing page 43 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2574
+Page runtime: 0.02 seconds
+
+Processing page 44 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2130
+Page runtime: 0.02 seconds
+
+Processing page 45 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2349
+Page runtime: 0.02 seconds
+
+Processing page 46 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 3967
+Page runtime: 0.02 seconds
+
+Processing page 47 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2082
+Page runtime: 0.04 seconds
+
+Processing page 48 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 2744
+Page runtime: 0.02 seconds
+
+Processing page 49 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 3051
+Page runtime: 0.02 seconds
+
+Processing page 50 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 4101
+Page runtime: 0.02 seconds
+
+Processing page 51 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 318
+Page runtime: 0.02 seconds
+
+Processing page 52 of 52
+Extraction method: PyMuPDF
+PyMuPDF characters: 265
+Page runtime: 0.02 seconds
+
+================================================
+PDF processing finished
+================================================
+PDF status: success
+Pages attempted: 52
+Pages successful: 52
+Pages failed: 0
+Pages using PyMuPDF: 52
+Pages sent to Tesseract: 0
+OCR avoidance rate: 100.0%
+Characters extracted: 153388
+Total runtime: 1.23 seconds
+Successful pages per minute: 2544.23
+Text output: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_3_04d16a127fe7_TP14371E-5/04d16a127fe7_TP14371E-5_extracted.txt
+Page metrics: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_3_04d16a127fe7_TP14371E-5/page_metrics.csv
+PDF summary: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_3_04d16a127fe7_TP14371E-5/summary.csv
+
+Array task finished successfully.

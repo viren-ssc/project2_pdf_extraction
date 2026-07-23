@@ -1,0 +1,11 @@
+page_number,extraction_method,pymupdf_characters,tesseract_characters,output_characters,image_width,image_height,render_seconds,ocr_seconds,total_page_seconds,status,error
+1,pymupdf,3551,0,3551,0,0,0,0,0.0369,success,
+2,pymupdf,5725,0,5725,0,0,0,0,0.0205,success,
+3,pymupdf,3164,0,3164,0,0,0,0,0.0253,success,
+4,pymupdf,4289,0,4289,0,0,0,0,0.0194,success,
+5,pymupdf,4759,0,4759,0,0,0,0,0.0191,success,
+6,pymupdf,3932,0,3932,0,0,0,0,0.0183,success,
+7,pymupdf,3094,0,3094,0,0,0,0,0.0287,success,
+8,pymupdf,4126,0,4126,0,0,0,0,0.018,success,
+9,pymupdf,2767,0,2767,0,0,0,0,0.0172,success,
+10,pymupdf,4750,0,4750,0,0,0,0,0.0185,success,

@@ -1,0 +1,5 @@
+page_number,extraction_method,pymupdf_characters,tesseract_characters,output_characters,image_width,image_height,render_seconds,ocr_seconds,total_page_seconds,status,error
+1,tesseract,0,1692,1692,2550,4200,0.3462,2.6413,2.988,success,
+2,tesseract,0,1516,1516,2550,4200,0.3303,2.3,2.6308,success,
+3,tesseract,0,692,692,2550,4200,0.3252,1.5729,1.8986,success,
+4,tesseract,0,199,199,2550,4200,0.3117,1.0717,1.3838,success,

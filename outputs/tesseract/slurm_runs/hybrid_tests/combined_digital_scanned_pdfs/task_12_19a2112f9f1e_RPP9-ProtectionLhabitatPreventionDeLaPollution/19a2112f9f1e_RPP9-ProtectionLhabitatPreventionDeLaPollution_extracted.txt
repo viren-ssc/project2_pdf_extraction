@@ -1,0 +1,2459 @@
+
+
+--- Page 1 [pymupdf] ---
+
+ 
+ 
+ 
+ 
+Rapport sur les politiques et les pratiques 
+Application des dispositions de la Loi sur les pêches sur la protection de l’habitat 
+du poisson et la prévention de la pollution 
+7 mars 2011  
+
+
+--- Page 2 [pymupdf] ---
+
+2 
+ 
+Table des matières 
+Introduction ..................................................................................................................... 4 
+Dispositions législatives et compétences ........................................................................ 6 
+Loi sur les pêches ........................................................................................................ 6 
+Division des responsabilités pour les articles 35 et 36 ................................................. 9 
+Rapports annuels au Parlement ................................................................................ 14 
+Lois provinciales et ententes fédérales–provinciales ................................................. 15 
+Programme de conservation et protection ..................................................................... 18 
+Aperçu du programme ............................................................................................... 18 
+Personnel d’exécution de la loi et responsabilités ..................................................... 21 
+Systèmes de gestion des données ............................................................................ 25 
+Établissement des priorités et temps consacré à l’habitat ......................................... 26 
+Financement et ressources ....................................................................................... 28 
+Application des articles 35 et 36 de la Loi sur les pêches ............................................. 29 
+Le rôle de C et P et d’autres parties dans la protection de l’habitat (article 35) ......... 31 
+Nombre d’incidents courants et descriptions en vertu de l’article 35 ......................... 34 
+Le rôle d’EC dans l’application de la loi en matière de prévention de la pollution 
+(article 36) .................................................................................................................. 36 
+Politiques et protocoles actuels pour la mise en application des articles 35 et 36 ..... 39 
+Politique de conformité et d’application des dispositions de la Loi sur les pêches 
+pour la protection de l’habitat du poisson et la prévention de la pollution (novembre 
+2001) ...................................................................................................................... 39 
+Entente de travail provisoire pour l’application du paragraphe 36(3) de la Loi sur les 
+pêches entre EC et la région du Pacifique et du Yukon du MPO (février 2006) ..... 42 
+
+
+--- Page 3 [pymupdf] ---
+
+3 
+Ébauche de la politique nationale sur l’application pour C et P .............................. 43 
+Protocole national des mesures de conformité touchant l’habitat entre le 
+Programme de gestion de l’habitat et la Direction générale de la conservation et de 
+la protection (décembre 2010) ............................................................................... 44 
+Vérifications, recommandations et réponses récentes .................................................. 46 
+Vérification du programme de conservation et de protection (2009) ......................... 46 
+Rapport « La protection de l’habitat du poisson » du CEDD (2009) .......................... 49 
+Annexe A – Liste des acronymes utilisés ...................................................................... 52 
+Annexe B – Analyse des heures des agents des pêches fournie par C et P dans la 
+région du Pacifique........................................................................................................ 53 
+Annexe C – Aperçu des rôles et responsabilités du PGH et de C et P dans le cadre de 
+la prestation des activités liées à la conformité touchant l’habitat ................................. 55 
+ 
+
+
+--- Page 4 [pymupdf] ---
+
+4 
+Introduction 
+1. 
+Le présent rapport sur les politiques et les pratiques (le rapport) présente un 
+aperçu des politiques et des pratiques du ministère des Pêches et des Océans 
+(le MPO ou le Ministère) concernant l’application des articles 35 et 36 de la Loi 
+sur les pêches. Les responsabilités du ministère de l’Environnement 
+(Environnement Canada ou EC) découlant de l’article 36 y sont également 
+traitées. Le rapport s’appuie principalement sur de l’information provenant de 
+documents communiqués à la Commission ou autrement produits dans le cadre 
+de son enquête. Le rapport est aussi précis que ces documents.1
+2. 
+Le rapport ne prétend pas être exhaustif ni faire autorité. Il résume le contexte 
+dans lequel se déroulent les audiences portant sur les questions d’application 
+des dispositions sur la protection de l’habitat du poisson. Il devrait être lu en 
+parallèle avec le rapport sur les politiques et les pratiques de gestion de l’habitat 
+du poisson (le RPP sur la gestion de l’habitat du poisson). Le RPP sur la gestion 
+de l’habitat du poisson fournit une grande partie du contexte du rapport, 
+notamment la structure du Programme de gestion de l’habitat, tant au niveau 
+national que régional, ainsi que les changements récents dans les politiques en 
+ce qui concerne la protection de l’habitat du poisson, notamment le Plan de 
+modernisation du processus environnemental (PMPE) et la Modernisation des 
+mesures de conformité touchant l’habitat (MMCH) mentionnés brièvement 
+ci-dessous. Une question liée à l’application des dispositions de protection de 
+l’habitat qui n’est pas abordée en détail dans le rapport est l’application des 
+dispositions relatives aux activités d’élevage du poisson. Cette question devrait 
+être abordée dans un rapport ultérieur sur les politiques et les pratiques centré 
+sur l’aquaculture.  
+ 
+                                            
+1 Le mandat de la Commission autorise le Commissaire à utiliser le système automatisé de gestion des 
+documents prescrit par le procureur général du Canada, Ringtail Legal. Quelques références dans le 
+rapport comprennent l’indicateur de document unique assigné à un document donné par la base de 
+données Ringtail, comme « CAN 002605 ». 
+
+
+--- Page 5 [pymupdf] ---
+
+5 
+3. 
+Une liste des acronymes et des abréviations utilisés dans le rapport se trouve à 
+l’annexe A. 
+4. 
+Une distinction est faite dans le rapport entre les termes « conformité » et 
+« application de la loi ». Ces termes y sont utilisés de la même manière que dans 
+les définitions établies dans la Politique de conformité et d’application des 
+dispositions de la Loi sur les pêches pour la protection de l’habitat du poisson et 
+la prévention de la pollution, diffusée par le gouvernement du Canada en 2001 :2
+La « conformité » signifie état de « conformité à la loi ». Les agents de 
+réglementation font respecter les dispositions de la Loi sur les pêches pour la 
+protection de l’habitat du poisson et la prévention de la pollution grâce à deux 
+types d’activité : la promotion et l’application de la loi. 
+ 
+Les mesures pour promouvoir la conformité comprennent : 
+i) 
+la communication et la publication d’information; 
+ii) 
+l’éducation du public; 
+iii) 
+la consultation des parties touchées par ces dispositions de la Loi sur les 
+pêches; 
+iv) 
+l’assistance technique. 
+L’application de la loi passe par l’exercice ou l’application des pouvoirs attribués 
+en vertu de la loi. L’application des dispositions sur la protection de l’habitat du 
+poisson et la prévention de la pollution se fait par l’entremise des activités 
+suivantes : 
+i) 
+les inspections visant à contrôler ou à vérifier la conformité; 
+ii) 
+les enquêtes sur les contraventions présumées; 
+iii) 
+l’octroi d’avertissements, de directives émises par les inspecteurs, 
+d’autorisations et d’arrêtés ministériels, sans recours aux poursuites en 
+justice; 
+iv) 
+les poursuites en justice, telles l’injonction, la poursuite judiciaire, 
+l’ordonnance judiciaire en cas de condamnation et la poursuite civile pour 
+le recouvrement des frais. 
+                                            
+2 Environnement Canada, Politique de conformité et d’application des dispositions de la Loi sur les 
+pêches pour la protection de l’habitat du poisson et la prévention de la pollution (novembre 2001), 3. 
+
+
+--- Page 6 [pymupdf] ---
+
+6 
+Dispositions législatives et compétences 
+Loi sur les pêches 
+5. 
+La Loi sur les pêches3
+35. (1) Il est interdit d’exploiter des ouvrages ou entreprises entraînant la 
+détérioration, la destruction ou la perturbation de l’habitat du poisson. 
+ renferme des dispositions regroupées sous l’en-tête 
+« Protection de l’habitat des poissons et prévention de la pollution » aux 
+articles 34 à 42.1. Les principales interdictions en ce qui touche l’habitat du 
+poisson se trouvent aux articles 35 et 36, comme suit : 
+(2) Le paragraphe (1) ne s’applique pas aux personnes qui détériorent, 
+détruisent ou perturbent l’habitat du poisson avec des moyens ou dans des 
+circonstances autorisés par le ministre ou conformes aux règlements pris par le 
+gouverneur en conseil en application de la présente loi. 
+36. (1) Il est interdit de : 
+a) jeter par-dessus bord du lest, des cendres de charbon, des pierres ou 
+d’autres substances nocives dans une rivière, un port, une rade, ou dans 
+des eaux où se pratique la pêche; 
+b) laisser ou déposer ou faire jeter, laisser ou déposer sur la rive, la grève 
+ou le bord de quelque cours ou nappe d’eau, ou sur la grève entre les 
+laisses de haute et de basse mer, des déchets ou issues de poissons ou 
+d’animaux marins;  
+c) laisser du poisson gâté ou en putréfaction dans un filet ou autre engin 
+de pêche. 
+(2) Les déchets ou issues de poissons peuvent être enterrés sur la grève, 
+au-delà de la laisse de haute mer. 
+(3) Sous réserve du paragraphe (4), il est interdit d’immerger ou de rejeter une 
+substance nocive — ou d’en permettre l’immersion ou le rejet — dans des eaux 
+où vivent des poissons, ou en quelque autre lieu si le risque existe que la 
+substance ou toute autre substance nocive provenant de son immersion ou rejet 
+pénètre dans ces eaux. 
+(4) Par dérogation au paragraphe (3), il est permis d’immerger ou de rejeter :  
+a) les déchets ou les polluants désignés par les règlements applicables 
+aux eaux ou lieux en cause pris par le gouverneur en conseil en 
+application d’une autre loi, pourvu que les conditions, notamment les 
+quantités maximales, qui y sont fixées soient respectées; 
+                                            
+3 L.R.C. 1985, ch. F-14, modifiée. 
+
+
+--- Page 7 [pymupdf] ---
+
+7 
+b) les substances nocives des catégories désignées ou prévues par les 
+règlements applicables aux eaux ou lieux en cause, ou aux ouvrages ou 
+entreprises ou à leurs catégories, pris par le gouverneur en conseil en 
+application du paragraphe (5), pourvu que les conditions, notamment les 
+quantités maximales et les degrés de concentration, qui y sont fixées 
+soient respectées. 
+(5) Pour l’application de l’alinéa (4)b), le gouverneur en conseil peut, par 
+règlement, déterminer :….  
+6. 
+En résumé, l’article 35 interdit la détérioration, la destruction ou la perturbation 
+(DDP) de l’habitat du poisson et l’article 36, le dépôt de substances nocives dans 
+les eaux où vivent des poissons.4
+7. 
+Le paragraphe 36(5) décrit les choses que le gouverneur en conseil peut 
+prescrire dans les règlements liés au paragraphe 36(4). Le gouverneur en 
+conseil a pris les règlements suivants en vertu du paragraphe 36(5) :
+ L’application de ces deux articles est traitée 
+plus longuement ci-dessous. Pour une discussion générale des politiques et des 
+pratiques du Ministère en ce qui concerne la protection de l’habitat du poisson, y 
+compris la délivrance d’autorisations pour la DDP de l’habitat du poisson en vertu 
+de l’article 35, voir le RPP sur la gestion de l’habitat de la Commission. 
+5
+• Règlement sur le mercure des effluents de fabriques de chlore, C.R.C., 
+ch. 811; 
+ 
+• Règlement sur les effluents de l’industrie de la viande et de la volaille, 
+C.R.C., ch. 818; 
+• Règlement sur les effluents des mines de métaux, DORS/2002-222; 
+• Règlement sur les effluents des raffineries de pétrole, C.R.C., ch. 828;  
+                                            
+4 L’article 36 est familièrement désigné la disposition sur la « prévention de la pollution » et l’article 35, la 
+disposition sur la « protection de l’habitat ». 
+5 Il est à noter que, en 2009, le commissaire à l’environnement et au développement durable a déclaré 
+que « [Sur les six règlements relatifs aux dispositions de prévention de la pollution de la Loi sur les 
+pêches qui sont en vigueur actuellement], Environnement Canada en administre deux de manière active : 
+le Règlement sur les effluents des fabriques de pâtes et papiers et le Règlement sur les effluents des 
+mines de métaux. Les quatre autres règlements datent des années 1970 et visent des techniques et des 
+pratiques dépassées, ce qui rend leur application difficile. » (Voir : Rapport du commissaire à 
+l’environnement et au développement durable, Chapitre 1 : La protection de l’habitat du poisson (2009) 
+[CAN 024152], 40. 
+
+
+--- Page 8 [pymupdf] ---
+
+8 
+• Règlement sur les effluents des établissements de transformation de la 
+pomme de terre, C.R.C., ch. 829; 
+• Règlement sur les effluents des fabriques de pâtes et papiers, 
+DORS/92-269. 
+8. 
+De plus, le gouverneur en conseil a déposé en mars 2010 le projet de Règlement 
+sur les effluents des systèmes d’assainissement des eaux usées. Pour un 
+complément d’information sur certains des règlements pris en application du 
+paragraphe 36(5), voir le rapport à paraître de la Commission sur les politiques 
+et les pratiques en ce qui concerne les eaux usées et les effluents des mines et 
+des fabriques de pâtes. 
+9. 
+La Loi sur les pêches énonce également des exigences pour ce qui est de fournir 
+des renseignements à la demande du ministre (ou de la propre initiative des 
+personnes concernées si cela est exigé par règlement) en ce qui concerne « des 
+ouvrages ou entreprises de nature à entraîner soit l’immersion de substances 
+nocives dans des eaux où vivent des poissons ou leur rejet en quelque autre lieu 
+si le risque existe que la substance nocive en cause, ou toute autre substance 
+nocive provenant de son rejet, pénètre dans ces eaux, soit la détérioration, la 
+perturbation ou la destruction de l’habitat du poisson... »6
+10. 
+Les infractions aux paragraphes 35(1) ou 36(1) ou (3) peuvent être poursuivies 
+par procédure sommaire ou par mise en accusation, avec respectivement des 
+amendes de jusqu’à 300 000 $ ou emprisonnement de six mois et des amendes 
+de jusqu’à 1 000 000 $ ou emprisonnement de jusqu’à trois ans.
+  
+7
+11. 
+De plus, les paragraphes 42(1) et 42(2) prévoient des recours civils pour les frais 
+exposés par Sa Majesté du chef du Canada ou d’une province pour réduire ou 
+atténuer tout dommage causé par le dépôt d’une substance nocive en 
+contravention de l’article 36. En outre, le paragraphe 42(3) rend les personnes 
+qui étaient propriétaires de la substance nocive ou avaient toute autorité sur 
+  
+                                            
+6 Loi sur les pêches, art. 37. 
+7 Loi sur les pêches, art. 40. 
+
+
+--- Page 9 [pymupdf] ---
+
+9 
+celle-ci, qui sont à l’origine du rejet ou de l’immersion de la substance nocive 
+dans des eaux où vivent des poissons, ou y ont contribué en contravention de 
+l’article 36 responsables de toutes les pertes de revenu subies par les titulaires 
+d’un permis de pêche commerciale.8
+Division des responsabilités pour les articles 35 et 36 
+ 
+12. 
+Les articles 35 (DDPH) et 36 (dépôt de substances nocives dans des eaux où 
+vivent des poissons) énoncent des infractions largement définies. Certains 
+événements ou circonstances peuvent être considérés comme des infractions 
+aux deux articles. Par exemple, l’entrée de sédiments dans des eaux où vivent 
+des poissons en conséquence du défrichement, de la construction de route ou 
+d’autres activités d’utilisation du sol peut être considérée comme une infraction à 
+l’article 35 ou 36.  
+13. 
+Alors que le ministre des Pêches et des Océans est responsable en dernier lieu 
+de l’application de la Loi sur les pêches, y compris les articles 35 et 36,9 la 
+responsabilité administrative de ces articles a été divisée entre deux ministères : 
+le MPO et EC. Cette division est une source de préoccupations chez certains 
+observateurs et au sein du gouvernement.10
+14. 
+Au début des années 1970, les compétences et les rôles respectifs du MPO et 
+d’EC ont évolué. Dans un survol historique des travaux menés par le MPO sur 
+l’habitat du poisson, diffusé en 2008, Otto Langer, biologiste spécialiste de 
+l’habitat travaillant autrefois au MPO, décrit comment dès le début des 
+ 
+                                            
+8 Loi sur les pêches, par. 42(3). 
+9 Il est à noter que la définition de ministre donnée à l’article 2 de la Loi sur les pêches établit une 
+exception à ceci : « ministre » Le ministre des Pêches et des Océans ou, pour toute mesure ayant trait au 
+pipe-line du Nord, le membre du Conseil privé de la Reine pour le Canada chargé de l’application de la 
+Loi sur le pipe-line du Nord. 
+10 Voir par exemple : Note de service au directeur général. Pêches et Océans Canada et Environnement 
+Canada. Administration de l’article 36 de la Loi sur les pêches, 2004 [CAN 014253] et Rapport du 
+commissaire à l’environnement et au développement durable, Chapitre 1 : La protection de l’habitat du 
+poisson (2009) [CAN 024152]. 
+
+
+--- Page 10 [pymupdf] ---
+
+10 
+années 1970, le MPO disposait d’une [traduction] unité de lutte contre la pollution 
+bien établie.11
+[TRADUCTION] L’unité de lutte contre la pollution comptait environ 15 AP, mais 
+la plupart avaient été transférées volontairement en 1972 au nouveau Service de 
+la protection de l’environnement du ministère de l’Environnement. Le SPE a été 
+établi au sein d’EC en 1971 et la responsabilité du paragraphe 33(2) [aujourd’hui 
+l’article 36] de la Loi sur les pêches lui a été transférée. Le MPO est devenu 
+pendant un court laps de temps un service au sein d’EC—le Service des pêches. 
+Ce nouvel empire, dirigé par Jack Davis, l’ancien ministre des Pêches, a été 
+démantelé par le Premier ministre Trudeau au cours de la campagne électorale 
+fédérale suivante à cause des plaintes émanant de l’Est du Canada selon 
+lesquelles Pêches avait disparu. Le MPO et EC sont alors devenus des 
+ministères indépendants. Cela signifiait que la responsabilité des dispositions de 
+la Loi sur les pêches sur la protection de l’habitat (y compris la qualité de l’eau) 
+était maintenant divisée entre les deux ministères et ce problème a compliqué la 
+protection de la qualité de l’eau au Canada au cours des quatre dernières 
+décennies.
+ Il poursuit dans ces mots : 
+12
+15. 
+Le 17 avril 1978, le Premier ministre Trudeau a émis une directive officialisant les 
+dispositions existantes entre les deux ministères : le MPO a été chargé de la 
+responsabilité administrative de l’article 35 et EC, de l’article 36.
+ 
+13
+16. 
+En mai 1985, le MPO et EC ont signé un protocole d’entente (PE de 1985) relatif 
+à l’administration de l’article 33 [aujourd’hui l’article 36] de la Loi sur les 
+pêches.
+ 
+14
+[TRADUCTION] En vertu du Protocole d’entente, le ministre des Pêches et des 
+Océans continuera d’être légalement responsable envers le Parlement pour tous 
+les articles de la Loi sur les pêches. Dans le cas de l’article 33 [aujourd’hui 
+l’article 36], le Service de la protection de l’environnement d’EC continuera 
+d’administrer les aspects traitant de la lutte contre les polluants nuisant au 
+poisson, au nom du gouvernement fédéral. Le MPO coopèrera avec EC pour 
+ Le PE de 1985 était décrit comme suit dans un communiqué de presse 
+émis par le MPO : 
+                                            
+11 Otto E. Langer, Historic Overview of DFO’s Pacific Region Habitat Management’s Workload from 1965 
+to 2008, [CAN 000123], 2. 
+12 Ibidem, 3. 
+13 Voir la discussion dans la Politique de conformité et d’application des dispositions de la Loi sur les 
+pêches pour la protection de l’habitat du poisson et la prévention de la pollution, Environnement Canada 
+(novembre 2001), 1.  
+14 Memorandum of Understanding between the Department of Fisheries and Oceans and The 
+Department of the Environment on the subject of the Administration of Section 33 of the Fisheries Act, 
+Ottawa, Ontario, Mai 1985 [CAN 002960]. 
+
+
+--- Page 11 [pymupdf] ---
+
+11 
+établir les priorités fédérales en matière de protection du poisson et de son 
+habitat contre les activités nuisibles. 
+On s’attend à ce que l’entente simplifie les relations entre l’industrie, le 
+gouvernement provincial et le gouvernement fédéral dans les dossiers de la 
+pollution de l’eau grâce à la mise sur pied d’une agence responsable de 
+l’administration. Cette mesure favorise l’accroissement de l’efficience des 
+services offerts par le gouvernement fédéral et ouvre la voie à une plus grande 
+coopération avec les provinces.15
+17. 
+Le PE de 1985 énonce l’entente des parties officialisant leurs rôles respectifs et 
+inclut un accord sur les points suivants :
+ 
+16
+• 
+[TRADUCTION] Les gestionnaires principaux régionaux sont responsables de 
+communiquer entre eux en ce qui concerne les questions de fond et les 
+préoccupations des parties, comme les enquêtes; les positions ministérielles; 
+les plans de diffusion de déclarations publiques; les plans de consultation du 
+public; les plans de surveillance et de vérification des projets approuvés; le 
+financement et la coordination des programmes de recherche et de 
+surveillance; les projets de règlements et de modifications; les politiques 
+proposées sur l’habitat du poisson et la qualité de l’environnement; et les 
+examens annuels des programmes; 
+ 
+• 
+Les parties ne discutent pas en public les décisions relatives à une demande 
+de projet tant que les parties n’ont pas discuté de la question et pris une 
+décision; 
+• 
+Les sous-ministres adjoints se réunissent au moins une fois par an;  
+• 
+Les parties peuvent mutuellement établir toutes procédures informelles 
+requises à l’administration centrale ou dans les régions aux fins de 
+communiquer rapidement entre elles et de satisfaire en général aux 
+dispositions de la présente entente; 
+• 
+Le PE de 1985 ne requiert pas de ressources additionnelles de la part de l’une 
+ou l’autre partie, car chaque partie affecte régulièrement des fonds et des 
+ressources humaines au titre de ses services votés aux fins de l’administration 
+d’un programme de gestion de l’habitat du poisson dans le cas du MPO et de 
+l’article 33 [aujourd’hui l’article 36], d’une part, et EC, d’autre part;  
+• 
+Le fonctionnement du PE de 1985 sera passé en revue chaque année; 
+                                            
+15 Pêches et Océans Canada, communiqué de presse, Fisheries and Oceans, Environment Canada Sign 
+Memorandum of Understanding on Administration of Section 33 of the Fisheries Act, Le mardi 7 mai 1985 
+[CAN 002960]. 
+16 Memorandum of Understanding between the Department of Fisheries and Oceans and The 
+Department of the Environment on the subject of the Administration of Section 33 of the Fisheries Act, 
+Ottawa, Ontario, Mai 1985 [CAN 002960]. 
+
+
+--- Page 12 [pymupdf] ---
+
+12 
+• 
+Des accords de fait appropriés peuvent être conclus pour des régions 
+particulières et devenir des annexes du PE de 1985. 
+18. 
+En 1987, EC et le MPO en Colombie-Britannique et au Yukon ont signé un 
+accord régional de collaboration (accord régional de collaboration ou ARC).17 La 
+fin convenue de cet accord était [traduction] d’identifier les rôles et 
+responsabilités d’EC et du MPO, d’établir les procédures et les lignes directrices, 
+ainsi que d’améliorer la communication efficace, la coordination et la coopération 
+entre les deux ministères en ce qui concerne les questions relevant de l’article 33 
+[aujourd’hui l’article 36] dans la province de Colombie-Britannique et le Territoire 
+du Yukon.18
+19. 
+La clause 2.1 portant sur les rôles techniques dispose, en partie, que la Direction 
+générale de la protection de l’environnement d’EC [traduction] exécutera des 
+activités relatives à l’application de la loi conformément aux politiques et 
+procédures établies; fournira d’autres compétences techniques pertinentes; 
+passera en revue toutes les poursuites planifiées en vertu de l’article 33 
+[aujourd’hui l’article 36] conformément aux Procédures de poursuite en matière 
+d’habitat du MPO. De même, le MPO [traduction] exécutera des activités 
+relatives à l’application de la loi conformément aux politiques et procédures 
+établies et passera en revue toutes les poursuites planifiées par la Direction 
+générale de la protection de l’environnement en vertu de l’article 33 [aujourd’hui 
+l’article 36] conformément au mandat du MPO en ce qui concerne le poisson et 
+son habitat en Colombie-Britannique et au Yukon.
+ L’ACR prévoit entre autres des examens annuels, des procédures 
+d’arbitrage, les rôles techniques, la division des responsabilités pour les renvois 
+interministériels pour la délivrance de permis, les interventions en cas d’urgence, 
+les communications et les procédures d’application de la loi et de conformité.  
+19
+                                            
+17 Regional Working Agreement Between the Department of Environment and the Department of 
+Fisheries & Oceans for Administration of Section 33 of the Fisheries Act in British Columbia and Yukon, 
+Vancouver, C.-B., Signé le 19 juin 1987 [CAN 006053]. 
+  
+18 Ibidem, clause 1.1. 
+19 Ibidem, clause 2.1. 
+
+
+--- Page 13 [pymupdf] ---
+
+13 
+20. 
+L’accord régional de collaboration traite aussi de l’intervention en cas 
+d’événements majeurs, tels les déversements ou les rejets de grands volumes 
+de pétrole ou d’autres substances posant une menace pour le poisson.20 La 
+Direction des urgences environnementales de la Direction générale de la 
+protection de l’environnement d’EC coordonne les interventions en cas de 
+déversement conformément à un PE fédéral-provincial. Le MPO répond aux 
+demandes d’aide de la Direction générale de la protection de l’environnement et, 
+[traduction] dans les régions éloignées, il peut prendre en main la coordination 
+initiale des procédures d’intervention en consultation avec la Direction des 
+urgences environnementales de la Direction générale de la protection de 
+l’environnement.21
+21. 
+L’accord régional de collaboration indique que [traduction] les procédures 
+d’observation et d’application de la loi seront conformes à la politique nationale 
+d’observation et d’application de la loi en voie d’élaboration par EC, le MPO et 
+JUS.
+ 
+22
+22. 
+En dernier lieu, l’ARC énonce ce qui suit : 
+ (La politique d’observation et d’application de la loi, publiée en 2001, est 
+discutée ci-dessous.)  
+[TRADUCTION] L’article 8 du PE confère au MPO le pouvoir de prendre des 
+mesures directes dans les situations où des ressources halieutiques sont 
+touchées et lorsque la Direction générale de la protection de l’environnement est 
+incapable ou réticente à prendre de telles mesures. On s’attend à ce que la prise 
+de telles mesures directes sans un certain niveau de consultation préalable avec 
+la Direction générale de la protection de l’environnement se produise rarement et 
+seulement dans des situations uniques...23
+23. 
+Au cours des dernières années, le MPO a discuté à l’interne si l’accord actuel 
+pour l’administration de l’article 36 de la Loi sur les pêches fonctionnait.
+ 
+24
+                                            
+20 Ibidem, clause 2.9.1. 
+ Une 
+21 Ibidem. 
+22 Ibidem, clause 4.2. 
+23 Ibidem, clause 4.3. 
+24 Voir, par exemple, Memorandum to the Director General. Fisheries and Oceans Canada and 
+Environment Canada Administration of Section 36 of the Fisheries Act, 2004 [CAN 014253]. 
+
+
+--- Page 14 [pymupdf] ---
+
+14 
+note de service diffusée à l’interne par le MPO en 2004 fait état des grandes 
+lacunes dans l’accord actuel :  
+• 
+[TRADUCTION] EC n’a pas été suffisamment proactif dans l’administration et 
+l’application de l’article 36; 
+• 
+Aux yeux du public et des intervenants, le MPO est de fait responsable pour les 
+activités que nous nous attendons que EC mène.25
+24. 
+Trois options possibles en ce qui concerne l’article 36 sont discutées dans la 
+note de service : le « rapatriement » au MPO; le plein transfert ainsi que la 
+responsabilité pour les dispositions législatives à EC; ou la renégociation du PE 
+de 1985.
+ 
+26 À ce jour, aucune de ces options n’a été mise en œuvre, bien que le 
+Programme de conservation et protection (C et P) du MPO ait identifié un 
+examen du PE de 1985 comme une priorité nationale pour 2010-2011, dans la 
+foulée de la recommandation du commissaire à l’environnement et au 
+développement durable à l’effet qu’un tel examen soit effectué (recommandation 
+discutée ci-dessous).27
+25. 
+Le rapport traite principalement des politiques et des pratiques du MPO en ce qui 
+concerne l’application de l’article 35 de la Loi sur les pêches. Dans la mesure du 
+possible, étant donné que la communication par le gouvernement du Canada de 
+documents portant sur les ministères fédéraux autres que le MPO n’était pas 
+terminée au moment de la rédaction du rapport, il traite aussi des politiques et 
+des procédures d’EC en ce qui concerne l’application de l’article 36. 
+ 
+Rapports annuels au Parlement 
+26. 
+Le ministre des Pêches et des Océans doit préparer un rapport annuel sur 
+l’administration et l’application des dispositions de la Loi sur les pêches sur la 
+protection de l’habitat du poisson et la prévention de la pollution.28
+                                            
+25 Ibidem, p. 5. 
+ Le « Rapport 
+annuel au Parlement sur l’administration et l’application des dispositions de la Loi 
+26 Ibidem, p. 5. 
+27 Programme de conservation et protection – Priorités nationales, 2010-2011 [CAN 251560]. 
+28 Loi sur les pêches, art. 42.1. 
+
+
+--- Page 15 [pymupdf] ---
+
+15 
+sur les pêches relatives à la protection de l’habitat du poisson et à la prévention 
+de la pollution » porte sur le Programme de gestion de l’habitat du MPO et le 
+Programme de prévention de la pollution d’EC et met en lumière les activités des 
+deux ministères aux niveaux national et régional.29
+Lois provinciales et ententes fédérales–provinciales 
+ La plus grande partie du 
+rapport annuel est consacrée au résumé des initiatives de gestion de l’habitat du 
+MPO, comme le nombre d’examens de projets de développement (soumissions) 
+et les autorisations accordées en vertu de l’article 35 de la Loi sur les pêches. Il 
+donne aussi un récapitulatif des accusations portées et des condamnations 
+prononcées en vertu des articles 35 et 36 selon la région. 
+27. 
+Alors que le gouvernement fédéral a la responsabilité constitutionnelle en ce qui 
+concerne les pêcheries des côtes de la mer et de l’intérieur, la province a la 
+compétence exclusive en ce qui concerne la propriété et les droits civils dans la 
+province.30
+28. 
+En plus des sanctions imposées dans les mesures législatives propres au 
+secteur d’activité,
+ Une discussion de la division des pouvoirs en ce qui concerne les 
+matières liées au poisson et à son habitat en général se trouve dans le rapport 
+de la Commission sur les politiques et les pratiques intitulé « Survol du cadre 
+législatif » daté du 1er novembre 2010. Un grand nombre des activités 
+réglementées par la province (p. ex. foresterie, exploitation minière, utilisation et 
+aménagement des terres) peuvent avoir un impact sur l’habitat du poisson. Par 
+conséquent, ces activités peuvent être assujetties à des lois fédérales et 
+provinciales.  
+31 la province de Colombie-Britannique a promulgué la Wildlife 
+Act,32
+                                            
+29 Voir, par exemple, les rapports pour 2002-2003 [CAN 014475], 2003-2004 [CAN 014511], 2004-2005 
+[CAN 015844], 2005-2006 [CAN 027789] et 2007-2008 [CAN 180495]. 
+ qui prévoit qu’une personne commet une infraction lorsqu’elle [traduction] 
+« perturbe, détruit ou endommage l’habitat de la faune, ou rejette sur le sol ou 
+30 Constitution Act, 1867. 
+31 Certaines mesures législatives s’appliquant à l’industrie seront discutées dans des rapports ultérieurs 
+sur les politiques et les pratiques diffusés par la Commission. 
+32 Wildlife Act, R.S.B.C. 1996, ch. 488. 
+
+
+--- Page 16 [pymupdf] ---
+
+16 
+dans l’eau une substance ou un produit ou un sous-produit manufacturé d’une 
+façon qui porte tort à la faune ou à l’habitat de la faune dans une aire de gestion 
+de la faune… ».33 « Poisson » s’inscrit dans la définition de faune.34 Les aires de 
+gestion de la faune sont des aires précises désignées en vertu de la Wildlife 
+Act.35 Les sanctions pour non-respect de la Wildlife Act incluent des amendes et 
+l’emprisonnement36, et peuvent être complétées par des sentences « créatives ». 
+Par exemple, il pourrait être ordonné à une personne déclarée coupable 
+[traduction] d’indemniser le gouvernement, en tout ou en partie, des frais qu’il a 
+engagés pour la réparation ou la prévention des dommages résultant ou 
+susceptibles de résulter de la perpétration de l’infraction.37
+29. 
+La province a désigné des agents de conservation en vertu de sa Environmental 
+Management Act
+  
+38 pour appliquer la Wildlife Act ainsi que la Environmental 
+Management Act et d’autres lois provinciales sur la protection de 
+l’environnement, notamment la Water Act39 et la Water Protection Act40
+30. 
+Comme il l’est discuté en détail dans le RPP sur la gestion de l’habitat de la 
+Commission, en l’an 2000, le Canada et la Colombie-Britannique ont signé un 
+Accord sur la gestion de l’habitat du poisson.
+. Les 
+pouvoirs des agents de conservation sont décrits à la partie 9 de la 
+Environmental Management Act. 
+41
+                                            
+33 Ibidem, art. 7. 
+ Cet accord prévoit la mise sur 
+pied d’un comité fédéral-provincial sur la gestion de l’habitat du poisson qui se 
+réunira une fois par année afin « d’explorer et de tirer parti des possibilités 
+d’accroître la désignation réciproque des pouvoirs d’exécution liés à la protection 
+34 Wildlife Act, art. 1. 
+35 Ibidem, art. 4. 
+36 Ibidem, art. 84. 
+37 Ibidem, art. 84.1. 
+38 Environmental Management Act, S.B.C. 2003, ch. 53. 
+39 Water Act, R.S.B.C. 1996, ch. 483. 
+40 Water Protection Act, R.S.B.C. 1996, ch. 484. 
+41 Accord entre le Canada et la Colombie-Britannique sur la gestion de l’habitat du poisson, 13 juillet 2000 
+[CAN 094864]. Voir la date sur CAN 010966. 
+
+
+--- Page 17 [pymupdf] ---
+
+17 
+de l’habitat du poisson ».42
+4.2.8 renforcer l´exécution des exigences liées à la protection de l´habitat du 
+poisson, y compris, mais de façon non limitative : 
+ Il prévoit également la mise sur pied de « comités 
+locaux de gestion de l’habitat » afin de mettre au point une approche coordonnée 
+permettant de (entre autres choses) : 
+a. l´établissement de priorités relatives à l´exécution en collaboration 
+avec le personnel affecté à l´exécution de chacune des parties; 
+b. l´exploration de solutions pour les équipes d´exécution et de soutien 
+technique spécialisées dans les questions d´exécution des exigences 
+liées à la protection de l´habitat du poisson; 
+c. le partage des témoins experts et des services de soutien technique au 
+sein de la région.43
+31. 
+En 2002, le British Columbia Conservation Officer Service et l’unité de 
+Conservation et Protection de la région du Pacifique du MPO ont signé un 
+protocole d’entente en matière « d’assistance mutuelle ».
+ 
+44 À part les clauses 
+liées à la communication de documents ou d’information, et les limites de 
+responsabilité, le reste du document « n’a pas force de loi ».45 Le protocole décrit 
+les intentions de bonne foi de chaque service de s’entre-aider sur le terrain dans 
+des situations d’urgence ou autres et de considérer un processus pour la 
+désignation d’agents des pêches comme agents de conservation et vice versa.46
+                                            
+42 Ibidem, clause 4.1.6, p. 3. 
+  
+43 Ibidem, clause 4.2.8, p. 4. 
+44 Memorandum of Understanding between British Columbia Conservation Officer Service and 
+Department of Fisheries and Oceans Conservation and Protection Pacific Region Respecting Mutual 
+Assistance. Date d’entrée en vigueur du PE initial : 5 septembre 2002 – Date d’entrée en vigueur du PE 
+révisé : 15 juillet 2007. [CAN 002981]. 
+45 Ibidem, clause 1.4. 
+46 La désignation d’agents des pêches à titre d’agents provinciaux d’application des dispositions relatives 
+à l’habitat est aussi mentionnée dans la Politique de conformité et d’application des dispositions de la Loi 
+sur les pêches pour la protection de l’habitat du poisson et la prévention de la pollution diffusée par le 
+gouvernement du Canada en juillet 2001 [CAN 015912], 7, et l’Aperçu national du Programme de 
+conservation et de protection diffusé en 2009 [CAN 185940], 11. 
+
+
+--- Page 18 [pymupdf] ---
+
+18 
+Programme de conservation et protection  
+Aperçu du programme 
+32. 
+Le Programme de conservation et protection du Ministère « favorise et assure 
+l’observation des lois, règlements et mesures de gestion mis en œuvre pour 
+réaliser la conservation et l’utilisation durable des ressources aquatiques du 
+Canada et la protection des espèces en péril, de l’habitat du poisson et des 
+océans ».47
+33. 
+Les activités liées à l’application des dispositions sur l’habitat ne constituent 
+qu’une faible proportion des travaux menés par C et P. En 2009, 6 % de l’effort 
+total du programme de C et P au niveau national a été consacré à des initiatives 
+visant l’habitat, en comparaison de 44 % pour la pêche commerciale, 23 % pour 
+la pêche récréative et 10 % pour la pêche autochtone.
+  
+48 Des efforts ont 
+également été consacrés au niveau national à des travaux liés au Programme 
+canadien de contrôle de la salubrité des mollusques, à la chasse au phoque, à la 
+pêche étrangère et à la Loi sur les espèces en péril.49
+34. 
+C et P est une organisation grandement décentralisée. À l’administration 
+centrale, le personnel compte moins de 30 personnes. En comparaison, en 
+2009, C et P dans la région du Pacifique comptait environ 34 bureaux et 
+161 agents des pêches.
+  
+50
+35. 
+Il existe une relation fonctionnelle entre les éléments nationaux et régionaux de 
+C et P, mais pas de rapport hiérarchique. Le directeur général national de C et P 
+(Paul Steele, au moment de rédiger le rapport) relève du sous-ministre adjoint de 
+Gestion des écosystèmes et des pêches, qui lui relève du sous-ministre. Le 
+directeur régional de la région du Pacifique (Randy Nelson, au moment de 
+rédiger le rapport) relève du directeur général régional (Sue Farlinger, au 
+  
+                                            
+47 Programme de conservation et protection, Aperçu national, 2009 [CAN 185940], 7. 
+48 Ibidem, 8. 
+49 Ibidem, 8. 
+50 Programme de conservation et protection, Aperçu national, 2009 [CAN 185940], 12. 
+
+
+--- Page 19 [pymupdf] ---
+
+19 
+moment de rédiger le rapport). En réponse à l’enquête Williams de 2005 et au 
+Rapport de 2005 du Comité permanent des pêches et des océans, C et P a mis 
+en place en 2005 une structure hiérarchique51 dans la région du Pacifique à titre 
+de projet pilote.52 En 2008, une structure hiérarchique a été adoptée pour C et P 
+dans toutes les régions.53 Aujourd’hui, chaque agent des pêches relève 
+directement d’un surveillant sur le terrain. Le surveillant sur le terrain relève du 
+chef de détachement, qui lui relève du chef de zone. Enfin, ce dernier relève du 
+directeur régional de C et P.54
+36. 
+C et P exécute ses programmes par le biais du Cadre de conformité national du 
+MPO,
+  
+55
+• 
+« éducation et intendance partagée; 
+ fondé sur les trois piliers suivants :  
+• 
+suivi, contrôle et surveillance; 
+• 
+enquêtes majeures/spéciales ».56
+37. 
+Plusieurs principes sous-tendent le cadre de conformité national, soit : 
+ 
+                                            
+51 Stratos Inc. décrit « structure hiérarchique » comme suit : Structure hiérarchique : les activités 
+d'application de la loi sont centralisées dans un organisme qui se spécialise dans l'application de la loi au 
+sein du Ministère ou du Département. Les agents relèvent d'un cadre supérieur de l'administration 
+centrale qui fait partie de l'équipe de gestion du Ministère ou du Département. Les priorités en matière 
+d'application de la loi sont fixées au palier du Ministère ou du Département, en tenant compte des 
+facteurs régionaux et d'autres considérations de nature programmatique. Voir Stratos Inc., Organisation 
+des activités d’application de la loi dans des organismes de ressources naturelles choisis, Document de 
+travail présenté à la Direction générale de la vérification et de l’évaluation du ministère des Pêches et des 
+Océans (7 février 2007) [CAN 244652], 2. 
+52 Regional Management Committee Decision Paper (8 novembre 2005) [CAN 018647] et Stratos Inc., 
+Évaluation du projet pilote de structure hiérarchique de l’organisation de Conservation et Protection dans 
+la région du Pacifique (12 juin 2007) [CAN 024022], 4-6. 
+53 Fiche d’information : Improving the Conservation and Protection Program by Changing to a Line 
+Reporting Organizational Structure [CAN 019963]. 
+54 Voir la discussion générale sur le rapport hiérarchique dans Pêches et Océans Canada, Management 
+Review Assignment Report, Ébauche 3.0 (5 janvier 2009) [CAN 096034], 7-9. 
+55 L’objet du Cadre de conformité national du MPO est « d'établir un solide fondement pour les activités 
+menées par le Ministère dans le but d'assurer le maintien de la conformité. Il découle de l'initiative 
+d'examen de la conformité et de Modernisation des mesures de conformité du MPO, qui vise à réorienter 
+le programme ministériel d'application de la loi en regroupant les enjeux et les besoins intersectoriels 
+dans un régime général de conformité ». Pêches et Océans Canada, Cadre de conformité national 
+[CAN 285247]. 
+56 Ibidem. 
+
+
+--- Page 20 [pymupdf] ---
+
+20 
+• 
+« Démarche proactive (favorise l’observation volontaire); 
+• 
+Coopération (soutien accru par des partenariats); 
+• 
+Accent sur la résolution de problèmes (attention toute particulière portée à 
+des problèmes précis); 
+• 
+Accent sur le risque (effort et réponse proportionnels au risque); 
+• 
+Innovation (utilisation optimale de la technologie et des autres outils); 
+• 
+Accent sur le renseignement (rôle accru du renseignement et de l'analyse 
+pour le soutien des activités d'application de la loi); 
+• 
+Efficience et efficacité (utilisation améliorée des ressources); 
+• 
+Équilibre (combinaison appropriée d’activités entreprises pour atteindre la 
+conformité). »57
+38. 
+Un profil de risque de C et P élaboré par un consultant en juin 2008 a établi que 
+l’organisation, au niveau national, était à risque élevé (niveau défini comme 
+nécessitant la prise de mesures par le sous-ministre dans les six mois) que des 
+« événements » se produisent dans un nombre de catégories, notamment la 
+conformité volontaire, la connaissance, la désobéissance civile, la conformité 
+ministérielle et la capacité en ressources humaines.
+ 
+58 L’étude ne traite pas 
+directement des risques liés à l’habitat. Cependant, lors d’une réunion de 
+planification intégrée des travaux axée sur le risque tenue par C et P dans la 
+région du Pacifique avant la saison de pêche (du 23 au 26 février 2009), la 
+gestion de l’habitat a été identifiée comme une activité faisant face à des risques 
+au niveau des rôles et responsabilité ainsi que de la conformité volontaire.59
+                                            
+57 Ibidem. 
+ C et 
+P dans la région du Pacifique a dressé la liste suivante de ses stratégies 
+d’atténuation du risque pour la gestion de l’habitat en 2009 : 
+58 Interis, Profil de risque, Conservation et Protection, Pêches et Océans Canada, 2009 (23 juin 2008) 
+[CAN 285248]. 
+59 C&P Pacific Integrated Risk-Based Workplanning Pre-Season Session (23-26 février 2009) 
+[CAN 178071], 7. 
+
+
+--- Page 21 [pymupdf] ---
+
+21 
+• 
+[TRADUCTION] Élaborer et opérationnaliser les protocoles opérationnels de 
+secteur pour l’habitat (annexe à MMCH) [tous les chefs de secteur + 
+directeur]; 
+• 
+Préciser les rôles et responsabilités dans les nouveaux protocoles 
+opérationnels de secteur (annexe à MMCH) par le biais d’une formation 
+commune de C et P - PGH; suivi par le directeur auprès du DR - OHEP pour 
+obtenir son engagement pour un atelier de travail conjoint des chefs 
+[directeur]; 
+• 
+Établir un processus officiel pour déterminer les priorités en matière d’habitat 
+par bassin versant ou objectif stratégique du PGH; l’exercice de planification 
+stratégique rendrait les efforts plus efficaces et ferait la lumière sur la partie 
+du travail à aborder étant donné son volume élevé; 
+• 
+Évaluer la participation aux tables rondes interministérielles sur l’habitat 
+(p. ex. Cowichan) – très exigeant en main-d'œuvre, mais donne des 
+résultats – le niveau de ressources et les coûts pour les autres secteurs de 
+programme sont-ils justifiables?60
+Personnel d’exécution de la loi et responsabilités 
+ 
+39. 
+La Loi sur les pêches autorise le ministre a désigné toute personne à titre 
+« d’agents des pêches »61, « de gardes-pêche »62 ou « d’inspecteurs »63. Les 
+agents des pêches et les gardes-pêche sont nommés « pour l’application de la 
+présente loi »64 et leurs pouvoirs sont définis aux paragraphes 49 à 5665
+40. 
+Les agents des pêches et les gardes-pêche peuvent exercer des pouvoirs 
+d’inspection en vertu de la Loi. Un agent des pêches ou un garde-pêche peut 
+« procéder à la visite de tous lieux — y compris un véhicule ou navire — et y 
+effectuer des inspections, s’il a des motifs raisonnables de croire que s’y trouvent 
+des poissons, objets ou ouvrages... assujettis à l’application de la présente loi ou 
+.  
+                                            
+60 Ibidem, 12. 
+61 Loi sur les pêches, art. 5. 
+62 Loi sur les pêches, art. 5. 
+63 Loi sur les pêches, art. 38. 
+64 Loi sur les pêches, art. 5. 
+65 Voir aussi Inspections et enquêtes relatives à l’habitat (FA-LP 301), Classeur-relieur intitulé référence, 
+Version 1.0, Septembre 2008 [CAN 027769], p. 2-13; et la discussion des pouvoirs dans la Politique de 
+conformité et d’application des dispositions de la Loi sur les pêches pour la protection de l’habitat du 
+poisson et la prévention de la pollution, Environnement Canada (novembre 2001), 6-11. 
+
+
+--- Page 22 [pymupdf] ---
+
+22 
+de ses règlements »66. Il est aussi autorisé à effectuer des essais, des analyses 
+et des mesures, et à exiger de toute personne qu’elle lui fournisse pour examen 
+les registres, documents comptables ou autres documents « qu’il ait des motifs 
+raisonnables de croire contenir des renseignements utiles à l’application de la 
+présente loi ou de ses règlements »67. Dans le cas d’une maison d’habitation, 
+l’agent des pêches ou le garde-pêche ne peuvent toutefois procéder à la visite 
+« sans l’autorisation de l’occupant que s’ils sont munis du mandat prévu au 
+paragraphe (3) »68
+41. 
+Un agent des pêches peut aussi exercer des pouvoirs de perquisition dans 
+certaines situations. Un agent des pêches muni d’un mandat « peut pénétrer 
+dans tous lieux — y compris un véhicule ou navire — et y effectuer une 
+perquisition, s’il a des motifs raisonnables de croire… a) qu’on y exploite ou 
+qu’on y a exploité un ouvrage ou une entreprise en contravention avec la 
+présente loi ou ses règlements »
+.  
+69. Un agent des pêches peut aussi exercer 
+sans mandat un pouvoir de perquisition « lorsque l’urgence de la situation rend 
+difficilement réalisable l’obtention du mandat, sous réserve que les conditions de 
+délivrance de celui-ci soient réunies »70. Il y a notamment « urgence » dans les 
+cas où le délai d’obtention du mandat risquerait soit de mettre en danger des 
+personnes, soit d’entraîner la perte ou la destruction d’éléments de preuve »71
+42. 
+Les agents des pêches et les gardes-pêche peuvent arrêter sans mandat toute 
+personne dont ils ont « des motifs raisonnables de croire qu’elle a commis une 
+infraction à la présente loi ou à ses règlements » ou qu’ils prennent en se 
+préparant à commettre une telle infraction.
+. 
+72
+                                            
+66 Loi sur les pêches, par. 49(1). 
+ 
+67 Loi sur les pêches, alinéas 49(1)a) – d). 
+68 Loi sur les pêches, par. 49(2). 
+69 Loi sur les pêches, par. 49.1(1). 
+70 Loi sur les pêches, par. 49.1(3). 
+71 Loi sur les pêches, par. 49.1(4). 
+72 Loi sur les pêches, art. 50. 
+
+
+--- Page 23 [pymupdf] ---
+
+23 
+43. 
+Les agents des pêches et les gardes-pêche peuvent aussi exercer un pouvoir 
+de saisie « des bateaux de pêche, des véhicules, du poisson et de tous autres 
+objets dont il a des motifs raisonnables de croire qu’ils ont été obtenus par la 
+perpétration d’une infraction à la présente loi, qu’ils ont servi à la perpétration 
+d’une telle infraction ou qu’ils serviront à prouver l’infraction ».73
+44. 
+L’inspecteur, nommé en vertu de l’article 38 de la Loi sur les pêches, peut aussi 
+pénétrer sans mandat en tous lieux — y compris un véhicule ou navire —, « à 
+l’exclusion des locaux d’habitation privés permanents ou temporaires » et y 
+procéder à des inspections. L’inspecteur muni d’un mandat peut perquisitionner 
+dans tous lieux — y compris un véhicule ou navire — « à l’exclusion des locaux 
+d’habitation privés permanents ou temporaires »
+ 
+74. Comme dans le cas de 
+l’agent des pêches et du garde-pêche, l’inspecteur ne peut exercer sans mandat 
+les pouvoirs de perquisition que « lorsque l’urgence de la situation rend 
+difficilement réalisable l’obtention du mandat, sous réserve que les conditions de 
+délivrance de celui-ci soient réunies »75
+45. 
+L’inspecteur peut exercer un pouvoir que n’ont pas l’agent des pêches et le 
+garde-pêche : le pouvoir de prendre le plus tôt possible toutes les mesures 
+correctrices nécessaires, « compatibles avec la sécurité et la conservation des 
+poissons et de leur habitat » « en cas de rejet ou d’immersion irréguliers — 
+effectifs, ou forts probables et imminents — d’une substance nocive dans des 
+eaux où vivent des poissons — ou de risque réel de dommage pour le poisson 
+ou son habitat… ».
+. L’inspecteur ne possède pas de 
+pouvoirs d’arrestation ou de saisie.  
+76
+46. 
+Le Programme de progression de carrière des agents des pêches coordonne à 
+l’échelle nationale le recrutement de candidats et leur formation pour des postes 
+ L’agent des pêches désigné comme inspecteur peut aussi 
+ordonner des mesures correctrices. 
+                                            
+73 Loi sur les pêches, art. 51. 
+74 Loi sur les pêches, par. 38(3), (3.1). 
+75 Loi sur les pêches, par. 38(3.4). 
+76 Loi sur les pêches, par. 38(4), (5) et (6). 
+
+
+--- Page 24 [pymupdf] ---
+
+24 
+d’agent des pêches.77 La formation dure environ 34 mois, dont 17 semaines de 
+formation en classe et 9 semaines à l’École de la GRC de Régina, en 
+Saskatchewan.78 La formation vise l’acquisition de compétences dans 
+« l'identification des poissons, l'accomplissement de patrouilles, les 
+communications, la négociation et les méthodes d'application des règlements, à 
+l'appui du mandat du Ministère, qui consiste à conserver et à protéger les 
+ressources halieutiques »79
+Le nombre d’agents des pêches diplômés a beaucoup fluctué au cours des 
+dix dernières années. Entre 1999 et 2002, le nombre de diplômés était de 48 à 
+60 par année. À compter de 2003, il a diminué à cause de la réduction du budget 
+de recrutement de C et P. De fait, un gel a même été imposé à l’embauche en 
+2004, de sorte qu'il n’y a eu aucun diplômé en 2005. Depuis 2006, toutefois, des 
+mesures dynamiques de recrutement ont aidé à stabiliser l’effectif et à combler 
+un bon nombre des besoins du Programme. C et P est maintenant sur le point 
+d’atteindre sa pleine capacité opérationnelle.
+. En 2009, C et P a fait état du nombre d’agents des 
+pêches diplômés comme suit : 
+80
+47. 
+En 2010, C et P dans la région du Pacifique a proposé, pour discussion, que les 
+agents des pêches soient désignés des « agents de police provinciaux 
+spéciaux » afin de leur donner [traduction] la clarté lorsqu’ils font face à des défis 
+uniques d’application des règlements, comme [traduction] des activités 
+criminelles qui ne relèvent pas de leur mandat d’application des règlements sur 
+les pêches.
+ 
+81 La désignation proposée d’agent de police provincial spécial 
+[traduction] ne signifie par un glissement de mandat, mais simplement une 
+mesure que le Ministère prend afin de réduire au minimum la responsabilité des 
+agents des pêches qui font face, dans l’exercice de leurs fonctions, à des 
+situations d’urgence qui ne s’inscrivent pas dans l’application de la Loi sur les 
+pêches.82
+                                            
+77 Carrière d’agent des pêches : Formation et recrutement (page Web) [CAN 185465]. 
+  
+78 Ibidem. 
+79 Ibidem. 
+80 Programme de conservation et protection, Aperçu national, 2009 [CAN 185940], 23. 
+81 Pacific Region C&P Special Provincial Constable Designation Discussion, 1st février 2010 (révision 30 
+mars 2010) [CAN 203359], 2. 
+82 Ibidem. 
+
+
+--- Page 25 [pymupdf] ---
+
+25 
+Systèmes de gestion des données 
+48. 
+C et P utilise un système de suivi des activités appelé le Système de suivi des 
+activités d’application des règlements sur les pêches (SSAARP) pour 
+comptabiliser l’effort des agents des pêches. Chaque agent des pêches saisit 
+ses données sur les heures de travail et les activités qu’il a menées chaque jour 
+de travail.83 Le SSAARP permet aux agents d’attribuer un élément de travail à 
+leurs heures de travail (p. ex. Autochtone – Saumon ou Habitat – Foresterie).84 Il 
+peut ensuite servir à produire des rapports du temps consacré par les agents à 
+diverses activités dans des aires géographiques différentes.85 Le personnel du 
+MPO a discuté à l’interne des préoccupations que soulève la précision des 
+données du SSAARP à cause du manque de cohérence possible dans la 
+manière que les agents des pêches saisissent leurs données dans le système.86
+49. 
+C et P utilise également un système de suivi des infractions appelé le Système 
+ministériel d’infraction (SMI). Les agents des pêches utilisent le SMI pour suivre 
+la trajectoire des événements et des infractions (décrits ci-dessous), y compris 
+l’information suivante : 
+ 
+• 
+les mesures prises (p. ex. enquête ouverte ou aucune mesure nécessaire), 
+• 
+la source de l’information (p. ex. un appel d’un membre du public ou une 
+observation du personnel du MPO),  
+• 
+le type d’événement (p. ex. autochtone, récréative ou non pêcheur), mesure 
+prise à l’endroit de l’infraction (p. ex. mise en accusation, avertissement),  
+• 
+le type d’infraction (p. ex. achat/vente/possession illégal, habitat ou conflit 
+d’engin).87
+                                            
+83 Pour un exemple de l’interface du SSAARP, voir CAN 265250. 
+  
+84 Voir la liste des activités et des éléments de travail du SSAARP à CAN 285252. Voir aussi Fisheries 
+Enforcement Activity Tracking System Glossary of Terms. Ébauche (août 2008) [CAN 223108]. 
+85 Par exemple, voir FEATS Email Report (24 février 2009) [CAN 130719]. 
+86 Voir les courriels intitulés FEATS – inconsistency in Data Entry et FEATS Definitions [CAN 158660, 
+CAN 158658, CAN 219160, CAN 158656 et CAN 219093]. 
+87 Voir la liste des champs du SMI [CAN 285251] et un exemple d’un écran principal du SMI 
+[CAN 285249]. 
+
+
+--- Page 26 [pymupdf] ---
+
+26 
+50. 
+Une autre base de données utilisée pour les travaux liés à l’habitat, à laquelle les 
+agents des pêches n’ont pas directement accès, est le Système de suivi des 
+activités du programme de l’habitat (SAPH), qui est décrit, ainsi que d’autres 
+bases de données liées à l’habitat, dans le RPP sur la gestion de l’habitat de la 
+Commission. 
+51. 
+Au cours des dernières années, C et P a transformé le SSAARP et le SMI en des 
+plateformes sur le Web à fonctionnalité améliorée.88
+Établissement des priorités et temps consacré à l’habitat 
+ Le SSAARP et le SMI sont 
+incompatibles avec le SAPH et n’y sont pas intégrés.  
+52. 
+Comme il l’est indiqué ci-dessus, l’application de la loi pour la protection de 
+l’habitat du poisson ne constitue qu’un des volets des travaux entrepris par 
+C et P. Les agents des pêches étant responsables de l’application des 
+dispositions relatives aux pêches de la Loi sur les pêches ainsi que des 
+dispositions relatives à l’habitat, quelques critiques sont d’avis que l’habitat est 
+abandonné, car si peu de ressources sont consacrées à sa protection.89
+53. 
+Les estimations du temps que les agents des pêches consacrent aux problèmes 
+d’habitat dans la région du Pacifique varient. Une estimation reposant sur les 
+données du SSAARP pour 2009 indique que les agents des pêches de cette 
+région ont consacré cette année-là 9,5 % de leurs heures totales de travail à 
+l’application des dispositions relatives à la protection de l’habitat et le reste, à 
+l’application des dispositions relatives aux pêches.
+  
+90
+                                            
+88 Fisheries and Oceans Canada Pacific Region Implementation Plan 2006-2010 Report on Progress as 
+of March 2008 [CAN 022344], 9. 
+ Un autre document, 
+reposant aussi sur les données du SSAARP, montre que, du nombre total 
+d’heures travaillées par les agents des pêches, 3,61 % ont été attribuées à 
+« habitat » en 2009. Cependant, le même document montre que les agents des 
+pêches n’ont déclaré « aucun élément de travail » pour 59,35 % de leurs heures 
+89 Voir, par exemple, David Suzuki Foundation, The Will to Protect: Preserving B.C.’s Wild Salmon 
+Habitat (2006) [CAN 024219], 8. 
+90 Hours/Heures, Pacific/Pacifique [CAN 285253]. 
+
+
+--- Page 27 [pymupdf] ---
+
+27 
+de travail.91 De 2001 à 2010, le pourcentage d’heures que les agents des pêches 
+ont consacré à l’habitat dans la région du Pacifique a varié d’un creux de 3,61 à 
+un pic de 10,61 (en 2003); les heures saisies attribuées à « aucun élément de 
+travail » allaient de 55,47 à 64,21 %.92 En outre, le nombre d’heures que les 
+agents des pêches consacrent à des travaux liés à l’habitat varie selon le secteur 
+de la région du Pacifique. Par exemple, pour l’exercice 2009-2010, seulement 
+1 % de l’effort des agents des pêches dans la zone côtière du Fraser (située 
+dans le bas-Fraser) a été consacré à l’habitat.93
+54. 
+Au chapitre de l’enquête de la Commission, l’avocat de la Commission a 
+demandé à C et P de consulter les données du SSAARP et de lui fournir de 
+l’information sur le nombre d’heures que les agents des pêches consacrent à des 
+activités liées à l’habitat par rapport à toutes les autres activités, ainsi que de 
+l’information sur le nombre d’heures de patrouille consacrées à l’habitat par 
+rapport à toutes les autres patrouilles. Il a également demandé à C et P de lui 
+fournir, dans la mesure du possible, de l’information pour l’ensemble de la région 
+du Pacifique, ainsi que pour les parties de la région qui correspondent le plus 
+près au bassin versant du Fraser. Les résultats de cette demande se trouvent à 
+l’annexe B. Ils donnent à penser que, pour les 12 dernières années en moyenne, 
+les agents des pêches ont consacré 16,65 % du nombre total de leurs heures de 
+travail et 12,2 % de leurs heures de patrouille à des travaux liés à l’habitat. Le 
+temps qu’ils ont consacré à l’habitat semble avoir chuté en 2005 – passant de 
+22,88 % en 2004 à 13,81 % en 2005. Il a encore diminué depuis. 
+  
+                                            
+91 2001-2010 – Regional % by category. Document reçu de Randy Nelson (17 février 2011). 
+92 Ibidem. 
+93 Courriel de Herb Redekopp à Glenn Kostiuk et coll., intitulé Workplanning for 2010/2011 (7 mai 2010) 
+[CAN 130509]. 
+
+
+--- Page 28 [pymupdf] ---
+
+28 
+55. 
+Depuis 2004-2005, C et P a utilisé un processus de gestion intégrée des risques 
+(GIR) pour concevoir ses programmes et pour établir les priorités opérationnelles 
+dans la région du Pacifique.94
+56. 
+Les priorités nationales de C et P pour 2010-2011 comprennent les suivantes en 
+rapport avec l’habitat : 
+  
+• 
+Réaction au rapport de la vérificatrice générale concernant l’application de la 
+loi en matière d’habitat – continuer à rendre compte des progrès 
+• 
+Protocole national de gestion de la conformité de l’habitat (rôle des 
+inspecteurs) – L’administration centrale dirige les discussions avec la Gestion 
+de l’habitat concernant les rôles et responsabilités de C et P dans la 
+surveillance, les infractions potentielles et les mesures d’application de la loi 
+• 
+Examen du protocole d’entente avec Environnement Canada sur la 
+délégation de l’article 36 – L’administration centrale collabore avec la Gestion 
+de l’habitat et EC à l’examen du protocole d’entente95
+57. 
+Dans l’énoncé des priorités de C et P dans la région du Pacifique pour 2010-
+2011, la conformité touchant l’habitat est classée comme la cinquième priorité, 
+devant les pêches commerciale et récréative, et l’aquaculture est classée au 
+premier rang.
+ 
+96 Fait intéressant, l’énoncé des priorités de la région du Pacifique 
+décrit la « gestion de l’habitat » et l’« aquaculture » comme étant très 
+importantes, mais difficilement réalisables.97
+Financement et ressources 
+  
+58. 
+Au cours des deux dernières décennies, le Ministère a plusieurs fois réduit le 
+nombre d’agents des pêches dans la région du Pacifique.98
+59. 
+En 2010, dans une lettre aux directeurs régionaux de C et P, Paul Steele, 
+directeur général national, a mentionné que C et P a un manque à gagner sur le 
+  
+                                            
+94 Fisheries and Oceans Canada Pacific Region Implementation Plan 2006-2010 Report on Progress as 
+of March 2008 [CAN 022344]. 
+95 Conservation and Protection Program – National Priorities 2010/11 [CAN 251560]. 
+96 C & P Priorities Statement F2010-11 National & Pacific Region. Version définitive du 27 mai 2010. 
+[CAN 178147]. 
+97 Ibidem, p. 8. 
+98 Courriel de Randy Nelson à Paul Steele, FW: Aquaculture recruitment (29 avril 2010) [CAN 115283]. 
+
+
+--- Page 29 [pymupdf] ---
+
+29 
+plan salarial et devra probablement faire face à d’autres réductions budgétaires 
+et incertitudes d’après l’examen stratégique ministériel de 2010-2011 : 
+Deux autres facteurs nous obligent plus que jamais à bien définir les priorités : 
+l’insuffisance des fonds pour les salaires à C et P, et la probabilité qu’il y ait 
+d’autres réductions dans le financement du programme dans un avenir 
+prévisible. Voilà pourquoi nous devrons, au cours de la prochaine année, porter 
+une attention particulière au réaménagement de notre programme de conformité 
+et d’application afin de pouvoir, dans la mesure de nos moyens, en assurer 
+l’exécution la plus efficace possible à l'avenir. L’Examen stratégique et les 
+évaluations dont le programme fera l’objet en 2010-2011 nous forceront aussi à 
+agir ainsi. En plus de composer avec notre charge de travail habituelle, nous 
+serons appelés à participer directement et à coopérer pleinement avec les 
+équipes qui coordonneront ces deux importantes initiatives en 2010.99
+ 
+ 
+60. 
+C et P dans la région du Pacifique a reçu des fonds en 2010 pour de nouveaux 
+postes d’agents des pêches aux fins d’application de la réglementation sur 
+l’aquaculture.100
+Application des articles 35 et 36 de la Loi sur les pêches 
+  
+61. 
+Comme mentionné auparavant, les responsabilités administratives découlant des 
+articles 35 et 36 de la Loi sur les pêches sont réparties entre deux ministères : le 
+MPO et EC. Peu importe quel ministère assume la responsabilité des enquêtes 
+et des poursuites, les outils et les procédures d’application de la loi sont les 
+mêmes pour les deux. Toutefois, le partage des tâches entre les deux ministères 
+n’est pas toujours clair. En effet, au cours de la dernière décennie, « plus de la 
+moitié des condamnations en vertu de l’article 36 étaient liées à des poursuites 
+menées par le MPO ».101
+62. 
+Les procédures d’application de la loi, comme les inspections ou les enquêtes 
+sont lancées à la suite d’un incident. Les termes « incident », « inspection », 
+« enquête » et « infraction » sont définis comme suit dans le Protocole national 
+  
+                                            
+99 Voir le courriel de Paul Steele à Randy Nelson et à ses collaborateurs, Strategic Priorities Letter 
+(16 juin  2010) [CAN 251558], joint à la lettre à l’intention des directeurs de C et P [CAN 251559]. 
+100 L’application de la réglementation sur l’aquaculture sera abordée dans un rapport à venir sur les 
+politiques et les pratiques dans le domaine de l’aquaculture. 
+101 FA-LP 301 Inspections et enquêtes relatives à l’habitat – Classeur de référence, Version 1.0 
+(septembre 2008) [CAN 027769], page 17. 
+
+
+--- Page 30 [pymupdf] ---
+
+30 
+des mesures de conformité touchant l'habitat (2010), abordé plus tard dans le 
+présent document : 
+« Inspection » désigne la réalisation d’une étude, d’une vérification détaillée ou 
+d’un examen systématique sur le terrain fondée sur le fait qu’une activité, un 
+travail ou un projet est assujetti à des exigences réglementaires. 
+« Enquête » désigne la cueillette systématique d’éléments de preuve d’infraction 
+présumée, réalisée lorsqu’on soupçonne qu’une infraction a été commise ou 
+lorsqu’on a des motifs raisonnables de croire qu’une infraction est en voie d’être 
+commise ou a été commise. 
+« Incident » désigne tout événement observé ou signalé qui constitue une 
+infraction possible à une loi ou à un règlement. 
+« Infraction » désigne l’action ou le fait de ne pas observer des dispositions d’une 
+loi ou d’un règlement.102
+63. 
+Le MPO a produit un classeur de référence sur les inspections et les enquêtes 
+relatives à l’habitat, élaboré par le Programme national de formation pour la 
+Direction générale de la gestion de l’habitat.
+ 
+103 Il fournit une description des 
+mesures que peuvent prendre les agents des pêches, les garde-pêche et les 
+inspecteurs à chaque étape du processus d’application de la loi, y compris des 
+renseignements sur les éléments suivants :104
+• les incidents; 
+ 
+• les visites de sites – le rassemblement d’éléments de preuve, 
+l’interruption d’une infraction en cours, les arrestations, les saisies et 
+les directives de l’inspecteur; 
+• la détermination des mesures appropriées à la suite d’incidents et 
+d’infractions, y compris les poursuites, les lettres d’avertissement, les 
+mises en garde officielles et l’assainissement volontaire; 
+                                            
+102 Protocole national des mesures de conformité touchant l’habitat entre le Programme de gestion de 
+l’habitat et la Direction générale de la conservation et de la protection (décembre 2010) – article 4.0. Voir 
+également des définitions similaires utilisées par EC dans NEMISIS Version 4.5 Emergencies and 
+Enforcement Terminology Information Management Services. Ébauche – 29 mai 2006 Version 1.10. 
+[CAN 299726]. 
+103 FA-LP 301 Inspections et enquêtes relatives à l’habitat – Classeur de référence, Version 1.0 
+(septembre 2008) [CAN 027769]. 
+104 Ibidem. 
+
+
+--- Page 31 [pymupdf] ---
+
+31 
+• la façon de préparer un mémoire au tribunal, dans les cas où la 
+mesure appropriée est une poursuite. 
+64. 
+Le classeur de référence sur les inspections et les enquêtes relatives à 
+l’habitat105
+65. 
+De même, la Direction générale de l’application de la loi d’EC dans la région du 
+Pacifique utilise les procédures opérationnelles normalisées (PON) de l’équipe 
+régionale d’enquête pour veiller à ce que ses enquêtes en vertu du 
+paragraphe 36(3) de la Loi sur les pêches et d’autres lois sur l’environnement 
+soient [traduction] « effectuées d’une manière favorable au succès des 
+poursuites ».
+ fournit une description détaillée des rôles des enquêteurs, des 
+experts, des procureurs, des coordonnateurs des dossiers ainsi que du 
+processus pour les poursuites relatives à l’habitat. 
+106 Les PON englobent une discussion des rôles et responsabilités 
+des membres de l’équipe d’enquête et des conseils sur la façon dont les agents 
+devraient agir en cas d’incidents environnementaux, protéger la scène et 
+recueillir des éléments de preuve, entre autres.107
+Le rôle de C et P et d’autres parties dans la protection de l’habitat (article 35) 
+ 
+66. 
+Les responsabilités pour assurer l’application de la loi et la conformité touchant 
+l’habitat sont partagées entre les responsables de l’habitat du MPO et C et P.108 
+Dans la région du Pacifique, le Programme de gestion de l’habitat (PGH) du 
+MPO est géré par la Direction des océans, de l’habitat et de la mise en valeur 
+(DOHMV).109
+                                            
+105 FA-LP 301 Inspections et enquêtes relatives à l’habitat – Classeur de référence, Version 1.0 
+(septembre 2008) [CAN 027769]. 
+  
+106 Division de l’application de la loi (région du Pacifique et du Yukon) de la Direction générale de 
+l’application de la loi d’EC, Regional Investigations Team Standard Operating Procedures (16 janvier 
+2009) [non disponible dans Ringtail]. 
+107 Ibidem. 
+108 Voir la Politique de conformité et d'application des dispositions de la Loi sur les pêches pour la 
+protection de l'habitat du poisson et la prévention de la pollution (novembre 2001), page 6. 
+109 Pour plus de renseignements sur le PGH du MPO, voir le Rapport sur les plans et les priorités de 
+Gestion de l’habitat. 
+
+
+--- Page 32 [pymupdf] ---
+
+32 
+67. 
+En 2005, le ministre Geoff Regan a annoncé un nouveau plan d’action pour le 
+développement durable au sein du MPO, y compris un « cadre de gestion du 
+risque axé sur des données scientifiques visant à protéger l’habitat du poisson 
+dans le cadre du PMPE ».110 Le sixième élément du PMPE est la MMCH.111
+[TRADUCTION] Dans le cadre du PMPE (y compris la MMCH), le PGH du MPO 
+passera d’un cadre de gestion de l’habitat axé sur un contrôle rigoureux à une 
+approche de cadre de gestion du risque, ce qui contribuera à centrer les efforts 
+sur les activités à risque élevé. Les activités à faible risque seront gérées de 
+façon proactive en mettant fortement l’accent sur l’éducation, l’intendance et 
+l’application de lignes directrices transparentes et des meilleures pratiques de 
+gestion. La MMCH exige un ajustement des rôles et responsabilités du personnel 
+du PGH et de C et P dans la réalisation du programme général de gestion de la 
+conformité touchant l’habitat du MPO. Ces rôles et responsabilités modifiés 
+seront documentés dans le Protocole national des mesures de conformité 
+touchant l’habitat entre les programmes, et les détails opérationnels seront 
+décrits dans une annexe régionale de ce protocole.
+ Une 
+mise à jour interne du MPO décrit l’impact du PMPE et de la MMCH sur les 
+responsables de l’habitat et le personnel de C et P comme suit : 
+112
+68. 
+Vers la même époque, le MPO a annoncé qu’il supprimerait 24 postes d’agent 
+des pêches sur trois ans dans la région du Pacifique. La justification est la 
+suivante : 
+  
+[TRADUCTION] Le MPO transférera la protection de l’habitat des activités 
+d’application de la loi traditionnelles aux activités de surveillance de la conformité 
+et de l’intendance. Certains postes d’agent des pêches seront éliminés en C.-B., 
+mais les agents restants seront en mesure de concentrer leurs efforts sur 
+l’application de la loi dans le domaine des pêches, y compris la pêche illégale 
+dans le fleuve Fraser.113
+                                            
+110 Ébauche de communiqué : Regan annonce le nouveau plan d’action de développement durable 
+[CAN 011819] (Version définitive du communiqué disponible sur le site Web du MPO : 
+  
+http://www.dfo-
+mpo.gc.ca/media/npress-communique/2005/hq-ac10-fra.htm). 
+111 Le PMPE et la MMCH sont abordés en détail dans le RPP de Gestion de l’habitat. 
+112 Courriel de Greg Savard à XPAC DOHMV ALL et à XPAC FM C&P ALL. FW: Update on MMCH – 
+from Directors of DOHMV and C&P (18 octobre 2006) [CAN 158546]; voir également : Note de Denis 
+D’Amours, directeur régional p.i., DOHMV, à l’intention du personnel de Gestion de l’habitat, Habitat 
+Compliance Modernization – Conference Call to update staff on implementation in Pacific Region (14 
+décembre 2005) [CAN 038587]. 
+113 Salmon Poaching on Fraser River (25 février 2005) [CAN 009884]. 
+
+
+--- Page 33 [pymupdf] ---
+
+33 
+(Douze de ces vingt-quatre postes d’agent des pêches ont finalement été 
+récréés pour C et P.114) Le personnel responsable de l’habitat devait jouer un 
+rôle plus important dans la surveillance de la conformité, tandis que C et P 
+consacrerait moins de temps à l’habitat, en répondant uniquement aux incidents 
+à risque élevé, selon les dispositions budgétaires. Comme le décrit une série de 
+courriels du printemps 2005, les budgets de l’intérieur de la C.-B. ne prévoyaient 
+à cette époque [traduction] « que d’une à trois interventions par année », malgré 
+le fait que de 20 à 30 incidents méritaient un examen par C et P.115 De 2004 à 
+2005, l’application de la loi en matière d’habitat par C et P dans la région 
+intérieure de la C.-B. (mesurée par le biais des patrouilles, des heures de 
+patrouille et des sites vérifiés) [traduction] « a été gravement touchée par des 
+réductions de 75 % de chaque élément, et le nombre d’infractions a diminué de 1 
+000 % (32 en 2004 comparativement à 3 en 2005) ».116
+69. 
+Au sein de C et P, les agents des pêches sont chargés de l’application de toutes 
+les dispositions de la Loi sur les pêches, y compris les dispositions liées aux 
+pêches et celles liées à l’habitat. Toutefois, au fil des ans, certains changements 
+ont été apportés sur le plan de la répartition des tâches liées à l’habitat entre les 
+agents des pêches. Au milieu des années 1990, C et P dans la région du 
+Pacifique comptait certains agents des pêches spécialistes de l’habitat qui 
+menaient les enquêtes sur les cas de DDP de l’habitat et avait cerné le besoin de 
+recruter d’autres agents spécialistes de l’habitat.
+ 
+117 Actuellement aucun agent 
+des pêches ne se consacre uniquement à l’habitat, mais en 2010, C et P dans la 
+région du Pacifique a nommé certains agents des pêches à des postes axés sur 
+l’aquaculture.118
+                                            
+114 Courriel de Randy Nelson à Paul Steele, FW: Aquaculture recruitment (29 avril 2010) [CAN 115283]. 
+ 
+115 Courriel de Susan Farlinger à Greg Savard, Fw: Habitat occurrences in the Kootenays (18 avril 2005) 
+[CAN 128984]. 
+116 BC Interior C&P Summary (2005) [CAN 043594], à 3. 
+117 Conservation et Protection, Fraser River (Lower and Upper Divisions) Post-Season Analysis Pacific 
+Region [CAN 097739], page 18. 
+118 L’application de la réglementation sur l’aquaculture sera abordée dans un rapport à venir sur les 
+politiques et les pratiques. 
+
+
+--- Page 34 [pymupdf] ---
+
+34 
+70. 
+Pour la plupart des infractions relatives à l’habitat, un agent des pêches ne peut 
+mener une enquête seul. Les poursuites relatives à l’habitat en vertu de la Loi 
+sur les pêches exigent des preuves de plusieurs éléments de l’infraction, et 
+l’approche du Ministère consiste à utiliser des experts pour obtenir des preuves 
+sous forme d’opinions afin d’établir les éléments suivants :119
+• 
+le site est un habitat du poisson; 
+ 
+• 
+les eaux sont fréquentées par des poissons; 
+• 
+une substance est nocive;  
+• 
+l'habitat a été détérioré. 
+71. 
+Les enquêtes sur l’habitat et les poursuites relatives à l’habitat sont menées par 
+des équipes d’employés du MPO (de C et P et du PGH), avec le soutien 
+juridique du ministère de la Justice ou d’agents de la Couronne. D’autres 
+ministères, comme EC, la Direction des sciences du MPO et des consultants 
+externes peuvent également participer au processus.120
+Nombre d’incidents courants et descriptions en vertu de l’article 35 
+ 
+72. 
+Pour l’exercice financer 2009-2010, les incidents liés à l’habitat du poisson 
+enregistrés par le personnel de C et P sur le terrain dans la région du Pacifique 
+étaient répartis de la façon suivante :121
+Dénombrement des bureaux locaux 
+ 
+ 
+Région 
+Pêche 
+Total 
+PACIFIQUE 
+HABITAT – AGRICULTURE 
+HABITAT – AQUACULTURE 
+HABITAT – FORESTERIE 
+HABITAT – HYDRO-ÉLECTRICITÉ 
+46 
+16 
+28 
+17 
+                                            
+119 FA-LP 301 Inspections et enquêtes relatives à l’habitat – Classeur de référence, Version 1.0 
+(septembre 2008) – pages 20 et 104. 
+120 Ibidem, page 17. 
+121 Reproduction d’un tableau tiré de la lettre de Murry Gilchrist à Randy Nelson (1er novembre 2010). 
+Document obtenu auprès de Randy Nelson. 
+
+
+--- Page 35 [pymupdf] ---
+
+35 
+HABITAT – INDUSTRIEL/COMMERCIAL 
+HABITAT – EXPLOITATION MINIÈRE 
+HABITAT – EXPLOITATION PÉTROLIÈRE ET 
+GAZIÈRE 
+HABITAT – LOISIRS 
+HABITAT – DÉVELOPPEMENT RURAL ET 
+URBAIN 
+HABITAT - TRANSPORTS 
+106 
+27 
+24 
+84 
+286 
+64 
+Total - PACIFIQUE  
+698 
+Total 
+698 
+ 
+73. 
+Une enquête a été lancée dans presque 60 pour 100 des cas (417). Dans 
+83 cas, aucune mesure n’était justifiée. Cent deux cas ont été soumis à un autre 
+ministère ou une autre autorité. Dans 34 cas, une réponse était en attente à la fin 
+de l’exercice. C et P n’a pu répondre à 62 cas.122
+74. 
+Entre 2000 et 2010, le nombre d’incidents relatifs à l’habitat auxquels C et P 
+dans la région du Pacifique a répondu a baissé. Un document préparé par C et P 
+pour la commission présente les valeurs suivantes pour le nombre d’incidents 
+depuis 2000 :
+  
+123
+Année 
+ 
+Incidents relatifs à l’habitat 
+2000 
+1522 
+2001 
+1677 
+2002 
+1835 
+2003 
+1780 
+2004 
+1641 
+2005 
+1176 
+2006 
+1119 
+                                            
+122 Ibidem. 
+123 2001-2010 – Occurrences by Activity, Region. Document obtenu auprès de Randy Nelson. 
+
+
+--- Page 36 [pymupdf] ---
+
+36 
+2007 
+1000 
+2008 
+953 
+2009 
+643 
+2010 
+367 
+ 
+Le rôle d’EC dans l’application de la loi en matière de prévention de la pollution 
+(article 36) 
+75. 
+La Direction générale de l’application de la loi d’EC est « chargée de la 
+protection et de la conservation de l’environnement et de la faune pour les 
+générations futures ».124 Les agents d’application de la loi assurent le respect 
+d’une gamme de lois fédérales sur l’environnement et la faune, y compris les 
+suivantes :125
+• Loi canadienne sur la protection de l'environnement, 1999; 
+ 
+• Loi sur les pêches, article 36; 
+• Loi de 1994 sur la convention concernant les oiseaux migrateurs; 
+• Loi sur les espèces sauvages du Canada; 
+• Loi sur la protection d'espèces animales ou végétales sauvages et la 
+réglementation de leur commerce international et interprovincial; 
+• Loi sur les espèces en péril. 
+76. 
+EC a également des pouvoirs relatifs à la nouvelle Loi sur le contrôle 
+d’application des lois environnementales, L. C. 2009, ch. 14, et à la Loi sur les 
+pénalités administratives pécuniaires en matière d’environnement, L. C. 2009, 
+ch. 14. 
+77. 
+Comme les agents des pêches, les agents d’application de la loi d’EC doivent 
+suivre un programme de formation, y compris une formation de base en 
+                                            
+124 À propos de la Direction générale de l’application de la loi, site Web d’Environment Canada : 
+http://www.ec.gc.ca/alef-ewe/default.asp?lang=Fr&n=F30B6366-1.  
+125 Ibidem. 
+
+
+--- Page 37 [pymupdf] ---
+
+37 
+application de la loi.126
+78. 
+EC compte environ 29 agents d’application de la loi pour la C.-B. et le Yukon, qui 
+relèvent de trois gestionnaires opérationnels (ou « gestionnaires de district ») : 
+un pour le district côtier (à Vancouver), un pour le district de l’intérieur méridional 
+(à Vancouver) et un pour la région du Centre et du Nord.
+ Les agents d’application de la loi qui veillent à 
+l’application de l’article 36 de la Loi sur les pêches doivent être désignés comme 
+des agents des pêches en vertu de cette loi.  
+127 Les gestionnaires 
+opérationnels relèvent d’un directeur régional (Marko Goluza au moment de la 
+rédaction du présent document), qui est placé sous l’autorité du directeur 
+national de la Direction de l’application de la loi en environnement (Manon 
+Bombardier au moment de la rédaction du présent document). Le directeur 
+national relève de l’agent principal d’application de la loi, qui à son tour relève du 
+sous-ministre d’EC. À l’échelle régionale, la Direction générale de l’application de 
+la loi compte quatre experts des opérations (ou conseillers ou agents de liaison 
+de programme) qui relèvent directement du directeur régional.128
+79. 
+En 2008-2009, EC a signalé que son programme national d’application de la loi 
+avait été renforcé financièrement de façon à embaucher et à former 
+106 nouveaux agents d’application de la loi (22 millions de dollars) ainsi qu’à 
+aider les agents d’application de la loi et le personnel juridique à mener les 
+enquêtes (21 millions de dollars).
+  
+129 Le CEDD, dans son rapport de 2009, 
+souligne qu’au cours de cette même période, EC prévoyait « dépenser 
+5,5 millions de dollars […] et charger quelque 55 employés d’administrer les 
+dispositions sur la prévention de la pollution »130
+                                            
+126 Carrières en application de la loi, site Web d’EC : 
+ [de la Loi sur les pêches].  
+http://www.ec.gc.ca/alef-
+ewe/default.asp?lang=Fr&n=C10CCF9D-1. 
+127 Environnement Canada / Organigramme de la Direction générale de l’application de la loi [version 
+actuelle non disponible dans Ringtail]. 
+128 Ibidem. 
+129 Protéger notre faune et notre environnement naturel, site Web d’EC : 
+http://www.ec.gc.ca/default.asp?lang=Fr&n=FE2D372E-1; voir également le Rapport du CEDD, Chapitre 
+1 – La protection de l’habitat du poisson (2009) [CAN 024152], page 20. 
+130 CEDD, ibidem. 
+
+
+--- Page 38 [pymupdf] ---
+
+38 
+80. 
+EC utilise le Système national de renseignements sur l’application de la loi reliée 
+à l’environnement (NEMISIS), un système semblable au SIM du MPO, pour 
+[traduction] « enregistrer et surveiller les incidents, les inspections, les enquêtes 
+et toutes les mesures d’application de la loi et de conformité menées » par les 
+agents d’application de la loi.131
+81. 
+Le MPO a noté des limites aux pouvoirs d’EC en ce qui concerne l’application 
+des dispositions de la Loi sur les pêches pour la prévention de la pollution. Par 
+exemple, le PE de 1985 et l’ETR de 1987 permettent à EC d’administrer et 
+d’appliquer l’article 36, mais [traduction] « ils ne comptent aucune disposition sur 
+la responsabilité, la vérification et la planification conjointe » et ils ne permettent 
+pas à EC [traduction] « de prendre des arrêtés (ministériels), de demander des 
+plans, d’exercer d’autres pouvoirs discrétionnaires ou d’adopter des 
+règlements »
+ 
+132 — ces pouvoirs restent dans les mains du MPO ou du 
+gouverneur en conseil. Par la suite, en 2006, les deux ministères ont signé une 
+ETR provisoire afin de clarifier leurs rôles et leurs responsabilités.133 Toutefois, 
+en 2009, comme il est mentionné ci-dessous, le CEDD a signalé qu’EC n’avait 
+pas encore déterminé clairement ce qu’il doit faire pour s’acquitter de ses 
+responsabilités découlant de l’article 36 et qu’il n’avait pas d’approche 
+systématique pour gérer les risques de non-conformité à cette disposition.134
+82. 
+L’année dernière, EC a annoncé avoir lancé les travaux d’élaboration d’un 
+[traduction] « cadre de gestion et de responsabilisation axé sur les résultats pour 
+ses responsabilités en vertu de la Loi sur les pêches » et les travaux visant à 
+déterminer les risques actuels et les activités de gestion des risques en cours.
+  
+135
+                                            
+131 NEMISIS Version 4.5 Emergencies and Enforcement Terminology Information Management Services. 
+Ébauche – 29 mai 2006 Version 1.10. [CAN 299726]. 
+ 
+132 Voir la discussion dans la présentation Fisheries Act – Section 36: MPO Pacific Region – Habitat 
+Management Role in Section 36 Past, Present and Future (28 avril 2004) [CAN 157797], à 5. 
+133 Interim Operational Working Arrangement on Enforcement of Section 36(3) Fisheries Act between 
+Environment Canada and Department of Fisheries and Oceans Pacific & Yukon (février 2006) 
+[CAN 269592].  Ce document est abordé à nouveau plus loin dans le présent document. 
+134 Rapport du CEDD, Chapitre 1 – La protection de l’habitat du poisson (2009) [CAN 024152]. 
+135 DFO & EC Response to May 2009 CESD Audit Report & Progress Made (28 octobre 2010) [non 
+disponible dans Ringtail]. 
+
+
+--- Page 39 [pymupdf] ---
+
+39 
+EC a également annoncé qu’il avait commencé à élaborer un plan pour la mise à 
+jour de la réglementation, des lignes directrices et des meilleures pratiques de 
+gestion pour ses travaux en vertu de la Loi sur les pêches.136
+Politiques et protocoles actuels pour la mise en application des articles 35 et 36 
+  
+Politique de conformité et d’application des dispositions de la Loi sur les pêches pour la 
+protection de l’habitat du poisson et la prévention de la pollution (novembre 2001) 
+83. 
+En 2001, le MPO et EC ont élaboré conjointement une Politique de conformité et 
+d’application des articles 35 et 36 de la Loi sur les pêches.137 Le but de cette 
+politique est d’aider « les personnes qui administrent les lois et celles tenues de 
+s’y conformer » à comprendre de quelle façon le gouvernement compte garantir 
+la conformité aux articles 35 et 36 de la Loi sur les pêches.138
+• 
+Il est obligatoire de respecter les dispositions de la Loi pour la protection de 
+l'habitat du poisson et la prévention de la pollution et des règlements s'y 
+rattachant. 
+ Elle expose les 
+principes généraux suivants qui régissent l’application des dispositions pour la 
+protection de l’habitat du poisson et la prévention de la pollution : 
+• 
+On encouragera la conformité par la communication avec les parties 
+touchées par les dispositions de la Loi pour la protection de l'habitat du 
+poisson et la prévention de la pollution. 
+• 
+Le personnel chargé d'appliquer la Loi administrera les dispositions et les 
+règlements de façon juste, prévisible et cohérente. Il aura recours à des 
+règles, sanctions et processus solidement fondés sur la loi. 
+• 
+Il administrera également les dispositions et les règlements s'y rattachant en 
+insistant sur la prévention de tout dommage au poisson et à son habitat ou à 
+l'utilisation du poisson par l'homme attribuable à l'altération physique de 
+l'habitat du poisson ou à la pollution des eaux où vivent des poissons. En cas 
+de contraventions apparentes, la priorité des mesures d'intervention variera : 
+ 
+selon le degré du dommage ou du risque de dommage au poisson, à son 
+habitat ou à l'utilisation du poisson par l'homme attribuable à l'altération 
+physique de l'habitat ou à la pollution des eaux où vivent des poissons;  
+                                            
+136 Ibidem. 
+137 Environnement Canada, Politique de conformité et d’application des dispositions de la Loi sur les 
+pêches pour la protection de l’habitat du poisson et la prévention de la pollution (novembre 2001). [La 
+version de novembre 2001 n’est pas disponibles dans Ringtail.] 
+138 Ibidem, page 1. 
+
+
+--- Page 40 [pymupdf] ---
+
+40 
+ 
+si l'infraction présumée constitue ou non une récidive. 
+• 
+Le personnel chargé d'appliquer la Loi prendra des mesures conformes à la 
+présente Politique de conformité et d'application de la loi. 
+• 
+Le public sera invité à signaler les contraventions apparentes aux 
+dispositions de la Loi sur les pêches pour la protection de l'habitat du 
+poisson et la prévention de la pollution.139
+84. 
+La Politique de conformité et d’application présente les responsabilités du MPO 
+et d’EC, ainsi que les pouvoirs des agents des pêches, des garde-pêche, du 
+procureur général et des tribunaux.
+ 
+140 Elle présente aussi des mesures pour 
+promouvoir la conformité, y compris les suivantes : 141
+• 
+Examen et autorisation des ouvrages ou entreprises; 
+ 
+• 
+Éducation et information; 
+• 
+Promotion du développement et de l’évaluation de la technologie; 
+• 
+Transfert de technologie; 
+• 
+Consultation sur l’élaboration et la modification des règlements; 
+• 
+Lignes directrices et codes de pratiques; 
+• 
+Promotion des vérifications environnementales; 
+• 
+Contrôle de la conformité. 
+85. 
+La Politique de conformité et d’application énonce également deux grands types 
+d’activités d’application de la loi en vertu des dispositions pour la protection de 
+l’habitat du poisson et la prévention de la pollution : l’inspection (pour vérifier la 
+conformité) et l’enquête (pour recueillir des preuves d’une contravention 
+apparente).142
+86. 
+Les critères à considérer pour le choix des mesures à prendre en cas de 
+contraventions présumées comprennent les suivants : 
+  
+                                            
+139 Ibidem, page 4. 
+140 Ibidem, pages 5 à 11. 
+141 Ibidem, pages 12 à 16. 
+142 Ibidem, page 17. 
+
+
+--- Page 41 [pymupdf] ---
+
+41 
+• 
+la nature de la contravention présumée, notamment les facteurs suivants : 
+o la gravité des dommages;  
+o l’intention du présumé contrevenant; 
+o le fait qu’il s’agit d’une récidive;  
+o le fait que le présumé contrevenant a tenté de dissimuler de 
+l’information ou de contourner de quelque autre façon les objectifs et 
+les prescriptions des dispositions de la Loi pour la protection de 
+l’habitat du poisson et la prévention de la pollution;  
+• 
+l’efficacité à obtenir le résultat recherché dans le cas du présumé 
+contrevenant (Le résultat recherché est la conformité à la Loi dans les plus 
+brefs délais possibles et sans récidive des contraventions.);  
+• 
+l’application cohérente.143
+87. 
+La Politique de conformité et d’application indique que les interventions suivantes 
+sont possibles en cas de contraventions présumées :
+  
+144
+• 
+avertissements; 
+ 
+• 
+directives des inspecteurs; 
+• 
+ordonnances du ministre; 
+• 
+injonctions;   
+• 
+poursuites judiciaires.  
+88. 
+La Politique de conformité et d’application énonce les facteurs que le personnel 
+chargé d’appliquer la loi doit considérer lorsqu’il prépare ses recommandations 
+pour la détermination de la peine.145
+                                            
+143 Ibidem, page 18. 
+ Elle stipule également que « le personnel 
+chargé d’appliquer la loi recommandera que la Couronne demande au tribunal 
+d’imposer une ordonnance en vertu du paragraphe 79.2 de la Loi sur les 
+pêches », qui permet au tribunal d’interdire au contrevenant de poser tout acte 
+ou de s’adonner à toute activité risquant d’entraîner la continuation de l’infraction 
+ainsi que d’ordonner au contrevenant d’exécuter des travaux d’intérêt collectif ou 
+144 Ibidem, page 19. 
+145 Ibidem, page 24. 
+
+
+--- Page 42 [pymupdf] ---
+
+42 
+d’indemniser le ministre des frais qu’il a engagés pour les mesures de réparation 
+ou de prévention.146
+89. 
+Finalement, la Politique de conformité et d’application traite de l’article 42 de la 
+Loi sur les pêches, qui permet à la Couronne de recouvrer par poursuite civile les 
+frais qu’elle a engagés pour prévenir ou réparer tout dommage, et elle stipule 
+que « la Couronne tentera de recouvrer les frais par voie de négociation avec les 
+personnes responsables. En cas d’échec de la négociation, la Couronne 
+intentera ou reconduira une poursuite civile en vertu de la Loi sur les 
+pêches. »
+  
+147
+Entente de travail provisoire pour l’application du paragraphe 36(3) de la Loi sur les 
+pêches entre EC et la région du Pacifique et du Yukon du MPO (février 2006) 
+  
+90. 
+En février 2006, EC et le MPO ont signé, dans la région du Pacifique et du 
+Yukon, une entente de travail provisoire en matière d’application du 
+paragraphe 36(3) de la Loi sur les pêches.148 Le directeur de C et P dans la 
+région du Pacifique à l’époque, Greg Savard, a souligné que l’entente 
+[traduction] « ne devait que servir de guide » et que le protocole [traduction] 
+« comporte une clause relative à un examen annuel ».149
+• Comment les données sur les incidents et les déversements sont-elles 
+distribuées? 
+ L’entente reconnaît et 
+complète l’ETR de 1987 mentionnée plus tôt. Dans l’ensemble, l’entente décrit 
+un protocole d’intervention en cas de déversement et d’application du 
+paragraphe 36(3), en répondant notamment aux questions suivantes : 
+• Dans quelles circonstances, un organisme d’intervention devient-il le 
+principal responsable? 
+                                            
+146 Ibidem, page 24. 
+147 Ibidem, page 26. 
+148 Interim Operational Working Arrangement on Enforcement of Section 36(3) Fisheries Act between 
+Environment Canada and Department of Fisheries and Oceans Pacific & Yukon (février 2006) 
+[CAN 269592]. 
+149 Courriel de Greg Savard à divers destinataires (13 février 2006) [CAN 220630]. 
+
+
+--- Page 43 [pymupdf] ---
+
+43 
+• Quand l’aide du MPO sera-t-elle sollicitée? 
+• Qui mènera l’enquête? 
+91. 
+L’entente stipule que [traduction] « si le déversement se produit en milieu 
+terrestre ou d’un milieu terrestre vers un milieu d’eau douce, EC est le ministère 
+responsable, mais si le déversement est lié à un dépôt de sédiments dans des 
+eaux fréquentées par des poissons (ou à une DDP), le MPO est le ministère 
+responsable ».150 L’entente stipule également que lorsqu’EC communiquera 
+avec le MPO, ce ministère [traduction] « fera tous les efforts nécessaires pour 
+l’aider », en réalisant des tâches comme celles d’un premier intervenant, quand 
+EC ne peut être présent sur les lieux. De plus, une fois que le MPO aura joué le 
+rôle de premier intervenant, EC assumera la responsabilité d’une enquête, mais 
+les deux ministères peuvent décider de concert [traduction] « qu’il est approprié 
+ou souhaitable que le MPO assume la responsabilité de l’enquête et de la 
+poursuite ».151
+Ébauche de la politique nationale sur l’application pour C et P 
+ 
+92. 
+La Canada a également préparé une ébauche (non datée) de la politique 
+nationale sur l’application pour C et P, qui [traduction] « porte principalement sur 
+l’orientation des agents des pêches dans l’exercice de leurs pouvoirs 
+d’application de la loi, et en particulier sur l’orientation stratégique quant aux 
+diverses mesures que les agents peuvent prendre pour assurer la conformité à la 
+loi ».152
+                                            
+150 Interim Operational Working Arrangement on Enforcement of Section 36(3) Fisheries Act between 
+Environment Canada and Department of Fisheries and Oceans Pacific & Yukon (février 2006) 
+[CAN 269592]. 
+ Cette politique constitue un guide pour les agents des pêches mieux 
+ciblé et plus approfondi que la Politique de conformité et d’application de 2001, 
+qui décrit leurs pouvoirs et qui énonce les critères pour la prise de décisions 
+relatives aux mesures d’application. Cette ébauche de politique n’est pas 
+spécifique aux travaux en matière d’habitat. 
+151 Ibidem. 
+152 National Enforcement Policy for Conservation and Protection (Ébauche) [CAN 285246]. 
+
+
+--- Page 44 [pymupdf] ---
+
+44 
+Protocole national des mesures de conformité touchant l’habitat entre le Programme de 
+gestion de l’habitat et la Direction générale de la conservation et de la protection 
+(décembre 2010) 
+93. 
+Comme il en est question dans le RPP de Gestion de l’habitat, en 2007, la 
+DOHMV et Gestion des pêches et de l’aquaculture (l’assise régionale de C et P à 
+l’époque) ont signé un Protocole national des mesures de conformité touchant 
+l’habitat afin de définir leurs rôles et leurs responsabilités en rapport avec la 
+conformité touchant l’habitat.153 La DOHMV et C et P dans la région du Pacifique 
+ont préparé un protocole régional, annexé au Protocole national des mesures de 
+conformité touchant l’habitat.154 Différentes zones de la région du Pacifique du 
+MPO ont ensuite élaboré des ébauches de protocoles ou de plans 
+opérationnels.155 En décembre 2010, le Protocole national des mesures de 
+conformité touchant l’habitat a été révisé et remplacé.156
+94. 
+Le protocole de 2010 est fondé sur la prémisse que le PGH est « le principal 
+responsable des activités et des décisions qui visent à renseigner sur la 
+conformité aux dispositions de protection de l’habitat de la Loi sur les pêches et à 
+en assurer la promotion et le soutien », et que « C et P est le principal 
+ Le Protocole national 
+des mesures de conformité touchant l’habitat entre le Programme de gestion de 
+l’habitat et la Direction générale de la conservation et de la protection (2010) 
+décrit les responsabilités de chaque organisation sur le plan de la conformité 
+touchant l’habitat.  
+                                            
+153 National Habitat Compliance Protocol between Oceans and Habitat and Fisheries and Aquaculture 
+Management (10 janvier 2007) [CAN 220642]. 
+154 Pacific Region Habitat Compliance Protocol between Oceans, Habitat and Enhancement Branch and 
+Conservation and Protection Fisheries and Oceans Canada Pacific Region. Annex to National Habitat 
+Compliance Protocol between Oceans and Habitat and Fisheries and Aquaculture Management. (11 juin 
+2007) [CAN 186074]. 
+155 Exemples : South Coast Area Operational Plan Annex to the Pacific Region Habitat Compliance 
+Protocol (23 décembre 2008) [CAN 186076]; Draft Lower Fraser Area Interim Habitat Compliance 
+Protocol Implementation of the Pacific Region Habitat Compliance Protocol (février 2010) [CAN 178153]; 
+Draft BC Interior Area Operational Plan Area Implementation of the Pacific Region Habitat Compliance 
+Protocol (7 novembre 2008) [CAN 186070]. 
+156 Protocole national des mesures de conformité touchant l’habitat entre le Programme de gestion de 
+l’habitat et la Direction générale de la conservation et de la protection (décembre 2010). 
+
+
+--- Page 45 [pymupdf] ---
+
+45 
+responsable des activités visant à imposer la conformité à la Loi sur les 
+pêches ».157
+Le présent Protocole vise à faciliter la collaboration entre les programmes et 
+définit le champ d’application, les principes, les rôles et les responsabilités, la 
+gouvernance, les exigences de rapport et les paramètres relatifs à la mise en 
+œuvre du Cadre décisionnel sur les mesures de conformité touchant l’habitat 
+(annexe 1), qui contribue à la protection efficace du poisson et de son habitat par 
+le biais de l’application conjointe d’un programme de conformité touchant 
+l’habitat intégré, cohérent, adaptable et fondé sur une approche de gestion des 
+risques.
+ Le but du protocole de 2010 est le suivant : 
+158
+95. 
+Deux changements importants permettent de distinguer le protocole de 2010 de 
+la version précédente de 2007. Premièrement, le protocole de 2010 comprend 
+une évaluation du risque pour la conformité dans le contexte du triage d’incidents 
+de façon à ce que le PGH assume le rôle de chef de file « dans la détermination 
+du niveau de risque lié à la conformité en application de l’évaluation du risque 
+pour la conformité décrite à l’annexe 1, en fonction de l’évaluation des 
+répercussions sur le poisson et l’habitat du poisson »
+ 
+159 (l’évaluation du risque 
+pour la conformité est abordée plus en détail dans le RPP de Gestion de 
+l’habitat). Le protocole de 2007 ne contenait pas un cadre d’évaluation du risque. 
+Deuxièmement, les responsables de l’habitat n’offrent plus de directives aux 
+inspecteurs. Dans le cadre du protocole de 2007, les responsables de l’habitat, 
+en collaboration avec C et P, dirigeaient « la conduite des activités visant la 
+restauration volontaire » et « la délivrance des directives de l’inspecteur, des 
+avertissements et des arrêtés ministériels ».160
+                                            
+157 Protocole national des mesures de conformité touchant l’habitat entre le Programme de gestion de 
+l’habitat et la Direction générale de la conservation et de la protection (décembre 2010) [non disponible 
+dans Ringtail]. 
+ Maintenant, « C et P dirigera la 
+158 Ibidem, clause 1.0. 
+159 Ibidem, clause 5.4.4. 
+160 National Habitat Compliance Protocol between Oceans and Habitat and Fisheries and Aquaculture 
+Management (10 janvier 2007) [CAN 220642], clause 4.5.1.2. 
+
+
+--- Page 46 [pymupdf] ---
+
+46 
+délivrance des directives de l’inspecteur, des avertissements et des arrêtés 
+ministériels ».161
+96. 
+L’annexe 2 du protocole de 2010 présente un sommaire des rôles et 
+responsabilités du PGH et de C et P en ce qui concerne les activités de 
+conformité touchant l’habitat. Cette annexe est reproduite dans le présent rapport 
+(annexe C). 
+  
+Vérifications, recommandations et réponses récentes  
+Vérification du programme de conservation et de protection (2009) 
+97. 
+En 2008 et en 2009, la Direction générale de la vérification et de l’évaluation du 
+MPO a entrepris une vérification interne de C et P (la vérification interne de 
+2009).162
+obtenir l’assurance que des politiques, des procédures, des pratiques de gestion 
+et des mécanismes de contrôle efficaces étaient en place pour le programme de 
+C et P, obtenir l’assurance de la pertinence des processus de planification, de 
+gestion et de soutien des activités d’application de la loi, ainsi qu'établir la 
+pertinence des méthodes professionnelles et de formation utilisées pour assurer 
+la compétence et la transparence des activités d’application de la loi.
+ La vérification ne visait pas spécifiquement l’application de la loi 
+touchant l’habitat, et son but était le suivant : 
+163
+98. 
+La vérification interne de 2009 a permis de déterminer « qu’il n’y a pas 
+suffisamment de politiques et de procédures détaillées en place, et les méthodes 
+et procédures d’exécution du programme manquent manifestement de 
+cohérence ».
+  
+164
+1. Le directeur général, Conservation et Protection devrait, en collaboration 
+avec les régions et secteurs impliqués, mettre à jour les politiques existantes 
+et élaborer une série de politiques et procédures à l’égard du programme 
+ Elle a permis de formuler les dix recommandations suivantes : 
+                                            
+161 Protocole national des mesures de conformité touchant l’habitat entre le Programme de gestion de 
+l’habitat et la Direction générale de la conservation et de la protection (décembre 2010), clause 5.5.3. 
+162 Voir : Direction générale de la vérification et de l’évaluation, Audit of the conservation and Protection 
+Program Project Number 6B011, Draft Audit Report (17 juin 2008) [CAN 057521] et Vérification du 
+programme de conservation et de protection, numéro de projet 6B011, Rapport de vérification final (18 
+juin 2009) [CAN 024036]. 
+163 Ibidem [CAN 024036], section 1.2. 
+164 Ibidem, section 1.4. 
+
+
+--- Page 47 [pymupdf] ---
+
+47 
+gérées par l’administration centrale, afin de renforcer et de normaliser les 
+efforts de vérification de la conformité et d’application de la loi d’un service 
+ministériel d’application cohésif. (Importance élevée) 
+2. Le directeur général, Conservation et Protection devrait, annuellement 
+périodiquement et en collaboration avec les autorités régionales, réviser 
+l’ensemble des protocoles d’entente et principales ententes officielles en 
+matière de vérification de la conformité et d’application de la loi avec d’autres 
+secteurs, ministères, paliers de gouvernements et services d’application de la 
+loi, dans le but d’améliorer la responsabilisation et de veiller à ce que les 
+ententes demeurent à jour, et soient pertinentes et efficaces. (Importance 
+élevée) 
+3. Le sous-ministre adjoint (SMA), Gestion des pêches et de l’aquaculture, et le 
+SMA, Océans et Habitat, devraient reformuler le Protocole national de 
+conformité pour l'habitat pour établir une distinction claire entre les fonctions 
+administratives et les fonctions d’application de la loi, dans le but de favoriser 
+une approche collaborative commune dans l’ensemble du Ministère et 
+d’atténuer le risque potentiel pour la santé et la sécurité des responsables de 
+la protection de l'habitat. (Importance élevée) 
+4. Le directeur général, Conservation et Protection devrait, en collaboration 
+avec les autres secteurs et les régions, promulguer une stratégie ministérielle 
+annuelle de vérification de la conformité et d’application de la loi qui énonce 
+les priorités et les objectifs stratégiques du programme avec des indicateurs 
+de rendement et qui alloue les ressources contrôlées par l’État pour orienter 
+la planification régionale et optimiser l’efficacité des activités décentralisées 
+grâce à un plan ministériel cohésif. (Importance moyenne) 
+5. Le directeur général, Conservation et Protection devrait établir des échelles 
+et des spécifications minimales nationales pour l'équipement dans toutes les 
+régions et suivre de près toute future exigence du programme par le biais 
+d’un processus de planification du cycle de vie en collaboration avec les AC 
+régionales. (Faible importance) 
+6. Le directeur général, Conservation et Protection devrait devrait instaurer un 
+programme national de renseignements en partenariat avec d’autres 
+organisations afin de gérer plus efficacement le programme en étant en 
+mesure d’informer d’autres secteurs des tendances ou menaces qui nuisent 
+aux ressources halieutiques et à l’habitat du poisson, en favorisant une 
+orientation stratégique efficace à l’égard des activités régionales de la C et P 
+et en appuyant les efforts régionaux au chapitre des trois piliers grâce à des 
+produits de renseignement utiles. (Importance moyenne) 
+7. Le sous-ministre adjoint (SMA), Gestion des pêches et de l’aquaculture, 
+devrait renforcer les mesures de contrôle des désignations d’agent des 
+pêches, de garde-pêche et d’inspecteur des pêches en vertu des articles 5 et 
+38 de la Loi sur les pêches en centralisant la désignation et l’organisme de 
+contrôle sous le directeur général, C et P, et en faisant en sorte que la 
+conformité au code de conduite pour les agents des pêches ou à leur propre 
+code de conduite professionnelle en matière d’application pour les autres 
+
+
+--- Page 48 [pymupdf] ---
+
+48 
+services d’application de la loi, devienne une condition de la désignation en 
+vertu de la Loi. (Importance moyenne) 
+8. Le directeur général, Conservation et Protection devrait élaborer des profils 
+des compétences qui précisent les exigences en matière de connaissance, 
+de compétence et d’expérience et faire passer le PPCAP du niveau GT-04 
+aux niveaux de gestion afin d’appuyer le développement des ressources 
+humaines et la planification de la relève. (Faible importance) 
+9. Le directeur général, Conservation et Protection devrait lancer un programme 
+de vérification des normes professionnelles indépendant des voies 
+hiérarchiques pour accroître le professionnalisme et pour tenir à jour les 
+compétences professionnelles à tous les niveaux. (Faible importance) 
+10. Le directeur général, Conservation et Protection devrait devrait instaurer un 
+processus officiel de traitement des plaintes du public et des plaintes pour 
+ingérence avec des organismes de surveillance indépendants pour accroître 
+la compétence professionnelle, la responsabilisation et la transparence de 
+ceux qui exercent des fonctions de vérification de la conformité, d’inspection 
+et d’application de la loi à l’égard des pêches et de l’habitat en vertu des 
+articles 5 et 38 de la Loi sur les pêches. (Importance moyenne)165
+99. 
+En réponse à la vérification interne de 2009, C et P a préparé un plan d’action de 
+gestion (PAG) énonçant les mesures prévues en guise de réponse à chacune 
+des dix recommandations.
+ 
+166
+Le rapport de vérification met au jour d’autres lacunes et des carences légitimes 
+dans le programme C et P. Bon nombre d’entre elles ont été reconnues par les 
+gestionnaires du programme depuis un moment et des progrès ont été réalisés à 
+certains égards (comme le montre en détail le PAG). Cependant, si nous devons 
+accepter les recommandations en tout ou en partie puis déployer les ressources 
+nécessaires à leur mise en œuvre, les travaux consacrés aux importants projets 
+d’EMC [examen et modernisation de la conformité] et de structures de rapport 
+hiérarchique décrits plus haut risquent fort d’être compromis. Le nombre 
+d’employés disponibles pour travailler à ces projets est très limité et nous avons 
+de véritables problèmes de capacité à résoudre pour faire progresser les 
+activités déjà entreprises. C’est pourquoi nous avons établi clairement dès le 
+début que la mise en œuvre des changements prendra du temps, mais que nous 
+allions tout faire en notre pouvoir pour réaliser des progrès constants et 
+progressifs. Nous avons bien peu de capacités disponibles pour entreprendre de 
+ Dans leur réponse aux recommandations, les 
+gestionnaires de C et P ont souligné ce qui suit : 
+                                            
+165 Ibidem, pages 17 à 22. 
+166 Le PAG initial en guise de réponse à la vérification de 2009 est présenté à la fin du Rapport de 
+vérification de 2009. [CAN 024036]. 
+
+
+--- Page 49 [pymupdf] ---
+
+49 
+nouveaux projets d’envergure comme ceux qui sont recommandés dans le 
+rapport de vérification.167
+100. Depuis la formulation du PAG en guise de réponse à la vérification interne de 
+2009, les gestionnaires de C et P ont publié trois mises à jour de rapport d’étape 
+sur les progrès dans la réalisation des mesures établies, la dernière datant du 
+17 décembre 2010.
+  
+168
+Rapport « La protection de l’habitat du poisson » du CEDD (2009) 
+ La mise à jour de décembre 2010 stipule que la plupart 
+des éléments du plan d’action ont été parachevés. 
+101. Également en 2009, le CEDD de la Chambre des communes a publié un rapport 
+de vérification axé sur la façon dont le MPO et EC « s’acquittent de leurs 
+responsabilités respectives à l’égard de la protection de l’habitat du poisson et de 
+la prévention de la pollution en vertu de la Loi sur les pêches ».169
+• 
+Pêches et Océans Canada et Environnement Canada ne peuvent démontrer que 
+l’habitat du poisson est adéquatement protégé, comme l’exige la Loi sur les pêches. 
+ En résumé, le 
+CEDD a fait les constatations suivantes : 
+• 
+Pêches et Océans Canada a poursuivi la mise en oeuvre du Plan de modernisation 
+du processus environnemental, de sorte qu’il peut mieux gérer les risques que 
+posent les divers projets pour l’habitat du poisson. [...] Toutefois, dans le cas des 
+projets qu’il a examinés, le Ministère ne dispose pas de beaucoup de documents 
+démontrant qu’il a surveillé la perte réelle d’habitat, qu’il a vérifié si l’habitat avait été 
+protégé par l’imposition de mesures d’atténuation comme condition d’approbation 
+des projets, ou encore qu’il a vérifié la mesure dans laquelle les promoteurs de 
+projet avaient compensé les pertes d’habitat. De plus, le Ministère a réduit de moitié 
+ses activités d’application de la loi et, au moment de notre vérification, il n’avait pas 
+encore embauché de surveillants de l’habitat pour compenser cette réduction. 
+• 
+Environnement Canada n’a pas déterminé précisément les mesures qu’il doit 
+prendre pour s’acquitter de sa responsabilité à l’égard des dispositions de la Loi sur 
+les pêches interdisant le rejet ou l’immersion de substances nocives pour le poisson 
+dans les eaux qu’il fréquente. 
+• 
+Environnement Canada n’a pas d’approche systématique pour gérer les risques de 
+non-conformité à la Loi qui lui permettrait de consacrer ses ressources à l’examen 
+                                            
+167 Ibidem, page 17. 
+168 Status Report on the Implementation of the Management Action Plan [CAN 285255].  Le PAG et les 
+progrès dans son parachèvement sont trop longs à décrire ici. Le rapport complet est disponible dans la 
+documentation que le Canada a présenté à la commission [CAN 285255].  
+169 Rapport du CEDD, Chapitre 1 – La protection de l’habitat du poisson (2009) [CAN 024152]. 
+
+
+--- Page 50 [pymupdf] ---
+
+50 
+des projets les plus susceptibles de causer des dommages sérieux à l’habitat du 
+poisson.170
+102. Le CEDD a formulé un certain nombre de recommandations dans son rapport de 
+2009, et celles qui ont trait à l’application de la loi et la conformité touchant 
+l’habitat (à distinguer des recommandations plus générales relatives à la gestion 
+de l’habitat) sont les suivantes : 
+ 
+1.48 
+Recommandation. Pêches et Océans Canada devrait s’assurer 
+que ses processus d’assurance et de contrôle de la qualité pour ce qui 
+est des mesures d’application de la loi permettent de démontrer que 
+les actes qu’il pose sont conformes à la Politique de conformité et 
+d’application des dispositions de la Loi sur les pêches pour la protection de 
+l’habitat du poisson et la prévention de la pollution. Le Ministère devrait 
+donner des directives à ses agents des pêches concernant le type de 
+plaintes sur lesquelles ils doivent enquêter et auxquelles ils doivent 
+donner suite, et le Ministère devrait préciser des exigences minimales 
+en matière de documentation pour étayer les informations ou plaintes 
+consignées dans son système des infractions. 
+1.126 Recommandation. Environnement Canada devrait s’assurer 
+que ses pratiques de contrôle et d’assurance de la qualité en matière 
+d’application de la loi sont suffisantes pour démontrer que les activités 
+qu’il mène sont conformes à la Politique de conformité et d’application 
+des dispositions de la Loi sur les pêches pour la protection de l’habitat du 
+poisson et la prévention de la pollution. 
+1.134 Recommandation. Pêches et Océans Canada, de concert avec 
+Environnement Canada, devrait clairement établir les attentes pour ce 
+qui est de l’administration par Environnement Canada des dispositions 
+relatives à la prévention de la pollution, y compris les interactions 
+attendues entre les deux ministères pour appuyer la prestation de la 
+Politique de gestion de l’habitat du poisson de 1986.171
+103. Le MPO et EC ont accepté les recommandations susmentionnées
+ 
+172 et ont fait 
+état de leurs progrès dans la réalisation de celles-ci.173
+                                            
+170 Ibidem, pages 14 et 15. 
+ En ce qui concerne la 
+recommandation 1.48, le MPO souligne que [traduction] « le protocole 
+opérationnel visant à assurer la conformité à la Politique de conformité et 
+d’application est parachevé » et que [traduction] « ce protocole opérationnel offre 
+171 Ibidem. 
+172 Ibidem, pages 47 à 52. 
+173 MPO & EC Response to May 2009 CESD Audit Report & Progress Made (28 octobre 2010) [non 
+disponible dans Ringtail]. 
+
+
+--- Page 51 [pymupdf] ---
+
+51 
+des conseils sur le [sic] type de plaintes pour lesquelles les agents des pêches 
+devraient intervenir et prendre des mesures. »174 En ce qui concerne la 
+recommandation 1.126, EC souligne que [traduction] « la Direction générale de 
+l’application de la loi de la Direction de l’application de la loi en environnement a 
+créé un poste d’agent d’assurance de la qualité à l’administration centrale ainsi 
+qu’un groupe de travail national pour examiner les questions de qualité des 
+données sur une base continue. »175 En ce qui concerne la 
+recommandation 1.134, le MPO souligne que « Pêches et Océans Canada et 
+Environnement Canada examinent l’application de l’article 36 et s’attendent à 
+avoir un protocole d’entente renouvelé d’ici mars 2012. »176
+                                            
+174 Ibidem, à 3. 
+ 
+175 Ibidem, à 5. 
+176 Ibidem, à 2. 
+
+
+--- Page 52 [pymupdf] ---
+
+52 
+Annexe A – Liste des acronymes utilisés 
+C et P – Direction générale de la conservation et de la protection (du MPO) 
+CEDD – Commissaire à l’environnement et au développement durable 
+DDP – Détérioration, destruction ou perturbation (de l’habitat du poisson en vertu de 
+l’article 35 de la Loi sur les pêches)  
+DOHMV – Direction des océans, de l’habitat et de la mise en valeur (du MPO) 
+EC – Environnement Canada (synonyme de ministère de l’Environnement) 
+ETR – Entente de travail régionale 
+GIR – Gestion intégrée des risques  
+MMCH – Modernisation des mesures de conformité touchant l’habitat 
+MPO – Ministère des Pêches et des Océans 
+NEMISIS – Système national de renseignements sur l’application de la loi reliée à 
+l’environnement (base de données utilisée par la Direction générale de 
+l’application de la loi d’EC) 
+PAG – Plan d’action de gestion 
+PE – Direction générale de la protection de l’environnement (d’EC) 
+PE de 1985 – Protocole d’entente entre le ministère des Pêches et des Océans et le 
+ministère de l’Environnement au sujet de l’administration de l’article 33 de la Loi 
+sur les pêches, conclu à Ottawa (Ontario), le 6 mai 1985 
+PON – Procédures opérationnelles normalisées 
+PGH – Programme de gestion de l’habitat (du MPO) 
+PMPE – Plan de modernisation du processus environnemental 
+SAPH – Suivi des activités du programme de l’habitat (base de données utilisée par le 
+PGH) 
+SIM – Système des infractions du Ministère (base de données utilisée par C et P) 
+SSAARP – Système de suivi des activités d’application des règlements sur les pêches 
+(base de données utilisée par C et P) 
+
+
+--- Page 53 [pymupdf] ---
+
+53 
+Annexe B – Analyse des heures des agents des pêches fournie par C et P dans la 
+région du Pacifique 
+ 
+
+
+--- Page 54 [pymupdf] ---
+
+54 
+Translation of Appendix B 
+Q 13 ADDITIONAL QUESTION ON HABITAT 
+Q13 – QUESTION SUPPLÉMENTAIRE SUR L’HABITAT 
+All activities 
+Toutes les activités 
+PACIFIC REGION 
+RÉGION DU PACIFIQUE 
+Sum of total (Hours) 
+Total (heures) 
+Year (Rptdate) 
+Année (date de compte rendu) 
+CAT 
+CAT 
+HABITAT 
+HABITAT 
+OTHER 
+AUTRES 
+Grand Total 
+Total 
+Patrol activities only 
+Patrouilles seulement 
+type 
+type 
+PATROL 
+PATROUILLE 
+Area 
+Zone 
+(Multiple items) 
+(Éléments multiples) 
+LF BCI and I%I ONLY 
+LF BCI et I%I SEULEMENT 
+Replace all all « . » with « , » as in « 19,14 % » add space in 
+front of % symbol 
+ 
+
+
+--- Page 55 [pymupdf] ---
+
+55 
+Annexe C – Aperçu des rôles et responsabilités du PGH et de C et P dans le cadre 
+de la prestation des activités liées à la conformité touchant l’habitat177
+Composante 
+ 
+Activités 
+Responsable  
+Soutien 
+5.1  
+Planification stratégique  
+1. 
+Identification des priorités en ce qui a trait à la promotion, à la 
+surveillance et à la gestion de la conformité de l’habitat 
+2. 
+Intégration des priorités de conformité de l’habitat dans les 
+plans de travail de PGH et de C et P.  
+ 
+PGH 
+Chacun 
+C et P  
+ 
+5.2  
+Promotion de la conformité 
+1. 
+Éducation, formation et sensibilisation. 
+2. 
+Ententes de partenariat 
+3. 
+Programmes et activités incitatifs et d’intendance 
+ 
+PGH 
+PGH 
+PGH 
+ 
+C et P  
+C et P  
+C et P 
+ 
+5.3  
+Surveillance des travaux ou des 
+ouvrages examinés 
+1. 
+Planification du travail  
+2. 
+Réalisation des activités de surveillance de la conformité  
+ 
+PGH 
+PGH 
+ 
+C et P 
+C et P 
+5.4  
+Triage d’incidents 
+Évaluation du risque lié à la conformité   
+1. 
+Risque pour le poisson et son habitat 
+2. 
+Facteurs des risques liés à la conformité  
+3. 
+Cueillette d’information à l’appui du triage d’incidents  
+4. 
+Définition du niveau de risque lié à la conformité : aucun 
+risque, risque mineur, risque modéré, risque élevé  
+ 
+ 
+PGH 
+C et P 
+Les deux 
+PGH 
+ 
+ 
+5.5 
+Réponse à la non-conformité 
+1. 
+Mener des activités visant un rétablissement volontaire;  
+2. 
+Mener des activités visant à encourager la conformité;  
+3. 
+Émettre des directives d’inspecteurs, des avertissements et 
+des ordonnances ministérielles;  
+4. 
+Mener des enquêtes, porter des accusations, préparer des 
+dossiers d’audience, exécuter des mandats, coordonner les 
+activités avec le ministère de la Justice, produire des preuves 
+devant un tribunal et appuyer le processus de poursuite;   
+5. 
+Recommander des poursuites;  
+6. 
+Assurer un suivi des incidents de non-conformité  
+ 
+PGH 
+C et P  
+C et P  
+ 
+C et P  
+ 
+Les deux 
+Les deux 
+ 
+ 
+ 
+PGH 
+ 
+PGH 
+ 
+5.6 
+Gestion de l’information 
+1. 
+Suivi et maintien de l’information liée à la promotion et à la 
+surveillance de la conformité ainsi qu’aux incidents et aux 
+réponses à la non-conformité à l’aide du SAPH 
+2. 
+Suivi et maintien de l’information liée aux inspections, aux 
+enquêtes et aux poursuites à l’aide du système DVS 
+ 
+PGH 
+ 
+C et P 
+ 
+ 
+ 
+ 
+ 
+                                            
+177 Annexe 2 du Protocole national des mesures de conformité touchant l’habitat entre le Programme de gestion de 
+l’habitat et la Direction générale de la conservation et de la protection (décembre 2001) 

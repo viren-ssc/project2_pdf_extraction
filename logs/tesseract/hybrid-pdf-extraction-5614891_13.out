@@ -1,0 +1,132 @@
+================================================
+Hybrid PDF extraction task
+================================================
+Array job ID: 5614891
+Array task ID: 13
+SLURM job ID: 5614905
+Compute node: ib12be-005.science.gc.ca
+PDF list line: 14
+PDF: /home/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/2d909d7084ef_liberal_2005.pdf
+Language: eng+fra
+DPI: 300
+Maximum pages: all
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891
+
+Python:
+/home/vib000/.conda/envs/canai-rag/bin/python
+Python 3.12.13
+
+Tesseract:
+/usr/bin/tesseract
+tesseract 4.1.1
+ leptonica-1.82.0
+  libgif 5.1.9 : libjpeg 8d (libjpeg-turbo 2.1.1) : libpng 1.6.37 : libtiff 4.3.0 : zlib 1.2.11 : libwebp 1.2.2 : libopenjp2 2.4.0
+ Found AVX512BW
+ Found AVX512F
+ Found AVX2
+ Found AVX
+ Found FMA
+ Found SSE
+ Found libarchive 3.6.0 zlib/1.2.11 liblzma/5.2.5 bz2lib/1.0.8 liblz4/1.9.3 libzstd/1.4.8
+
+Starting extraction...
+
+================================================
+Starting hybrid PDF extraction
+================================================
+PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/2d909d7084ef_liberal_2005.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_13_2d909d7084ef_liberal_2005
+Tesseract language: eng+fra
+Rendering DPI: 300
+Tesseract PSM: 3
+Minimum PyMuPDF text characters: 20
+SLURM job ID: 5614905
+SLURM array task: 13
+Compute node: ib12be-005.science.gc.ca
+Total pages in PDF: 11
+Pages being processed: 11
+
+Processing page 1 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 80
+Page runtime: 1.14 seconds
+
+Processing page 2 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 2746
+Page runtime: 3.82 seconds
+
+Processing page 3 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 1077
+Page runtime: 2.09 seconds
+
+Processing page 4 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 810
+Page runtime: 1.70 seconds
+
+Processing page 5 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 441
+Page runtime: 1.51 seconds
+
+Processing page 6 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 897
+Page runtime: 1.79 seconds
+
+Processing page 7 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 2298
+Page runtime: 3.45 seconds
+
+Processing page 8 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 2000
+Page runtime: 3.23 seconds
+
+Processing page 9 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 1335
+Page runtime: 2.55 seconds
+
+Processing page 10 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 1302
+Page runtime: 2.39 seconds
+
+Processing page 11 of 11
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 2711
+Page runtime: 4.36 seconds
+
+================================================
+PDF processing finished
+================================================
+PDF status: success
+Pages attempted: 11
+Pages successful: 11
+Pages failed: 0
+Pages using PyMuPDF: 0
+Pages sent to Tesseract: 11
+OCR avoidance rate: 0.0%
+Characters extracted: 15697
+Total runtime: 28.03 seconds
+Successful pages per minute: 23.55
+Text output: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_13_2d909d7084ef_liberal_2005/2d909d7084ef_liberal_2005_extracted.txt
+Page metrics: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_13_2d909d7084ef_liberal_2005/page_metrics.csv
+PDF summary: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_13_2d909d7084ef_liberal_2005/summary.csv
+
+Array task finished successfully.

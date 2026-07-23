@@ -1,0 +1,114 @@
+================================================
+Hybrid PDF extraction task
+================================================
+Array job ID: 5614891
+Array task ID: 16
+SLURM job ID: 5614908
+Compute node: ib12be-005.science.gc.ca
+PDF list line: 17
+PDF: /home/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/37df79a0d213_ml_2009.pdf
+Language: eng+fra
+DPI: 300
+Maximum pages: all
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891
+
+Python:
+/home/vib000/.conda/envs/canai-rag/bin/python
+Python 3.12.13
+
+Tesseract:
+/usr/bin/tesseract
+tesseract 4.1.1
+ leptonica-1.82.0
+  libgif 5.1.9 : libjpeg 8d (libjpeg-turbo 2.1.1) : libpng 1.6.37 : libtiff 4.3.0 : zlib 1.2.11 : libwebp 1.2.2 : libopenjp2 2.4.0
+ Found AVX512BW
+ Found AVX512F
+ Found AVX2
+ Found AVX
+ Found FMA
+ Found SSE
+ Found libarchive 3.6.0 zlib/1.2.11 liblzma/5.2.5 bz2lib/1.0.8 liblz4/1.9.3 libzstd/1.4.8
+
+Starting extraction...
+
+================================================
+Starting hybrid PDF extraction
+================================================
+PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/37df79a0d213_ml_2009.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_16_37df79a0d213_ml_2009
+Tesseract language: eng+fra
+Rendering DPI: 300
+Tesseract PSM: 3
+Minimum PyMuPDF text characters: 20
+SLURM job ID: 5614908
+SLURM array task: 16
+Compute node: ib12be-005.science.gc.ca
+Total pages in PDF: 8
+Pages being processed: 8
+
+Processing page 1 of 8
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 91
+Page runtime: 1.21 seconds
+
+Processing page 2 of 8
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 212
+Page runtime: 1.39 seconds
+
+Processing page 3 of 8
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 2492
+Page runtime: 5.24 seconds
+
+Processing page 4 of 8
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 909
+Page runtime: 2.05 seconds
+
+Processing page 5 of 8
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 350
+Page runtime: 1.71 seconds
+
+Processing page 6 of 8
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 903
+Page runtime: 2.49 seconds
+
+Processing page 7 of 8
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 339
+Page runtime: 1.48 seconds
+
+Processing page 8 of 8
+Extraction method: Tesseract
+PyMuPDF found only 0 characters.
+Tesseract characters: 471
+Page runtime: 1.58 seconds
+
+================================================
+PDF processing finished
+================================================
+PDF status: success
+Pages attempted: 8
+Pages successful: 8
+Pages failed: 0
+Pages using PyMuPDF: 0
+Pages sent to Tesseract: 8
+OCR avoidance rate: 0.0%
+Characters extracted: 5767
+Total runtime: 17.16 seconds
+Successful pages per minute: 27.98
+Text output: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_16_37df79a0d213_ml_2009/37df79a0d213_ml_2009_extracted.txt
+Page metrics: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_16_37df79a0d213_ml_2009/page_metrics.csv
+PDF summary: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5614891/task_16_37df79a0d213_ml_2009/summary.csv
+
+Array task finished successfully.
