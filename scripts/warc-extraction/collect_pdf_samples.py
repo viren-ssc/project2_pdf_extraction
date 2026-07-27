@@ -7,7 +7,7 @@ import re
 import sys
 
 from warcio.archiveiterator import ArchiveIterator
-import fitz  # PyMuPDF
+import fitz
 
 
 def safe_filename(url: str, digest: str) -> str:

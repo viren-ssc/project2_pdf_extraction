@@ -1,5 +1,0 @@
-/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/0dabd94f9f9e_pc_2009.pdf
-/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/2d909d7084ef_liberal_2005.pdf
-/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/344fcb320826_liberal_2009.pdf
-/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/37df79a0d213_ml_2009.pdf
-/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/50d22d70eb9d_cap_2009.pdf
