@@ -75,7 +75,7 @@ long_documents
 forms_or_tables
 ```
 
-PLEASE NOTE: The pdf classification is 100% accurate
+PLEASE NOTE: The pdf classification is not 100% accurate
 
 The idea is:
 
@@ -217,4 +217,4 @@ collect_pdf_samples.py
 
 This gives us a small real-world PDF sample set from the WARC data. These samples can now be used to test PDF extraction tools like PyMuPDF, OCR tools, and future cleaning pipelines.
 
-The important lesson is that WARC files do not need to be converted into PDFs. The PDF already exists inside the WARC record as raw bytes. We just need to find records that are actually PDFs and save their content bytes as `.pdf` files.
+The important concept is that WARC files do not need to be converted into PDFs. The PDF already exists inside the WARC record as raw bytes. We just need to find records that are actually PDFs and save their content bytes as `.pdf` files.

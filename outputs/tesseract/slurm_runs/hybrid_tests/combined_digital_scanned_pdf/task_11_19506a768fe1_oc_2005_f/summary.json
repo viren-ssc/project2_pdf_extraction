@@ -1,0 +1,20 @@
+{
+  "pdf_name": "19506a768fe1_oc_2005_f.pdf",
+  "status": "success",
+  "total_pages": 79,
+  "pages_processed": 79,
+  "pages_successful": 79,
+  "pages_failed": 0,
+  "empty_pages": 0,
+  "pymupdf_pages": 79,
+  "tesseract_pages": 0,
+  "ocr_avoidance_rate": 1.0,
+  "characters_extracted": 169810,
+  "runtime_seconds": 0.1238,
+  "seconds_per_page": 0.0016,
+  "pages_per_minute": 38298.3083,
+  "language": "eng+fra",
+  "dpi": 300,
+  "psm": 3,
+  "min_text_characters": 20
+}

@@ -1,0 +1,20 @@
+{
+  "pdf_name": "b38e8348eaa0_TP14636E.PDF",
+  "status": "success",
+  "total_pages": 2,
+  "pages_processed": 2,
+  "pages_successful": 2,
+  "pages_failed": 0,
+  "empty_pages": 0,
+  "pymupdf_pages": 2,
+  "tesseract_pages": 0,
+  "ocr_avoidance_rate": 1.0,
+  "characters_extracted": 4142,
+  "runtime_seconds": 0.1032,
+  "seconds_per_page": 0.0516,
+  "pages_per_minute": 1163.1252,
+  "language": "eng+fra",
+  "dpi": 300,
+  "psm": 3,
+  "min_text_characters": 20
+}

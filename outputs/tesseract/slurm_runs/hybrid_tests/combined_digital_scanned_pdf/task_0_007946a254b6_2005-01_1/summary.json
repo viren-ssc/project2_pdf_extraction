@@ -1,0 +1,20 @@
+{
+  "pdf_name": "007946a254b6_2005-01_1.pdf",
+  "status": "success",
+  "total_pages": 2,
+  "pages_processed": 2,
+  "pages_successful": 2,
+  "pages_failed": 0,
+  "empty_pages": 0,
+  "pymupdf_pages": 2,
+  "tesseract_pages": 0,
+  "ocr_avoidance_rate": 1.0,
+  "characters_extracted": 8180,
+  "runtime_seconds": 0.0259,
+  "seconds_per_page": 0.0129,
+  "pages_per_minute": 4640.6662,
+  "language": "eng+fra",
+  "dpi": 300,
+  "psm": 3,
+  "min_text_characters": 20
+}

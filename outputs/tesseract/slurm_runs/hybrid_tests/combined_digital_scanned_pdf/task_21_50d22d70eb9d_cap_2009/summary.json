@@ -1,0 +1,20 @@
+{
+  "pdf_name": "50d22d70eb9d_cap_2009.pdf",
+  "status": "success",
+  "total_pages": 4,
+  "pages_processed": 4,
+  "pages_successful": 4,
+  "pages_failed": 0,
+  "empty_pages": 0,
+  "pymupdf_pages": 0,
+  "tesseract_pages": 4,
+  "ocr_avoidance_rate": 0.0,
+  "characters_extracted": 4099,
+  "runtime_seconds": 8.8338,
+  "seconds_per_page": 2.2085,
+  "pages_per_minute": 27.1683,
+  "language": "eng+fra",
+  "dpi": 300,
+  "psm": 3,
+  "min_text_characters": 20
+}

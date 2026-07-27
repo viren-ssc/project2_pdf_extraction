@@ -1,0 +1,20 @@
+{
+  "pdf_name": "14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter.pdf",
+  "status": "success",
+  "total_pages": 6,
+  "pages_processed": 6,
+  "pages_successful": 6,
+  "pages_failed": 0,
+  "empty_pages": 0,
+  "pymupdf_pages": 1,
+  "tesseract_pages": 5,
+  "ocr_avoidance_rate": 0.1667,
+  "characters_extracted": 9316,
+  "runtime_seconds": 14.8407,
+  "seconds_per_page": 2.4735,
+  "pages_per_minute": 24.2576,
+  "language": "eng+fra",
+  "dpi": 300,
+  "psm": 3,
+  "min_text_characters": 20
+}
