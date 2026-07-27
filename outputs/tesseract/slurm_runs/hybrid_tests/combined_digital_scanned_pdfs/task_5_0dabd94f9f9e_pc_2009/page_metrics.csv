@@ -1,8 +1,0 @@
-page_number,extraction_method,pymupdf_characters,tesseract_characters,output_characters,image_width,image_height,render_seconds,ocr_seconds,total_page_seconds,status,error
-1,tesseract,0,3540,3540,2542,3255,0.2795,6.7732,7.0532,success,
-2,tesseract,0,519,519,2542,3261,0.2138,1.3769,1.5912,success,
-3,tesseract,0,308,308,2542,3267,0.209,1.2722,1.4816,success,
-4,tesseract,0,607,607,2542,3261,0.2175,1.4596,1.6775,success,
-5,tesseract,0,2614,2614,2542,3267,0.2659,3.4694,3.7357,success,
-6,tesseract,0,1488,1488,2542,3255,0.221,2.731,2.9524,success,
-7,tesseract,0,896,896,2542,3255,0.1932,1.8541,2.0477,success,

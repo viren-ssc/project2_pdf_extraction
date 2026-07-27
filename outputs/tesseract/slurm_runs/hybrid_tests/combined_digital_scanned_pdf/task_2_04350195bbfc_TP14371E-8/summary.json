@@ -1,0 +1,20 @@
+{
+  "pdf_name": "04350195bbfc_TP14371E-8.pdf",
+  "status": "success",
+  "total_pages": 14,
+  "pages_processed": 14,
+  "pages_successful": 14,
+  "pages_failed": 0,
+  "empty_pages": 0,
+  "pymupdf_pages": 14,
+  "tesseract_pages": 0,
+  "ocr_avoidance_rate": 1.0,
+  "characters_extracted": 47747,
+  "runtime_seconds": 0.347,
+  "seconds_per_page": 0.0248,
+  "pages_per_minute": 2420.5545,
+  "language": "eng+fra",
+  "dpi": 300,
+  "psm": 3,
+  "min_text_characters": 20
+}

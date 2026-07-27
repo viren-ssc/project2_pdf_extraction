@@ -1,0 +1,38 @@
+================================================
+Hybrid PDF extraction task
+================================================
+Array job ID: 5619677
+Array task ID: 2
+SLURM job ID: 5619680
+Compute node: ib12be-005.science.gc.ca
+PDF list line: 3
+PDF: /home/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/04350195bbfc_TP14371E-8.pdf
+Language: eng+fra
+DPI: 300
+Maximum pages: all
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5619677
+
+Python:
+/home/vib000/.conda/envs/canai-rag/bin/python
+Python 3.12.13
+
+Tesseract:
+/usr/bin/tesseract
+tesseract 4.1.1
+ leptonica-1.82.0
+  libgif 5.1.9 : libjpeg 8d (libjpeg-turbo 2.1.1) : libpng 1.6.37 : libtiff 4.3.0 : zlib 1.2.11 : libwebp 1.2.2 : libopenjp2 2.4.0
+ Found AVX512BW
+ Found AVX512F
+ Found AVX2
+ Found AVX
+ Found FMA
+ Found SSE
+ Found libarchive 3.6.0 zlib/1.2.11 liblzma/5.2.5 bz2lib/1.0.8 liblz4/1.9.3 libzstd/1.4.8
+
+Starting extraction...
+
+Processing 04350195bbfc_TP14371E-8.pdf | task=2
+Finished 04350195bbfc_TP14371E-8.pdf | status=success | pages=14/14 | PyMuPDF=14 | Tesseract=0 | empty=0 | runtime=0.35s
+Saved to: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/tesseract/slurm_runs/run_5619677/task_2_04350195bbfc_TP14371E-8
+
+Array task finished successfully.

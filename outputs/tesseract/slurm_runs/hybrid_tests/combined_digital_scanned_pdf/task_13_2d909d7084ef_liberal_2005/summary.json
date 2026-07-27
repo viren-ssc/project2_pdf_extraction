@@ -1,0 +1,20 @@
+{
+  "pdf_name": "2d909d7084ef_liberal_2005.pdf",
+  "status": "success",
+  "total_pages": 11,
+  "pages_processed": 11,
+  "pages_successful": 11,
+  "pages_failed": 0,
+  "empty_pages": 0,
+  "pymupdf_pages": 0,
+  "tesseract_pages": 11,
+  "ocr_avoidance_rate": 0.0,
+  "characters_extracted": 15697,
+  "runtime_seconds": 28.0542,
+  "seconds_per_page": 2.5504,
+  "pages_per_minute": 23.5259,
+  "language": "eng+fra",
+  "dpi": 300,
+  "psm": 3,
+  "min_text_characters": 20
+}
