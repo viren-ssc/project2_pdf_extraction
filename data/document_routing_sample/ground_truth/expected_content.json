@@ -1,0 +1,270 @@
+{
+  "01_digital_text.pdf": {
+    "document_type": "normal_text",
+    "expected_text": "Beginning October 1, 2026, the department will introduce a new online request portal. Residents will be able to submit applications, upload supporting documents, and track the status of their requests. Existing telephone and in-person services will continue during the transition period. The pilot will run in Winnipeg, Montreal, and Halifax.\nA compter du 1er octobre 2026, le ministere mettra en place un nouveau portail de demandes en ligne. Les residents pourront soumettre des demandes, televerser des documents justificatifs et suivre l'etat de leurs dossiers. Les services telephoniques et en personne demeureront disponibles pendant la periode de transition. Le projet pilote aura lieu a Winnipeg, Montreal et Halifax.",
+    "semantic_summary": "A bilingual notice announces an online request portal pilot beginning October 1, 2026 in Winnipeg, Montreal, and Halifax."
+  },
+  "01_scanned_text.pdf": {
+    "document_type": "normal_text",
+    "expected_text": "Beginning October 1, 2026, the department will introduce a new online request portal. Residents will be able to submit applications, upload supporting documents, and track the status of their requests. Existing telephone and in-person services will continue during the transition period. The pilot will run in Winnipeg, Montreal, and Halifax.\nA compter du 1er octobre 2026, le ministere mettra en place un nouveau portail de demandes en ligne. Les residents pourront soumettre des demandes, televerser des documents justificatifs et suivre l'etat de leurs dossiers. Les services telephoniques et en personne demeureront disponibles pendant la periode de transition. Le projet pilote aura lieu a Winnipeg, Montreal et Halifax.",
+    "semantic_summary": "A bilingual notice announces an online request portal pilot beginning October 1, 2026 in Winnipeg, Montreal, and Halifax."
+  },
+  "02_digital_table.pdf": {
+    "document_type": "table",
+    "table": {
+      "headers": [
+        "Program",
+        "2024",
+        "2025",
+        "2026"
+      ],
+      "rows": [
+        [
+          "Health Services",
+          "120.0",
+          "132.5",
+          "141.0"
+        ],
+        [
+          "Education Support",
+          "98.0",
+          "104.0",
+          "112.0"
+        ],
+        [
+          "Housing Programs",
+          "76.5",
+          "83.0",
+          "91.5"
+        ],
+        [
+          "Digital Services",
+          "42.0",
+          "58.5",
+          "72.0"
+        ],
+        [
+          "Total",
+          "336.5",
+          "378.0",
+          "416.5"
+        ]
+      ],
+      "title": "Departmental Program Budget",
+      "units": "millions of dollars"
+    },
+    "semantic_summary": "The total budget rises from 336.5 million in 2024 to 416.5 million in 2026; Digital Services has the largest relative increase."
+  },
+  "02_scanned_table.pdf": {
+    "document_type": "table",
+    "table": {
+      "headers": [
+        "Program",
+        "2024",
+        "2025",
+        "2026"
+      ],
+      "rows": [
+        [
+          "Health Services",
+          "120.0",
+          "132.5",
+          "141.0"
+        ],
+        [
+          "Education Support",
+          "98.0",
+          "104.0",
+          "112.0"
+        ],
+        [
+          "Housing Programs",
+          "76.5",
+          "83.0",
+          "91.5"
+        ],
+        [
+          "Digital Services",
+          "42.0",
+          "58.5",
+          "72.0"
+        ],
+        [
+          "Total",
+          "336.5",
+          "378.0",
+          "416.5"
+        ]
+      ],
+      "title": "Departmental Program Budget",
+      "units": "millions of dollars"
+    },
+    "semantic_summary": "The total budget rises from 336.5 million in 2024 to 416.5 million in 2026; Digital Services has the largest relative increase."
+  },
+  "03_digital_form.pdf": {
+    "document_type": "form",
+    "form_fields": {
+      "applicant_name": "Avery Chen",
+      "organization": "North River Community Lab",
+      "reference_number": "CIG-2026-0417",
+      "application_date": "2026-07-28",
+      "requested_amount": "$48,500",
+      "category_digital": true,
+      "category_environment": false,
+      "category_youth": true,
+      "project_summary": "Mobile digital-literacy clinics and youth technology workshops.",
+      "declaration_confirmed": true
+    },
+    "semantic_summary": "Avery Chen applies on behalf of North River Community Lab for $48,500 to run digital-literacy clinics and youth technology workshops."
+  },
+  "03_scanned_form.pdf": {
+    "document_type": "form",
+    "form_fields": {
+      "applicant_name": "Avery Chen",
+      "organization": "North River Community Lab",
+      "reference_number": "CIG-2026-0417",
+      "application_date": "2026-07-28",
+      "requested_amount": "$48,500",
+      "category_digital": true,
+      "category_environment": false,
+      "category_youth": true,
+      "project_summary": "Mobile digital-literacy clinics and youth technology workshops.",
+      "declaration_confirmed": true
+    },
+    "semantic_summary": "Avery Chen applies on behalf of North River Community Lab for $48,500 to run digital-literacy clinics and youth technology workshops."
+  },
+  "04_digital_chart.pdf": {
+    "document_type": "chart",
+    "chart": {
+      "chart_type": "grouped_bar",
+      "title": "Online Service Requests by Quarter",
+      "x_axis": "Quarter",
+      "y_axis": "Completed online service requests",
+      "series": {
+        "2025": {
+          "Q1": 820,
+          "Q2": 1040,
+          "Q3": 1260,
+          "Q4": 1490
+        },
+        "2026": {
+          "Q1": 980,
+          "Q2": 1210,
+          "Q3": 1510,
+          "Q4": 1720
+        }
+      }
+    },
+    "semantic_summary": "Online service requests increase each quarter, and 2026 is higher than 2025 in every quarter. Q4 2026 is highest at 1,720 requests."
+  },
+  "04_scanned_chart.pdf": {
+    "document_type": "chart",
+    "chart": {
+      "chart_type": "grouped_bar",
+      "title": "Online Service Requests by Quarter",
+      "x_axis": "Quarter",
+      "y_axis": "Completed online service requests",
+      "series": {
+        "2025": {
+          "Q1": 820,
+          "Q2": 1040,
+          "Q3": 1260,
+          "Q4": 1490
+        },
+        "2026": {
+          "Q1": 980,
+          "Q2": 1210,
+          "Q3": 1510,
+          "Q4": 1720
+        }
+      }
+    },
+    "semantic_summary": "Online service requests increase each quarter, and 2026 is higher than 2025 in every quarter. Q4 2026 is highest at 1,720 requests."
+  },
+  "05_digital_mixed.pdf": {
+    "document_type": "mixed",
+    "table": {
+      "headers": [
+        "City",
+        "Applications",
+        "Completion rate"
+      ],
+      "rows": [
+        [
+          "Winnipeg",
+          "1,240",
+          "86%"
+        ],
+        [
+          "Montreal",
+          "1,610",
+          "82%"
+        ],
+        [
+          "Halifax",
+          "930",
+          "89%"
+        ]
+      ],
+      "title": "City pilot results"
+    },
+    "chart": {
+      "chart_type": "line",
+      "title": "Overall completion rate by month",
+      "series": {
+        "Completion rate": {
+          "Jan": 68,
+          "Feb": 72,
+          "Mar": 76,
+          "Apr": 81,
+          "May": 84,
+          "Jun": 87
+        }
+      }
+    },
+    "semantic_summary": "Halifax has the highest completion rate at 89%, Montreal has the most applications at 1,610, and the overall monthly completion rate rises from 68% to 87%."
+  },
+  "05_scanned_mixed.pdf": {
+    "document_type": "mixed",
+    "table": {
+      "headers": [
+        "City",
+        "Applications",
+        "Completion rate"
+      ],
+      "rows": [
+        [
+          "Winnipeg",
+          "1,240",
+          "86%"
+        ],
+        [
+          "Montreal",
+          "1,610",
+          "82%"
+        ],
+        [
+          "Halifax",
+          "930",
+          "89%"
+        ]
+      ],
+      "title": "City pilot results"
+    },
+    "chart": {
+      "chart_type": "line",
+      "title": "Overall completion rate by month",
+      "series": {
+        "Completion rate": {
+          "Jan": 68,
+          "Feb": 72,
+          "Mar": 76,
+          "Apr": 81,
+          "May": 84,
+          "Jun": 87
+        }
+      }
+    },
+    "semantic_summary": "Halifax has the highest completion rate at 89%, Montreal has the most applications at 1,610, and the overall monthly completion rate rises from 68% to 87%."
+  }
+}

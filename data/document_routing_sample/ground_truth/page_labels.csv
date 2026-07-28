@@ -1,0 +1,11 @@
+pdf_name,page_number,is_scanned,has_table,has_chart,has_form,has_interactive_form,has_normal_text,expected_route,notes
+01_digital_text.pdf,1,false,false,false,false,false,true,pymupdf,digital text sample
+01_scanned_text.pdf,1,true,false,false,false,false,true,ocr,scanned text sample
+02_digital_table.pdf,1,false,true,false,false,false,true,semantic_vlm,digital table sample
+02_scanned_table.pdf,1,true,true,false,false,false,true,semantic_vlm,scanned table sample
+03_digital_form.pdf,1,false,false,false,true,true,true,semantic_vlm,digital form sample
+03_scanned_form.pdf,1,true,false,false,true,false,true,semantic_vlm,scanned form sample
+04_digital_chart.pdf,1,false,false,true,false,false,true,semantic_vlm,digital chart sample
+04_scanned_chart.pdf,1,true,false,true,false,false,true,semantic_vlm,scanned chart sample
+05_digital_mixed.pdf,1,false,true,true,false,false,true,semantic_vlm,digital mixed sample
+05_scanned_mixed.pdf,1,true,true,true,false,false,true,semantic_vlm,scanned mixed sample

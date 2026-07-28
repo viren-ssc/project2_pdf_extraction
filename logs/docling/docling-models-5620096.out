@@ -1,0 +1,229 @@
+Downloading Docling models
+Node: ib12be-005.science.gc.ca
+Python: /home/vib000/.conda/envs/canai-rag/bin/python
+Docling artifacts: /gpfs/fs7/ssc/ssc_dsai/.cache/docling/models
+Hugging Face cache: /gpfs/fs7/ssc/ssc_dsai/.cache/huggingface/hub
+Downloading layout model...                               model_downloader.py:81
+HTTP Request: GET https://huggingface.co/api/agent-harnesses     _client.py:1025
+"HTTP/1.1 200 OK"                                                               
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/models/docling-project/docling-layout                
+-heron/revision/main "HTTP/1.1 200 OK"                                          
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/models/docling-project/docling-layout                
+-heron/tree/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8?recursive=t                
+rue&expand=false "HTTP/1.1 200 OK"                                              
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-layout-heron/reso                
+lve/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/README.md "HTTP/1.1                
+307 Temporary Redirect"                                                         
+Warning: You are sending unauthenticated requests to the HF Hub.    _http.py:951
+Please set a HF_TOKEN to enable higher rate limits and faster                   
+downloads.                                                                      
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-layout-heron/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/RE                
+ADME.md "HTTP/1.1 200 OK"                                                       
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-layout-heron/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/RE                
+ADME.md "HTTP/1.1 200 OK"                                                       
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-layout-heron/reso                
+lve/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/config.json                        
+"HTTP/1.1 307 Temporary Redirect"                                               
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-layout-heron/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/co                
+nfig.json "HTTP/1.1 200 OK"                                                     
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-layout-heron/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/co                
+nfig.json "HTTP/1.1 200 OK"                                                     
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-layout-heron/reso                
+lve/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/docling_heron_400.p                
+ng "HTTP/1.1 307 Temporary Redirect"                                            
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-layout-heron/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/do                
+cling_heron_400.png "HTTP/1.1 200 OK"                                           
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-layout-heron/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/do                
+cling_heron_400.png "HTTP/1.1 200 OK"                                           
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-layout-heron/reso                
+lve/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/preprocessor_config                
+.json "HTTP/1.1 307 Temporary Redirect"                                         
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-layout-heron/reso                
+lve/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/.gitattributes                     
+"HTTP/1.1 307 Temporary Redirect"                                               
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-layout-heron/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/pr                
+eprocessor_config.json "HTTP/1.1 200 OK"                                        
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-layout-heron/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/.g                
+itattributes "HTTP/1.1 200 OK"                                                  
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-layout-heron/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/pr                
+eprocessor_config.json "HTTP/1.1 200 OK"                                        
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-layout-heron/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8/.g                
+itattributes "HTTP/1.1 200 OK"                                                  
+Downloading tableformer model...                          model_downloader.py:89
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/models/docling-project/docling-models                
+/revision/v2.3.0 "HTTP/1.1 200 OK"                                              
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/models/docling-project/docling-models                
+/tree/fc0f2d45e2218ea24bce5045f58a389aed16dc23?recursive=true&ex                
+pand=false "HTTP/1.1 200 OK"                                                    
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-models/resolve/fc                
+0f2d45e2218ea24bce5045f58a389aed16dc23/model_artifacts/tableform                
+er/accurate/tm_config.json "HTTP/1.1 307 Temporary Redirect"                    
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/model_ar                
+tifacts%2Ftableformer%2Faccurate%2Ftm_config.json "HTTP/1.1 200                 
+OK"                                                                             
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/model_ar                
+tifacts%2Ftableformer%2Faccurate%2Ftm_config.json "HTTP/1.1 200                 
+OK"                                                                             
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-models/resolve/fc                
+0f2d45e2218ea24bce5045f58a389aed16dc23/config.json "HTTP/1.1 307                
+Temporary Redirect"                                                             
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/config.j                
+son "HTTP/1.1 200 OK"                                                           
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-models/resolve/fc                
+0f2d45e2218ea24bce5045f58a389aed16dc23/model_artifacts/tableform                
+er/fast/tm_config.json "HTTP/1.1 307 Temporary Redirect"                        
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-models/resolve/fc                
+0f2d45e2218ea24bce5045f58a389aed16dc23/README.md "HTTP/1.1 307                  
+Temporary Redirect"                                                             
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/model_ar                
+tifacts%2Ftableformer%2Ffast%2Ftm_config.json "HTTP/1.1 200 OK"                 
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/README.m                
+d "HTTP/1.1 200 OK"                                                             
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/config.j                
+son "HTTP/1.1 200 OK"                                                           
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/model_ar                
+tifacts%2Ftableformer%2Ffast%2Ftm_config.json "HTTP/1.1 200 OK"                 
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/README.m                
+d "HTTP/1.1 200 OK"                                                             
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-models/resolve/fc                
+0f2d45e2218ea24bce5045f58a389aed16dc23/.gitignore "HTTP/1.1 307                 
+Temporary Redirect"                                                             
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/.gitigno                
+re "HTTP/1.1 200 OK"                                                            
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/.gitigno                
+re "HTTP/1.1 200 OK"                                                            
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/docling-models/resolve/fc                
+0f2d45e2218ea24bce5045f58a389aed16dc23/.gitattributes "HTTP/1.1                 
+307 Temporary Redirect"                                                         
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/.gitattr                
+ibutes "HTTP/1.1 200 OK"                                                        
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+docling-models/fc0f2d45e2218ea24bce5045f58a389aed16dc23/.gitattr                
+ibutes "HTTP/1.1 200 OK"                                                        
+Downloading picture classifier model...                  model_downloader.py:109
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/models/docling-project/DocumentFigure                
+Classifier-v2.5/revision/main "HTTP/1.1 200 OK"                                 
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/models/docling-project/DocumentFigure                
+Classifier-v2.5/tree/f859dfbff5c9916cd996942d4b0db7fa25808220?re                
+cursive=true&expand=false "HTTP/1.1 200 OK"                                     
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/DocumentFigureClassifier-                
+v2.5/resolve/f859dfbff5c9916cd996942d4b0db7fa25808220/README.md                 
+"HTTP/1.1 307 Temporary Redirect"                                               
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+DocumentFigureClassifier-v2.5/f859dfbff5c9916cd996942d4b0db7fa25                
+808220/README.md "HTTP/1.1 200 OK"                                              
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+DocumentFigureClassifier-v2.5/f859dfbff5c9916cd996942d4b0db7fa25                
+808220/README.md "HTTP/1.1 200 OK"                                              
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/DocumentFigureClassifier-                
+v2.5/resolve/f859dfbff5c9916cd996942d4b0db7fa25808220/.gitattrib                
+utes "HTTP/1.1 307 Temporary Redirect"                                          
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/DocumentFigureClassifier-                
+v2.5/resolve/f859dfbff5c9916cd996942d4b0db7fa25808220/config.jso                
+n "HTTP/1.1 307 Temporary Redirect"                                             
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/docling-project/DocumentFigureClassifier-                
+v2.5/resolve/f859dfbff5c9916cd996942d4b0db7fa25808220/preprocess                
+or_config.json "HTTP/1.1 307 Temporary Redirect"                                
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+DocumentFigureClassifier-v2.5/f859dfbff5c9916cd996942d4b0db7fa25                
+808220/.gitattributes "HTTP/1.1 200 OK"                                         
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+DocumentFigureClassifier-v2.5/f859dfbff5c9916cd996942d4b0db7fa25                
+808220/config.json "HTTP/1.1 200 OK"                                            
+HTTP Request: HEAD                                               _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+DocumentFigureClassifier-v2.5/f859dfbff5c9916cd996942d4b0db7fa25                
+808220/preprocessor_config.json "HTTP/1.1 200 OK"                               
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+DocumentFigureClassifier-v2.5/f859dfbff5c9916cd996942d4b0db7fa25                
+808220/.gitattributes "HTTP/1.1 200 OK"                                         
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+DocumentFigureClassifier-v2.5/f859dfbff5c9916cd996942d4b0db7fa25                
+808220/preprocessor_config.json "HTTP/1.1 200 OK"                               
+HTTP Request: GET                                                _client.py:1025
+https://huggingface.co/api/resolve-cache/models/docling-project/                
+DocumentFigureClassifier-v2.5/f859dfbff5c9916cd996942d4b0db7fa25                
+808220/config.json "HTTP/1.1 200 OK"                                            
+
+Models downloaded into: /gpfs/fs7/ssc/ssc_dsai/.cache/docling/models.
+
+ Docling can now be configured for running offline using the local artifacts.
+
+ Using the CLI: `docling 
+--artifacts-path=/gpfs/fs7/ssc/ssc_dsai/.cache/docling/models FILE` 
+ Using Python: see the documentation at 
+<https://docling-project.github.io/docling/usage>.
+
+Download completed.
+Model folder size:
+449M	/gpfs/fs7/ssc/ssc_dsai/.cache/docling/models
