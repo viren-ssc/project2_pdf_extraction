@@ -1,0 +1,44 @@
+{
+  "pdf_name": "02_scanned_table.pdf",
+  "status": "success",
+  "runtime_seconds": 13.6644,
+  "pages": 1,
+  "text_items": 6,
+  "tables_detected": 1,
+  "pictures_detected": 0,
+  "key_value_items": 0,
+  "markdown_characters": 521,
+  "tables": [
+    {
+      "table_number": 1,
+      "rows": 5,
+      "columns": 4,
+      "non_empty_cells": 20,
+      "csv_file": "table_1.csv",
+      "reference_comparison": {
+        "reference_csv": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/document-routing/docling-digital-table/table_1.csv",
+        "same_shape": true,
+        "extracted_rows": 5,
+        "extracted_columns": 4,
+        "reference_rows": 5,
+        "reference_columns": 4,
+        "total_reference_cells": 20,
+        "exact_cell_matches": 20,
+        "cell_exact_match_rate": 1.0,
+        "mismatches": []
+      }
+    }
+  ],
+  "settings": {
+    "ocr_enabled": true,
+    "ocr_engine": "tesseract_cli",
+    "ocr_languages": [
+      "eng",
+      "fra"
+    ],
+    "ocr_mode": "full_page",
+    "table_structure_enabled": true,
+    "cell_matching_enabled": true,
+    "artifacts_path": "/gpfs/fs7/ssc/ssc_dsai/.cache/docling/models"
+  }
+}
