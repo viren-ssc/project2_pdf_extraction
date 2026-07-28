@@ -1,0 +1,29 @@
+Python interpreter: /fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python
+Tesseract: /usr/bin/tesseract
+tesseract 4.1.1
+Docling version: 2.115.0
+Docling import inside SLURM: successful
+Docling form comparison
+Models: /gpfs/fs7/ssc/ssc_dsai/.cache/docling/models
+Digital PDF: 03_digital_form.pdf
+Scanned PDF: 03_scanned_form.pdf
+
+Digital form
+  Runtime: 7.88 seconds
+  Text items: 22
+  Key-value items: 0
+  Label coverage: 100.00%
+  Text-value coverage: 100.00%
+  Checkbox-state coverage: 0.00%
+  Checkbox-state accuracy: not measurable
+
+Scanned form
+  Runtime: 4.50 seconds
+  Text items: 22
+  Key-value items: 0
+  Label coverage: 90.00%
+  Text-value coverage: 100.00%
+  Checkbox-state coverage: 75.00%
+  Checkbox-state accuracy: 100.00%
+
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/document-routing/docling-forms
