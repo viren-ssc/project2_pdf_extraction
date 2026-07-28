@@ -1,0 +1,247 @@
+{
+  "pdf_name": "04_scanned_chart.pdf",
+  "status": "success",
+  "ocr_enabled": true,
+  "ocr_engine": "tesseract_cli",
+  "runtime_seconds": 4.9766,
+  "pages": 1,
+  "text_items": 25,
+  "tables_detected": 0,
+  "pictures_detected": 1,
+  "chart_classification_found": true,
+  "picture_images": [
+    "picture_1.png"
+  ],
+  "pictures": [
+    {
+      "picture_number": 1,
+      "classification_mentions_chart": true,
+      "annotations": [
+        {
+          "kind": "classification",
+          "provenance": "DocumentPictureClassifier",
+          "predicted_classes": [
+            {
+              "class_name": "bar_chart",
+              "confidence": 0.9988467693328857
+            },
+            {
+              "class_name": "table",
+              "confidence": 0.001097016385756433
+            },
+            {
+              "class_name": "pie_chart",
+              "confidence": 2.9534749046433717e-05
+            },
+            {
+              "class_name": "line_chart",
+              "confidence": 6.5621352405287325e-06
+            },
+            {
+              "class_name": "screenshot_from_manual",
+              "confidence": 6.43885232420871e-06
+            },
+            {
+              "class_name": "screenshot_from_computer",
+              "confidence": 5.45285956832231e-06
+            },
+            {
+              "class_name": "calendar",
+              "confidence": 4.432289642863907e-06
+            },
+            {
+              "class_name": "engineering_drawing",
+              "confidence": 9.202156547871709e-07
+            },
+            {
+              "class_name": "full_page_image",
+              "confidence": 8.298413831653306e-07
+            },
+            {
+              "class_name": "other",
+              "confidence": 5.815085160065792e-07
+            },
+            {
+              "class_name": "flow_chart",
+              "confidence": 3.946043420910428e-07
+            },
+            {
+              "class_name": "page_thumbnail",
+              "confidence": 3.795491920755012e-07
+            },
+            {
+              "class_name": "box_plot",
+              "confidence": 2.6294839017282357e-07
+            },
+            {
+              "class_name": "qr_code",
+              "confidence": 1.2660225934268965e-07
+            },
+            {
+              "class_name": "scatter_plot",
+              "confidence": 1.0342952805331151e-07
+            },
+            {
+              "class_name": "geographical_map",
+              "confidence": 9.02503600741511e-08
+            },
+            {
+              "class_name": "logo",
+              "confidence": 3.357608946430446e-08
+            },
+            {
+              "class_name": "bar_code",
+              "confidence": 2.14887361238425e-08
+            },
+            {
+              "class_name": "chemistry_structure",
+              "confidence": 1.9432647491157695e-08
+            },
+            {
+              "class_name": "topographical_map",
+              "confidence": 1.2771397273070306e-08
+            },
+            {
+              "class_name": "music",
+              "confidence": 1.001217420082412e-08
+            },
+            {
+              "class_name": "stamp",
+              "confidence": 9.673824408196197e-09
+            },
+            {
+              "class_name": "photograph",
+              "confidence": 8.245534921513809e-09
+            },
+            {
+              "class_name": "icon",
+              "confidence": 7.917638988885756e-09
+            },
+            {
+              "class_name": "signature",
+              "confidence": 6.490364246047875e-09
+            },
+            {
+              "class_name": "crossword_puzzle",
+              "confidence": 9.561244018740922e-10
+            }
+          ]
+        }
+      ],
+      "provenance": [
+        {
+          "page_no": 1,
+          "bbox": {
+            "l": 55.30487060546875,
+            "t": 591.7650451660156,
+            "r": 538.993408203125,
+            "b": 110.9503173828125,
+            "coord_origin": "BOTTOMLEFT"
+          },
+          "charspan": [
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ],
+  "text_evaluation": {
+    "total_expected_items": 17,
+    "items_found": 5,
+    "coverage_rate": 0.2941,
+    "missing_items": [
+      "category_Q1",
+      "value_2025_Q1",
+      "category_Q2",
+      "value_2025_Q2",
+      "category_Q3",
+      "value_2025_Q3",
+      "category_Q4",
+      "value_2025_Q4",
+      "value_2026_Q1",
+      "value_2026_Q2",
+      "value_2026_Q3",
+      "value_2026_Q4"
+    ],
+    "item_results": {
+      "title": {
+        "expected": "Online Service Requests by Quarter",
+        "found": true
+      },
+      "x_axis": {
+        "expected": "Quarter",
+        "found": true
+      },
+      "y_axis": {
+        "expected": "Completed online service requests",
+        "found": true
+      },
+      "series_2025": {
+        "expected": "2025",
+        "found": true
+      },
+      "category_Q1": {
+        "expected": "Q1",
+        "found": false
+      },
+      "value_2025_Q1": {
+        "expected": "820",
+        "found": false
+      },
+      "category_Q2": {
+        "expected": "Q2",
+        "found": false
+      },
+      "value_2025_Q2": {
+        "expected": "1040",
+        "found": false
+      },
+      "category_Q3": {
+        "expected": "Q3",
+        "found": false
+      },
+      "value_2025_Q3": {
+        "expected": "1260",
+        "found": false
+      },
+      "category_Q4": {
+        "expected": "Q4",
+        "found": false
+      },
+      "value_2025_Q4": {
+        "expected": "1490",
+        "found": false
+      },
+      "series_2026": {
+        "expected": "2026",
+        "found": true
+      },
+      "value_2026_Q1": {
+        "expected": "980",
+        "found": false
+      },
+      "value_2026_Q2": {
+        "expected": "1210",
+        "found": false
+      },
+      "value_2026_Q3": {
+        "expected": "1510",
+        "found": false
+      },
+      "value_2026_Q4": {
+        "expected": "1720",
+        "found": false
+      }
+    }
+  },
+  "semantic_chart_extraction_enabled": false,
+  "semantic_summary_generated": false,
+  "settings": {
+    "picture_classification_enabled": true,
+    "picture_description_enabled": false,
+    "chart_extraction_enabled": false,
+    "table_structure_enabled": false,
+    "images_scale": 2.0
+  }
+}
