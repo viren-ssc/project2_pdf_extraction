@@ -1,0 +1,11 @@
+field_name,expected_value,digital_widget_type,digital_widget_value,digital_correct,scanned_docling_value,scanned_correct,scanned_source_line
+applicant_name,Avery Chen,Text,Avery Chen,True,Avery Chen,True,Avery Chen
+organization,North River Community Lab,Text,North River Community Lab,True,North River Community Lab,True,North River Community Lab
+reference_number,CIG-2026-0417,Text,CIG-2026-0417,True,CIG-2026-0417,True,CIG-2026-0417
+application_date,2026-07-28,Text,2026-07-28,True,2026-07-28,True,2026-07-28
+requested_amount,"$48,500",Text,"$48,500",True,"$48,500",True,"$48,500"
+category_digital,True,CheckBox,True,True,True,True,- [x] Digital inclusion
+category_environment,False,CheckBox,False,True,False,True,- [ ] | Environmental sustainability
+category_youth,True,CheckBox,True,True,True,True,- [x] Youth services
+project_summary,Mobile digital-literacy clinics and youth technology workshops.,Text,Mobile digital-literacy clinics and youth technology workshops.,True,Mobile digital-literacy clinics and youth technology workshops.,True,Mobile digital-literacy clinics and youth technology workshops.
+declaration_confirmed,True,CheckBox,True,True,True,True,- [x] | confirm that the information in this application is complete and accurate.

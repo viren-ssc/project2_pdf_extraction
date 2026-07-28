@@ -1,0 +1,72 @@
+{
+  "applicant_name": {
+    "field_name": "applicant_name",
+    "label": "Applicant name",
+    "label_found": true,
+    "semantic_value": "Avery Chen",
+    "source_line": "Avery Chen"
+  },
+  "organization": {
+    "field_name": "organization",
+    "label": "Organization",
+    "label_found": true,
+    "semantic_value": "North River Community Lab",
+    "source_line": "North River Community Lab"
+  },
+  "reference_number": {
+    "field_name": "reference_number",
+    "label": "Reference number",
+    "label_found": true,
+    "semantic_value": "CIG-2026-0417",
+    "source_line": "CIG-2026-0417"
+  },
+  "application_date": {
+    "field_name": "application_date",
+    "label": "Application date",
+    "label_found": true,
+    "semantic_value": "2026-07-28",
+    "source_line": "2026-07-28"
+  },
+  "requested_amount": {
+    "field_name": "requested_amount",
+    "label": "Requested amount",
+    "label_found": true,
+    "semantic_value": "$48,500",
+    "source_line": "$48,500"
+  },
+  "project_summary": {
+    "field_name": "project_summary",
+    "label": "Project summary",
+    "label_found": true,
+    "semantic_value": "Mobile digital-literacy clinics and youth technology workshops.",
+    "source_line": "Mobile digital-literacy clinics and youth technology workshops."
+  },
+  "category_digital": {
+    "field_name": "category_digital",
+    "label": "Digital inclusion",
+    "label_found": true,
+    "semantic_value": true,
+    "source_line": "- [x] Digital inclusion"
+  },
+  "category_environment": {
+    "field_name": "category_environment",
+    "label": "Environmental sustainability",
+    "label_found": true,
+    "semantic_value": false,
+    "source_line": "- [ ] | Environmental sustainability"
+  },
+  "category_youth": {
+    "field_name": "category_youth",
+    "label": "Youth services",
+    "label_found": true,
+    "semantic_value": true,
+    "source_line": "- [x] Youth services"
+  },
+  "declaration_confirmed": {
+    "field_name": "declaration_confirmed",
+    "label": "confirm that the information in this application is complete and accurate.",
+    "label_found": true,
+    "semantic_value": true,
+    "source_line": "- [x] | confirm that the information in this application is complete and accurate."
+  }
+}

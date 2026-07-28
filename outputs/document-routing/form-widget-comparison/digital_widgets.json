@@ -1,0 +1,198 @@
+{
+  "applicant_name": {
+    "page_number": 1,
+    "field_name": "applicant_name",
+    "field_label": "Applicant name",
+    "field_type": "Text",
+    "raw_value": "Avery Chen",
+    "semantic_value": "Avery Chen",
+    "field_flags": 0,
+    "bbox": [
+      200.0,
+      141.0,
+      530.0,
+      163.0
+    ],
+    "button_states": null
+  },
+  "organization": {
+    "page_number": 1,
+    "field_name": "organization",
+    "field_label": "Organization",
+    "field_type": "Text",
+    "raw_value": "North River Community Lab",
+    "semantic_value": "North River Community Lab",
+    "field_flags": 0,
+    "bbox": [
+      200.0,
+      183.0,
+      530.0,
+      205.0
+    ],
+    "button_states": null
+  },
+  "reference_number": {
+    "page_number": 1,
+    "field_name": "reference_number",
+    "field_label": "Reference number",
+    "field_type": "Text",
+    "raw_value": "CIG-2026-0417",
+    "semantic_value": "CIG-2026-0417",
+    "field_flags": 0,
+    "bbox": [
+      200.0,
+      225.0,
+      530.0,
+      247.0
+    ],
+    "button_states": null
+  },
+  "application_date": {
+    "page_number": 1,
+    "field_name": "application_date",
+    "field_label": "Application date",
+    "field_type": "Text",
+    "raw_value": "2026-07-28",
+    "semantic_value": "2026-07-28",
+    "field_flags": 0,
+    "bbox": [
+      200.0,
+      267.0,
+      530.0,
+      289.0
+    ],
+    "button_states": null
+  },
+  "requested_amount": {
+    "page_number": 1,
+    "field_name": "requested_amount",
+    "field_label": "Requested amount",
+    "field_type": "Text",
+    "raw_value": "$48,500",
+    "semantic_value": "$48,500",
+    "field_flags": 0,
+    "bbox": [
+      200.0,
+      309.0,
+      530.0,
+      331.0
+    ],
+    "button_states": null
+  },
+  "category_digital": {
+    "page_number": 1,
+    "field_name": "category_digital",
+    "field_label": "Digital inclusion",
+    "field_type": "CheckBox",
+    "raw_value": "Yes",
+    "semantic_value": true,
+    "field_flags": 2,
+    "bbox": [
+      200.0,
+      356.0,
+      213.0,
+      369.0
+    ],
+    "button_states": {
+      "normal": [
+        "Off",
+        "Yes"
+      ],
+      "down": [
+        "Off",
+        "Yes"
+      ]
+    }
+  },
+  "category_environment": {
+    "page_number": 1,
+    "field_name": "category_environment",
+    "field_label": "Environmental sustainability",
+    "field_type": "CheckBox",
+    "raw_value": "Off",
+    "semantic_value": false,
+    "field_flags": 2,
+    "bbox": [
+      335.0,
+      356.0,
+      348.0,
+      369.0
+    ],
+    "button_states": {
+      "normal": [
+        "Off",
+        "Yes"
+      ],
+      "down": [
+        "Off",
+        "Yes"
+      ]
+    }
+  },
+  "category_youth": {
+    "page_number": 1,
+    "field_name": "category_youth",
+    "field_label": "Youth services",
+    "field_type": "CheckBox",
+    "raw_value": "Yes",
+    "semantic_value": true,
+    "field_flags": 2,
+    "bbox": [
+      470.0,
+      356.0,
+      483.0,
+      369.0
+    ],
+    "button_states": {
+      "normal": [
+        "Off",
+        "Yes"
+      ],
+      "down": [
+        "Off",
+        "Yes"
+      ]
+    }
+  },
+  "project_summary": {
+    "page_number": 1,
+    "field_name": "project_summary",
+    "field_label": "Project summary",
+    "field_type": "Text",
+    "raw_value": "Mobile digital-literacy clinics and youth technology workshops.",
+    "semantic_value": "Mobile digital-literacy clinics and youth technology workshops.",
+    "field_flags": 4096,
+    "bbox": [
+      200.0,
+      403.0,
+      530.0,
+      463.0
+    ],
+    "button_states": null
+  },
+  "declaration_confirmed": {
+    "page_number": 1,
+    "field_name": "declaration_confirmed",
+    "field_label": "Declaration confirmed",
+    "field_type": "CheckBox",
+    "raw_value": "Yes",
+    "semantic_value": true,
+    "field_flags": 2,
+    "bbox": [
+      54.0,
+      496.0,
+      67.0,
+      509.0
+    ],
+    "button_states": {
+      "normal": [
+        "Off",
+        "Yes"
+      ],
+      "down": [
+        "Off",
+        "Yes"
+      ]
+    }
+  }
+}

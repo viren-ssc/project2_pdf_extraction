@@ -1,0 +1,14 @@
+{
+  "digital_pdf": "03_digital_form.pdf",
+  "scanned_markdown": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/document-routing/docling-forms/scanned/document.md",
+  "total_expected_fields": 10,
+  "native_widgets_found": 10,
+  "digital_widget_exact_matches": 10,
+  "digital_widget_accuracy": 1.0,
+  "scanned_docling_exact_matches": 10,
+  "scanned_docling_accuracy": 1.0,
+  "fields_missing_from_native_widgets": [],
+  "fields_incorrect_from_native_widgets": [],
+  "fields_incorrect_from_scanned_docling": [],
+  "runtime_seconds": 0.0189
+}
