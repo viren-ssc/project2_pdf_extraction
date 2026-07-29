@@ -1,9 +1,0 @@
-The provided chart image is a bar chart that compares data across four quarters (Q1, Q2, Q3, and Q4) for the years 2025 and 2026. The chart does not have a specified title. The X-axis represents the quarters, labeled as Q1, Q2, Q3, and Q4, while the Y-axis features a numeric scale ranging from 0 to 1800, with no specified units.
-
-There are two data series represented in the chart: one for the year 2025 and another for the year 2026. The bars for 2025 are depicted in a lighter shade of gray, whereas the bars for 2026 are in a darker shade of gray. Each bar is labeled with a specific value at the top, indicating the exact data point for that quarter and year.
-
-For the year 2025, the values are as follows: Q1 has a value of 820, Q2 has 1040, Q3 has 1260, and Q4 has 1490. For the year 2026, the values are: Q1 has 980, Q2 has 1210, Q3 has 1510, and Q4 has 1720. Notably, the values for 2026 are consistently higher than those for 2025 across all quarters.
-
-The minimum value for 2025 is 820 in Q1, and the maximum value is 1490 in Q4, resulting in a range of 670. For 2026, the minimum value is 980 in Q1, and the maximum value is 1720 in Q4, leading to a range of 740.
-
-In summary, the bar chart effectively illustrates the quarterly data for the years 2025 and 2026, showing a clear upward trend in values from 2025 to 2026 across all quarters. The visual representation uses distinct shades of gray to differentiate between the two years, making it easy to compare the data points.
