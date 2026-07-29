@@ -1,0 +1,21 @@
+The chart is a bar graph comparing two sets of data across four quarters for the years 2025 and 2026. The x-axis represents the quarters (Q1, Q2, Q3, Q4), while the y-axis represents the numerical values, ranging from 0 to 1800.
+
+Here's a detailed summary:
+
+- **Q1:**
+  - 2025: 820
+  - 2026: 980
+
+- **Q2:**
+  - 2025: 1040
+  - 2026: 1210
+
+- **Q3:**
+  - 2025: 1260
+  - 2026: 1510
+
+- **Q4:**
+  - 2025: 1490
+  - 2026: 1720
+
+The data shows a consistent increase in values from 2025 to 2026 for each quarter. The bars for 2026 are consistently higher than those for 2025, indicating growth in the measured metric over the year. The values for 2026 are also higher than those for 2025 in each corresponding quarter.
