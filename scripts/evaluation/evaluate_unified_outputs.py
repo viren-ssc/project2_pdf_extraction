@@ -153,59 +153,65 @@ def best_text_metrics(
     if not actual_tokens:
         return 0.0, 0.0
 
-    expected_length = len(expected_tokens)
-    min_window = max(1, expected_length - 20)
-    max_window = min(
-        len(actual_tokens),
-        expected_length + 25,
+    expected_counts = Counter(expected_tokens)
+    actual_counts = Counter(actual_tokens)
+
+    matched_word_count = sum(
+        (
+            expected_counts
+            & actual_counts
+        ).values()
     )
 
-    best_word_accuracy = 0.0
-    best_character_similarity = 0.0
+    word_coverage = (
+        matched_word_count
+        / len(expected_tokens)
+    )
 
-    if len(actual_tokens) <= max_window:
-        windows = [actual_tokens]
-    else:
-        windows = []
-        for window_length in range(min_window, max_window + 1):
-            for start in range(
-                0,
-                len(actual_tokens) - window_length + 1,
-            ):
-                windows.append(
-                    actual_tokens[start : start + window_length]
-                )
+    # Verify that the expected words also occur in their expected order,
+    # while allowing headings or other valid content between them.
+    actual_position = 0
+    ordered_matches = 0
 
-    expected_joined = " ".join(expected_tokens)
+    for expected_token in expected_tokens:
+        while (
+            actual_position < len(actual_tokens)
+            and actual_tokens[actual_position]
+            != expected_token
+        ):
+            actual_position += 1
 
-    for window in windows:
-        distance = levenshtein(expected_tokens, window)
-        word_accuracy = max(
-            0.0,
-            1.0 - distance / max(len(expected_tokens), len(window)),
-        )
-        character_similarity = SequenceMatcher(
-            None,
-            expected_joined,
-            " ".join(window),
-        ).ratio()
+        if actual_position < len(actual_tokens):
+            ordered_matches += 1
+            actual_position += 1
 
-        candidate = (
-            word_accuracy,
-            character_similarity,
-        )
-        current_best = (
-            best_word_accuracy,
-            best_character_similarity,
-        )
+    ordered_coverage = (
+        ordered_matches
+        / len(expected_tokens)
+    )
 
-        if candidate > current_best:
-            best_word_accuracy = word_accuracy
-            best_character_similarity = character_similarity
+    expected_joined = " ".join(
+        expected_tokens
+    )
+    actual_joined = " ".join(
+        actual_tokens
+    )
+
+    character_similarity = SequenceMatcher(
+        None,
+        expected_joined,
+        actual_joined,
+    ).ratio()
 
     return (
-        round(best_word_accuracy, 4),
-        round(best_character_similarity, 4),
+        round(
+            min(
+                word_coverage,
+                ordered_coverage,
+            ),
+            4,
+        ),
+        round(character_similarity, 4),
     )
 
 
