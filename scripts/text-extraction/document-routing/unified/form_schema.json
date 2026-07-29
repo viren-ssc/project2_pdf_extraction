@@ -1,0 +1,98 @@
+{
+  "schema_name": "synthetic_application_form_v2",
+  "title": "Community Innovation Grant Application",
+  "description": "Schema for structuring and rendering the matched digital and scanned synthetic application forms.",
+  "fields": [
+    {
+      "name": "applicant_name",
+      "type": "text",
+      "display_label": "Applicant name",
+      "section": "Application details",
+      "labels": [
+        "Applicant name"
+      ]
+    },
+    {
+      "name": "organization",
+      "type": "text",
+      "display_label": "Organization",
+      "section": "Application details",
+      "labels": [
+        "Organization"
+      ]
+    },
+    {
+      "name": "reference_number",
+      "type": "text",
+      "display_label": "Reference number",
+      "section": "Application details",
+      "labels": [
+        "Reference number"
+      ]
+    },
+    {
+      "name": "application_date",
+      "type": "text",
+      "display_label": "Application date",
+      "section": "Application details",
+      "labels": [
+        "Application date"
+      ]
+    },
+    {
+      "name": "requested_amount",
+      "type": "text",
+      "display_label": "Requested amount",
+      "section": "Application details",
+      "labels": [
+        "Requested amount"
+      ]
+    },
+    {
+      "name": "category_digital",
+      "type": "checkbox",
+      "display_label": "Digital inclusion",
+      "section": "Project categories",
+      "labels": [
+        "Digital inclusion"
+      ]
+    },
+    {
+      "name": "category_environment",
+      "type": "checkbox",
+      "display_label": "Environmental sustainability",
+      "section": "Project categories",
+      "labels": [
+        "Environmental sustainability"
+      ]
+    },
+    {
+      "name": "category_youth",
+      "type": "checkbox",
+      "display_label": "Youth services",
+      "section": "Project categories",
+      "labels": [
+        "Youth services"
+      ]
+    },
+    {
+      "name": "project_summary",
+      "type": "text",
+      "display_label": "Project summary",
+      "section": "Project details",
+      "multiline": true,
+      "labels": [
+        "Project summary"
+      ]
+    },
+    {
+      "name": "declaration_confirmed",
+      "type": "checkbox",
+      "display_label": "I confirm that the information in this application is complete and accurate.",
+      "section": "Declaration",
+      "labels": [
+        "I confirm that the information in this application is complete and accurate."
+      ]
+    }
+  ]
+}
