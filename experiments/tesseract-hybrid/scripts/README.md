@@ -88,7 +88,7 @@ The default text threshold is 20 characters. It can be changed using:
 Each PDF creates one output folder:
 
 ```text
-outputs/tesseract/slurm_runs/run_<job-id>/
+experiments/tesseract-hybrid/outputs/run_<job-id>/
 └── task_<task-id>_<pdf-name>/
     ├── <pdf-name>_extracted.txt
     └── summary.json
@@ -210,9 +210,9 @@ PDF_PATH=$(find "$PWD/samples/warc_pdf_samples/all" \
 Process the first two pages:
 
 ```bash
-python scripts/text-extraction/tesseract-hybrid/process_one_pdf.py \
+python experiments/tesseract-hybrid/scripts/process_one_pdf.py \
   --pdf "$PDF_PATH" \
-  --output-root outputs/tesseract/manual_test \
+  --output-root experiments/tesseract-hybrid/outputs/manual_test \
   --language eng+fra \
   --dpi 300 \
   --psm 3 \
@@ -233,7 +233,7 @@ To process every page, remove:
 The SLURM array reads PDF paths from:
 
 ```text
-scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt
+experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt
 ```
 
 Generate the list from all unique WARC PDFs:
@@ -247,21 +247,21 @@ find "$PWD/samples/warc_pdf_samples/all" \
   -iname "*.pdf" \
   -print \
   | sort \
-  > scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt
+  > experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt
 ```
 
 Check the number of PDFs:
 
 ```bash
 wc -l \
-  scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt
+  experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt
 ```
 
 View the first few paths:
 
 ```bash
 head -n 5 \
-  scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt
+  experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt
 ```
 
 Check that every listed PDF exists:
@@ -271,7 +271,7 @@ while IFS= read -r pdf; do
     if [[ ! -f "$pdf" ]]; then
         echo "Missing: $pdf"
     fi
-done < scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt
+done < experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt
 ```
 
 Nothing should be printed when all paths are valid.
@@ -302,7 +302,7 @@ cd ~/canai_projects/project2_pdf_extraction
 
 mkdir -p logs/tesseract
 
-PDF_LIST="scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt"
+PDF_LIST="experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt"
 
 NUM_PDFS=$(wc -l < "$PDF_LIST")
 
@@ -399,13 +399,13 @@ An empty `.err` file normally means that the task did not report an error.
 Results are stored under:
 
 ```text
-outputs/tesseract/slurm_runs/run_<job-id>/
+experiments/tesseract-hybrid/outputs/run_<job-id>/
 ```
 
 List the output files:
 
 ```bash
-find outputs/tesseract/slurm_runs/run_5615000 \
+find experiments/tesseract-hybrid/outputs/run_5615000 \
   -maxdepth 2 \
   -type f \
   | sort
@@ -414,7 +414,7 @@ find outputs/tesseract/slurm_runs/run_5615000 \
 Count completed summaries:
 
 ```bash
-find outputs/tesseract/slurm_runs/run_5615000 \
+find experiments/tesseract-hybrid/outputs/run_5615000 \
   -name "summary.json" \
   | wc -l
 ```
@@ -423,14 +423,14 @@ Compare this with the number of PDFs:
 
 ```bash
 wc -l \
-  scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt
+  experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt
 ```
 
 Format one JSON summary:
 
 ```bash
 python -m json.tool \
-  outputs/tesseract/slurm_runs/run_5615000/task_0_*/summary.json
+  experiments/tesseract-hybrid/outputs/run_5615000/task_0_*/summary.json
 ```
 
 ---

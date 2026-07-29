@@ -48,13 +48,13 @@ set -euo pipefail
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 
 # This file contains one absolute PDF path per line.
-PDF_LIST="$PROJECT_ROOT/scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt"
+PDF_LIST="$PROJECT_ROOT/experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt"
 
 # Python worker that processes one PDF.
-PYTHON_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/tesseract-hybrid/process_one_pdf.py"
+PYTHON_SCRIPT="$PROJECT_ROOT/experiments/tesseract-hybrid/scripts/process_one_pdf.py"
 
 # All tasks in the same array write under the same run folder.
-RUN_OUTPUT="$PROJECT_ROOT/outputs/tesseract/slurm_runs/run_${SLURM_ARRAY_JOB_ID}"
+RUN_OUTPUT="$PROJECT_ROOT/experiments/tesseract-hybrid/outputs/run_${SLURM_ARRAY_JOB_ID}"
 
 
 # ---------------------------------------------------------
