@@ -1,0 +1,54 @@
+#!/bin/bash -l
+
+#SBATCH --job-name=pdf-final-gpu
+#SBATCH --output=/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/logs/final/%x-%j.out
+#SBATCH --error=/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/logs/final/%x-%j.err
+#SBATCH --partition=gpu_v100
+#SBATCH --account=ssc_dsai__gpu_v100
+#SBATCH --time=00:45:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=24G
+#SBATCH --gres=gpu:1
+#SBATCH --no-requeue
+#SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04_nvidia_580"
+
+set -euo pipefail
+
+: "${RUN_NAME:?RUN_NAME was not supplied}"
+
+PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
+OUTPUT_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
+TASKS_FILE="$OUTPUT_FOLDER/chart_tasks.jsonl"
+PIPELINE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
+GRANITE_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
+
+source "$HOME/shared_cache_env.sh"
+
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+export TOKENIZERS_PARALLELISM=false
+export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK"
+export TMPDIR="/fs/vnas_Hssc/dsai/vib000/.tmp/granite-runtime"
+mkdir -p "$TMPDIR"
+umask 0002
+
+for required_file in "$TASKS_FILE" "$PIPELINE_SCRIPT"
+do
+    if [[ ! -f "$required_file" ]]; then
+        echo "Required file not found: $required_file" >&2
+        exit 1
+    fi
+done
+
+# The GPU job exits quickly when Docling did not detect a chart.
+if [[ ! -s "$TASKS_FILE" ]]; then
+    echo "No chart tasks detected. Granite processing skipped."
+    exit 0
+fi
+
+nvidia-smi
+
+"$GRANITE_PYTHON" "$PIPELINE_SCRIPT" charts \
+    --tasks-jsonl "$TASKS_FILE"
