@@ -18,12 +18,13 @@ from __future__ import annotations
 import argparse
 import csv
 import html
+import io
 import json
 import os
 import re
 import time
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,7 @@ from typing import Any
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-1.2"
+PIPELINE_VERSION = "final-1.5"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 
 # Docling's picture classifier uses these labels for chart-like pictures.
@@ -42,6 +43,142 @@ CHART_CLASSES = {
     "pie_chart",
     "scatter_plot",
     "box_plot",
+}
+
+
+# Language detection is intentionally limited to English and French because
+# those are the two document languages required by this project. The detector
+# uses common words and French accents, so it has no additional model or
+# package dependency.
+ENGLISH_LANGUAGE_WORDS = {
+    "the", "and", "of", "to", "in", "for", "with", "on", "as",
+    "from", "by", "this", "that", "is", "are", "was", "were",
+    "year", "years", "total", "number", "percentage", "amount",
+}
+FRENCH_LANGUAGE_WORDS = {
+    "le", "la", "les", "un", "une", "des", "du", "de", "et",
+    "à", "au", "aux", "dans", "pour", "avec", "sur", "par",
+    "ce", "cette", "ces", "est", "sont", "était", "étaient",
+    "année", "années", "total", "nombre", "pourcentage", "montant",
+}
+FRENCH_ACCENT_CHARACTERS = set("àâäçéèêëîïôöùûüÿœ")
+
+CHART_CLASS_LABELS = {
+    "en": {
+        "bar_chart": "bar chart",
+        "line_chart": "line chart",
+        "pie_chart": "pie chart",
+        "scatter_plot": "scatter plot",
+        "box_plot": "box plot",
+    },
+    "fr": {
+        "bar_chart": "graphique à barres",
+        "line_chart": "graphique en courbes",
+        "pie_chart": "diagramme circulaire",
+        "scatter_plot": "nuage de points",
+        "box_plot": "boîte à moustaches",
+    },
+}
+
+CHART_MARKDOWN_LABELS = {
+    "en": {
+        "title": "Extracted chart",
+        "chart_number": "chart",
+        "detected_type": "Detected type",
+        "data": "Extracted chart data",
+        "summary": "Chart summary",
+    },
+    "fr": {
+        "title": "Graphique extrait",
+        "chart_number": "graphique",
+        "detected_type": "Type détecté",
+        "data": "Données extraites du graphique",
+        "summary": "Résumé du graphique",
+    },
+}
+
+FRENCH_GENERIC_CSV_HEADERS = {
+    "category": "Catégorie",
+    "label": "Libellé",
+    "value": "Valeur",
+    "series": "Série",
+    "year": "Année",
+    "month": "Mois",
+    "date": "Date",
+    "percentage": "Pourcentage",
+    "percent": "Pourcentage",
+    "count": "Nombre",
+    "amount": "Montant",
+}
+
+FORM_TEXT_LABELS = {
+    "en": {
+        "interactive_title": "Interactive PDF form",
+        "flattened_title": "Possible flattened form",
+        "not_extracted": "[Not extracted]",
+        "unnamed_field": "Field",
+    },
+    "fr": {
+        "interactive_title": "Formulaire PDF interactif",
+        "flattened_title": "Formulaire aplati possible",
+        "not_extracted": "[Non extrait]",
+        "unnamed_field": "Champ",
+    },
+}
+
+FORM_MARKDOWN_LABELS = {
+    "en": {
+        "title": "Reconstructed form",
+        "method": "Method",
+        "readable": "Readable form",
+        "structured": "Structured form data",
+        "forms_not_positioned": "Forms not positioned in document",
+        "field_type": "field_type",
+        "value": "value",
+    },
+    "fr": {
+        "title": "Formulaire reconstruit",
+        "method": "Méthode",
+        "readable": "Formulaire lisible",
+        "structured": "Données structurées du formulaire",
+        "forms_not_positioned": "Formulaires non positionnés dans le document",
+        "field_type": "type_de_champ",
+        "value": "valeur",
+    },
+}
+
+DOCUMENT_MARKDOWN_LABELS = {
+    "en": {
+        "final_title": "Final PDF Extraction Result",
+        "source": "Source",
+        "extracted_document": "Extracted document",
+        "tables_not_positioned": "Tables not positioned in document",
+        "extracted_table": "Extracted table",
+        "charts_not_positioned": "Charts not positioned in document",
+    },
+    "fr": {
+        "final_title": "Résultat final de l’extraction PDF",
+        "source": "Source",
+        "extracted_document": "Document extrait",
+        "tables_not_positioned": "Tableaux non positionnés dans le document",
+        "extracted_table": "Tableau extrait",
+        "charts_not_positioned": "Graphiques non positionnés dans le document",
+    },
+}
+
+FIELD_TYPE_LABELS = {
+    "en": {
+        "text": "text",
+        "checkbox": "checkbox",
+        "radio": "radio button",
+        "unknown": "unknown",
+    },
+    "fr": {
+        "text": "texte",
+        "checkbox": "case à cocher",
+        "radio": "bouton radio",
+        "unknown": "inconnu",
+    },
 }
 
 # Form detection should not depend on a fixed list of field names. Real WARC
@@ -145,6 +282,152 @@ def nonempty_lines(text: str) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
+
+def detect_english_french_language(text: str) -> dict[str, Any]:
+    """Detect whether visible text is predominantly English or French."""
+
+    normalized = unicodedata.normalize("NFKC", text or "").lower() # normalize accents
+    tokens = re.findall(r"[a-zàâäçéèêëîïôöùûüÿœ]+", normalized) # tokenize words with French accents
+    english_score = sum(token in ENGLISH_LANGUAGE_WORDS for token in tokens)
+    french_score = sum(token in FRENCH_LANGUAGE_WORDS for token in tokens)
+    accent_count = sum(character in FRENCH_ACCENT_CHARACTERS for character in normalized)
+    french_score += min(accent_count, 20) * 0.5
+    evidence = float(english_score + french_score)
+
+    if evidence == 0:
+        return {
+            "language": "unknown",
+            "confidence": 0.0,
+            "english_score": 0.0,
+            "french_score": 0.0,
+            "token_count": len(tokens),
+        }
+
+    language = "fr" if french_score > english_score else "en"
+    confidence = abs(french_score - english_score) / evidence
+
+    return {
+        "language": language,
+        "confidence": round(confidence, 4),
+        "english_score": round(float(english_score), 2),
+        "french_score": round(float(french_score), 2),
+        "token_count": len(tokens),
+    }
+
+
+def preferred_language(
+    page_detection: dict[str, Any],
+    document_detection: dict[str, Any],
+) -> dict[str, Any]:
+    """Use page language when reliable, otherwise inherit document language."""
+
+    if (
+        page_detection.get("language") in {"en", "fr"}
+        and int(page_detection.get("token_count", 0) or 0) >= 8
+        and float(page_detection.get("confidence", 0.0) or 0.0) >= 0.1
+    ):
+        return {**page_detection, "source": "page_text"}
+
+    if document_detection.get("language") in {"en", "fr"}:
+        return {**document_detection, "source": "document_text"}
+
+    return {
+        "language": "en",
+        "confidence": 0.0,
+        "english_score": 0.0,
+        "french_score": 0.0,
+        "token_count": 0,
+        "source": "default_english",
+    }
+
+
+def chart_prompts(language: str) -> tuple[str, str]:
+    """Return language-aware Granite prompts for CSV extraction and summary."""
+
+    if language == "fr":
+        return (
+            "<chart2csv>\n"
+            "Extrayez le graphique sous forme de CSV valide. Conservez "
+            "exactement les libellés, catégories, dates, unités et valeurs "
+            "visibles dans le graphique, en français. Ne traduisez aucun "
+            "texte source. Si des en-têtes génériques doivent être créés, "
+            "utilisez des en-têtes français. Retournez uniquement le CSV, "
+            "sans explication ni bloc Markdown.",
+            "<chart2summary>\n"
+            "Rédigez en français un résumé factuel et concis du graphique. "
+            "Décrivez la tendance principale, les comparaisons importantes "
+            "et les valeurs remarquables. N'inventez aucune valeur et ne "
+            "traduisez pas les libellés propres visibles dans le graphique.",
+        )
+
+    return (
+        "<chart2csv>\n"
+        "Extract the chart as valid CSV. Preserve exactly the labels, "
+        "categories, dates, units, and values visible in the chart in "
+        "English. Do not translate source text. If generic headers must be "
+        "created, use English headers. Return CSV only, with no explanation "
+        "or Markdown fence.",
+        "<chart2summary>\n"
+        "Write a concise factual summary of the chart in English. Describe "
+        "the main trend, important comparisons, and notable values. Do not "
+        "invent values or translate proper labels visible in the chart.",
+    )
+
+
+def localize_generic_csv_headers(csv_text: str, language: str) -> str:
+    """Translate only generic model-created CSV headers for French output."""
+
+    if language != "fr" or not csv_text.strip():
+        return csv_text
+
+    try:
+        rows = list(csv.reader(io.StringIO(csv_text)))
+    except csv.Error:
+        return csv_text
+
+    if not rows:
+        return csv_text
+
+    rows[0] = [
+        FRENCH_GENERIC_CSV_HEADERS.get(cell.strip().lower(), cell)
+        for cell in rows[0]
+    ]
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerows(rows)
+    return output.getvalue().rstrip("\n")
+
+
+def chart_output_language(
+    task: dict[str, Any],
+    tasks_path: Path,
+    override: str,
+    document_detection: dict[str, Any],
+) -> tuple[str, str]:
+    """Resolve a chart language from override, task metadata, or saved text."""
+
+    if override in {"en", "fr"}:
+        return override, "command_line_override"
+
+    task_language = str(task.get("output_language") or "").lower()
+
+    if task_language in {"en", "fr"}:
+        return task_language, "chart_task"
+
+    page_number = int(task.get("page_number", 0) or 0)
+    page_text_path = tasks_path.parent / "pages" / f"page_{page_number:03d}.txt"
+
+    if page_text_path.is_file():
+        page_detection = detect_english_french_language(
+            page_text_path.read_text(encoding="utf-8")
+        )
+        resolved = preferred_language(page_detection, document_detection)
+        return str(resolved["language"]), str(resolved["source"])
+
+    resolved = preferred_language({}, document_detection)
+    return str(resolved["language"]), str(resolved["source"])
+
+
 # ---------------------------------------------------------------------------
 # Command-line interface
 # ---------------------------------------------------------------------------
@@ -201,6 +484,15 @@ def build_parser() -> argparse.ArgumentParser:
     chart_parser.add_argument(
         "--model-id",
         default=GRANITE_MODEL_ID,
+    )
+    chart_parser.add_argument(
+        "--output-language",
+        choices=("auto", "en", "fr"),
+        default="auto",
+        help=(
+            "Language for chart CSV headers, summaries, and Markdown labels. "
+            "The default detects English or French from the saved page text."
+        ),
     )
 
     finalize_parser = subparsers.add_parser(
@@ -691,6 +983,14 @@ def run_docling_extraction(
     )
     write_json(output_folder / "document.json", document.export_to_dict())
 
+    document_language_detection = detect_english_french_language(
+        document_markdown
+    )
+    document_language = preferred_language(
+        document_language_detection,
+        document_language_detection,
+    )
+
     # Collect text items by page so multi-page forms do not mix values from
     # different pages.
     page_text: dict[int, list[str]] = defaultdict(list)
@@ -801,6 +1101,16 @@ def run_docling_extraction(
         tables = tables_by_page.get(page_number, [])
         pictures = pictures_by_page.get(page_number, [])
         text = "\n".join(page_text.get(page_number, []))
+        page_language_detection = detect_english_french_language(text)
+        page_language = preferred_language(
+            page_language_detection,
+            document_language,
+        )
+
+        for picture in pictures:
+            picture["output_language"] = page_language["language"]
+            picture["language_detection"] = page_language
+
         form_analysis = analyze_form_structure(
             page_text=text,
             widget_count=len(widgets),
@@ -843,6 +1153,7 @@ def run_docling_extraction(
                     "native_text_characters", 0
                 ),
                 "docling_text_file": str(page_text_path),
+                "detected_language": page_language,
                 "widget_count": len(widgets),
                 "widgets": widgets,
                 "form_candidate": is_form_candidate,
@@ -853,10 +1164,24 @@ def run_docling_extraction(
             }
         )
 
+    page_language_by_number = {
+        int(page["page_number"]): page["detected_language"]
+        for page in pages
+    }
+
+    for task in chart_tasks:
+        language_info = page_language_by_number.get(
+            int(task["page_number"]),
+            document_language,
+        )
+        task["output_language"] = language_info["language"]
+        task["language_detection"] = language_info
+
     manifest = {
         "pipeline_version": PIPELINE_VERSION,
         "source_pdf": str(pdf_path),
         "output_folder": str(output_folder),
+        "document_language": document_language,
         "document_is_scanned_candidate": document_is_scanned,
         "inspection_runtime_seconds": inspection.get(
             "inspection_runtime_seconds", 0.0
@@ -1264,39 +1589,88 @@ def replace_route(
     return replaced
 
 
+def normalized_output_language(value: Any) -> str:
+    """Return the supported output language, defaulting safely to English."""
+
+    language = str(value or "").strip().lower()
+    return language if language in {"en", "fr"} else "en"
+
+
+def localized_schema_text(
+    container: dict[str, Any],
+    key: str,
+    language: str,
+) -> str:
+    """Read a localized schema value while remaining backward compatible."""
+
+    language = normalized_output_language(language)
+    mapping = container.get(f"{key}s")
+
+    if isinstance(mapping, dict):
+        localized = str(mapping.get(language) or "").strip()
+
+        if localized:
+            return localized
+
+    localized = str(container.get(f"{key}_{language}") or "").strip()
+
+    if localized:
+        return localized
+
+    return str(container.get(key) or "").strip()
+
+
 def schema_display_label(
     schema_field: dict[str, Any],
     result_field: dict[str, Any] | None,
+    language: str,
 ) -> str:
-    """Choose a readable label from schema metadata or widget metadata."""
+    """Choose a source-language label from schema or extracted metadata."""
 
-    explicit_label = str(schema_field.get("display_label") or "").strip()
+    explicit_label = localized_schema_text(
+        schema_field,
+        "display_label",
+        language,
+    )
 
     if explicit_label:
         return explicit_label
 
     if result_field:
-        widget_label = str(result_field.get("field_label") or "").strip()
+        for key in ("field_label", "matched_label"):
+            extracted_label = str(result_field.get(key) or "").strip()
 
-        if widget_label:
-            return widget_label
+            if extracted_label:
+                return extracted_label
+
+    labels_by_language = schema_field.get("labels_by_language")
+
+    if isinstance(labels_by_language, dict):
+        localized_labels = labels_by_language.get(language, [])
+
+        if localized_labels:
+            return str(localized_labels[0])
 
     labels = schema_field.get("labels", [])
 
     if labels:
         return str(labels[0])
 
-    return schema_field["name"].replace("_", " ").title()
+    field_name = str(schema_field.get("name") or "").replace("_", " ")
+    return field_name.title()
 
 
 def render_schema_form(
     schema: dict[str, Any],
     result_fields: dict[str, dict[str, Any]],
+    language: str,
 ) -> str:
-    """Create the same readable form layout for digital and scanned forms."""
+    """Create a readable schema form using the PDF page language."""
 
+    language = normalized_output_language(language)
+    labels = FORM_TEXT_LABELS[language]
     lines: list[str] = []
-    title = str(schema.get("title") or "").strip()
+    title = localized_schema_text(schema, "title", language)
 
     if title:
         lines.extend([title, ""])
@@ -1306,9 +1680,9 @@ def render_schema_form(
     for schema_field in schema.get("fields", []):
         field_name = schema_field["name"]
         field_type = schema_field.get("type", "text")
-        section = str(schema_field.get("section") or "").strip()
+        section = localized_schema_text(schema_field, "section", language)
         result_field = result_fields.get(field_name)
-        label = schema_display_label(schema_field, result_field)
+        label = schema_display_label(schema_field, result_field, language)
         value = result_field.get("value") if result_field else None
 
         if section and section != current_section:
@@ -1324,7 +1698,9 @@ def render_schema_form(
             continue
 
         rendered_value = (
-            str(value).strip() if value is not None else "[Not extracted]"
+            str(value).strip()
+            if value is not None
+            else labels["not_extracted"]
         )
 
         if schema_field.get("multiline", False):
@@ -1338,22 +1714,54 @@ def render_schema_form(
     return "\n".join(lines) + "\n"
 
 
+def readable_fallback_field_label(
+    field_name: str,
+    field: dict[str, Any],
+    language: str,
+    index: int,
+) -> str:
+    """Choose a readable source label without exposing internal key names."""
+
+    for key in ("field_label", "matched_label"):
+        label = str(field.get(key) or "").strip()
+
+        if label:
+            return label
+
+    field_labels = field.get("labels", [])
+
+    if field_labels:
+        return str(field_labels[0])
+
+    if field_name.startswith(("unnamed_widget_", "field_")):
+        return f"{FORM_TEXT_LABELS[language]['unnamed_field']} {index}"
+
+    return field_name.replace("_", " ").title()
+
+
 def render_generic_form(
     fields: dict[str, dict[str, Any]],
     method: str,
+    language: str,
 ) -> str:
-    """Create readable text for widget fields or generic flattened-form fields."""
+    """Create readable widget or flattened-form text in the PDF language."""
 
+    language = normalized_output_language(language)
+    labels = FORM_TEXT_LABELS[language]
     title = (
-        "Interactive PDF form"
+        labels["interactive_title"]
         if method == "pymupdf_native_widgets"
-        else "Possible flattened form"
+        else labels["flattened_title"]
     )
     lines = [title, ""]
 
-    for field_name, field in fields.items():
-        label = str(field.get("field_label") or "").strip()
-        label = label or field_name.replace("_", " ").title()
+    for index, (field_name, field) in enumerate(fields.items(), start=1):
+        label = readable_fallback_field_label(
+            field_name,
+            field,
+            language,
+            index,
+        )
         value = field.get("value")
         field_type = normalize_text(field.get("field_type"))
 
@@ -1364,7 +1772,7 @@ def render_generic_form(
             rendered_value = (
                 str(value)
                 if value is not None
-                else "[Not extracted]"
+                else labels["not_extracted"]
             )
             lines.append(f"{label}: {rendered_value}")
 
@@ -1405,6 +1813,20 @@ def run_form_processing(
     for page in manifest.get("pages", []):
         page_number = int(page["page_number"])
         page_widgets = widgets_by_page.get(page_number, [])
+        page_language_info = page.get("detected_language") or manifest.get(
+            "document_language",
+            {},
+        )
+        output_language = normalized_output_language(
+            page_language_info.get("language")
+            if isinstance(page_language_info, dict)
+            else page_language_info
+        )
+        language_source = (
+            str(page_language_info.get("source") or "page_language")
+            if isinstance(page_language_info, dict)
+            else "page_language"
+        )
 
         if page_widgets:
             structured = structure_native_widgets(page_widgets)
@@ -1486,15 +1908,20 @@ def run_form_processing(
         else:
             continue
 
+        page_result["output_language"] = output_language
+        page_result["language_source"] = language_source
+
         if schema is not None:
             readable_text = render_schema_form(
                 schema,
                 page_result.get("fields", {}),
+                output_language,
             )
         else:
             readable_text = render_generic_form(
                 fields=page_result.get("fields", {}),
                 method=page_result["method"],
+                language=output_language,
             )
 
         readable_path = (
@@ -1510,6 +1937,8 @@ def run_form_processing(
         page["form_result"] = {
             "status": page_result["status"],
             "method": page_result["method"],
+            "output_language": output_language,
+            "language_source": language_source,
             "result_file": str(page_form_path),
             "readable_text_file": str(readable_path),
         }
@@ -1683,6 +2112,9 @@ def run_charts(args: argparse.Namespace) -> None:
     model_load_seconds = time.perf_counter() - load_start
 
     total_inference_seconds = 0.0
+    document_markdown = read_optional_text(tasks_path.parent / "document.md") or ""
+    document_detection = detect_english_french_language(document_markdown)
+    language_counts: dict[str, int] = defaultdict(int)
 
     for task_number, task in enumerate(tasks, start=1):
         image_path = Path(task["image"])
@@ -1696,6 +2128,20 @@ def run_charts(args: argparse.Namespace) -> None:
             f"{image_path.name}"
         )
 
+        output_language, language_source = chart_output_language(
+            task,
+            tasks_path,
+            args.output_language,
+            document_detection,
+        )
+        language_counts[output_language] += 1
+        chart_data_prompt, chart_summary_prompt = chart_prompts(
+            output_language
+        )
+        print(
+            f"Output language: {output_language} "
+            f"({language_source})"
+        )
         start_time = time.perf_counter()
 
         with Image.open(image_path) as source_image:
@@ -1704,18 +2150,22 @@ def run_charts(args: argparse.Namespace) -> None:
                 model,
                 processor,
                 image,
-                "<chart2csv>",
+                chart_data_prompt,
                 torch,
             )
             chart_summary = run_granite_task(
                 model,
                 processor,
                 image,
-                "<chart2summary>",
+                chart_summary_prompt,
                 torch,
             )
 
         chart_data = strip_markdown_code_fence(raw_chart_data) or ""
+        chart_data = localize_generic_csv_headers(
+            chart_data,
+            output_language,
+        )
         inference_seconds = time.perf_counter() - start_time
         total_inference_seconds += inference_seconds
 
@@ -1745,6 +2195,8 @@ def run_charts(args: argparse.Namespace) -> None:
                 "classification_confidence": task[
                     "classification_confidence"
                 ],
+                "output_language": output_language,
+                "language_source": language_source,
                 "gpu": torch.cuda.get_device_name(0),
                 "dtype": "torch.float16",
                 "model_load_seconds": round(model_load_seconds, 4),
@@ -1763,6 +2215,7 @@ def run_charts(args: argparse.Namespace) -> None:
             "task_count": len(tasks),
             "model_load_seconds": round(model_load_seconds, 4),
             "total_inference_seconds": round(total_inference_seconds, 4),
+            "output_language_counts": dict(language_counts),
         },
     )
 
@@ -1800,6 +2253,631 @@ def load_structured_forms(output_folder: Path) -> dict[str, Any]:
     }
 
 
+
+
+def prepare_forms_for_finalize(
+    forms: list[dict[str, Any]],
+    manifest: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Backfill language metadata and localized readable text for old runs."""
+
+    document_language_info = manifest.get("document_language", {})
+    document_language = normalized_output_language(
+        document_language_info.get("language")
+        if isinstance(document_language_info, dict)
+        else document_language_info
+    )
+    page_languages = {
+        int(page.get("page_number", 0) or 0): normalized_output_language(
+            (page.get("detected_language") or {}).get("language")
+            if isinstance(page.get("detected_language"), dict)
+            else page.get("detected_language")
+        )
+        for page in manifest.get("pages", [])
+    }
+    prepared: list[dict[str, Any]] = []
+
+    for original in forms:
+        form = dict(original)
+        page_number = int(form.get("page_number", 0) or 0)
+        language = str(form.get("output_language") or "").lower()
+
+        if language not in {"en", "fr"}:
+            language = page_languages.get(page_number, document_language)
+            form["output_language"] = language
+            form["language_source"] = "finalize_backfill"
+
+        method = str(form.get("method") or "")
+
+        if method in {
+            "pymupdf_native_widgets",
+            "docling_generic_form_parser",
+        }:
+            form["readable_text"] = render_generic_form(
+                fields=form.get("fields", {}),
+                method=method,
+                language=language,
+            ).rstrip("\n")
+        else:
+            readable = str(form.get("readable_text") or "")
+            expected = FORM_TEXT_LABELS[language]["not_extracted"]
+            other_language = "fr" if language == "en" else "en"
+            readable = readable.replace(
+                FORM_TEXT_LABELS[other_language]["not_extracted"],
+                expected,
+            )
+            form["readable_text"] = readable
+
+        prepared.append(form)
+
+    return prepared
+
+def localized_form_field_type(field_type: Any, language: str) -> str:
+    """Return a readable field type in the form page language."""
+
+    language = normalized_output_language(language)
+    normalized = normalize_text(field_type)
+
+    if "checkbox" in normalized:
+        key = "checkbox"
+    elif "radio" in normalized:
+        key = "radio"
+    elif "text" in normalized:
+        key = "text"
+    else:
+        key = "unknown"
+
+    return FIELD_TYPE_LABELS[language][key]
+
+
+def localized_structured_form_fields(
+    form: dict[str, Any],
+    language: str,
+) -> dict[str, Any]:
+    """
+    Build user-facing structured JSON without changing canonical form files.
+
+    Internal field keys remain stable in ``structured_forms.json``. The JSON
+    inserted into Markdown instead uses source labels and localized property
+    names so a French form does not display English presentation labels.
+    """
+
+    language = normalized_output_language(language)
+    labels = FORM_MARKDOWN_LABELS[language]
+    localized_fields: dict[str, Any] = {}
+
+    for index, (field_name, field) in enumerate(
+        form.get("fields", {}).items(),
+        start=1,
+    ):
+        display_label = readable_fallback_field_label(
+            field_name,
+            field,
+            language,
+            index,
+        )
+        unique_label = display_label
+        duplicate_index = 2
+
+        while unique_label in localized_fields:
+            unique_label = f"{display_label} ({duplicate_index})"
+            duplicate_index += 1
+
+        localized_fields[unique_label] = {
+            labels["field_type"]: localized_form_field_type(
+                field.get("field_type"),
+                language,
+            ),
+            labels["value"]: field.get("value"),
+        }
+
+    return localized_fields
+
+
+def form_identifier(form: dict[str, Any]) -> str:
+    """Return a stable identifier for one page-level reconstructed form."""
+
+    return f"page_{int(form.get('page_number', 1)):03d}_form"
+
+
+def inline_form_markdown(form: dict[str, Any]) -> str:
+    """Build readable and structured form output in the source language."""
+
+    language = normalized_output_language(form.get("output_language"))
+    labels = FORM_MARKDOWN_LABELS[language]
+    page_number = int(form.get("page_number", 1))
+    readable_text = str(form.get("readable_text") or "").strip()
+    structured_fields = localized_structured_form_fields(form, language)
+    identifier = form_identifier(form)
+    lines = [
+        f"<!-- extracted-form:{identifier} -->",
+        "",
+        f"**{labels['title']} — page {page_number}**",
+        "",
+        f"**{labels['method']}:** `{form.get('method', '')}`",
+        "",
+    ]
+
+    if readable_text:
+        lines.extend(
+            [
+                f"**{labels['readable']}:**",
+                "",
+                "```text",
+                readable_text,
+                "```",
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
+            f"**{labels['structured']}:**",
+            "",
+            "```json",
+            json.dumps(
+                structured_fields,
+                indent=2,
+                ensure_ascii=False,
+            ),
+            "```",
+            "",
+            f"<!-- /extracted-form:{identifier} -->",
+        ]
+    )
+
+    return "\n".join(lines).strip()
+
+
+def markdown_anchor_text(value: str) -> str:
+    """Normalize Markdown or HTML text for tolerant source-position matching."""
+
+    without_html = re.sub(r"<[^>]+>", " ", str(value or ""))
+    without_markdown = re.sub(
+        r"^[\s#>*+\-\d.)]+",
+        "",
+        without_html,
+    )
+    without_markdown = (
+        without_markdown
+        .replace("**", "")
+        .replace("__", "")
+        .replace("`", "")
+    )
+    return compact_text(without_markdown)
+
+
+def source_page_anchor_candidates(page: dict[str, Any]) -> list[str]:
+    """Return distinctive early lines used to locate one PDF page in Markdown."""
+
+    text_path_value = page.get("docling_text_file")
+
+    if not text_path_value:
+        return []
+
+    text_path = Path(text_path_value)
+
+    if not text_path.is_file():
+        return []
+
+    candidates: list[str] = []
+
+    for line in nonempty_lines(text_path.read_text(encoding="utf-8")):
+        normalized = markdown_anchor_text(line)
+
+        if len(normalized) < 5 or normalized.isdigit():
+            continue
+
+        if normalized not in {
+            markdown_anchor_text(candidate) for candidate in candidates
+        }:
+            candidates.append(line)
+
+        if len(candidates) >= 12:
+            break
+
+    return candidates
+
+
+def anchor_line_matches(line: str, candidate: str) -> bool:
+    """Return whether a Markdown line represents a candidate source label."""
+
+    normalized_line = markdown_anchor_text(line)
+    normalized_candidate = markdown_anchor_text(candidate)
+
+    if not normalized_line or not normalized_candidate:
+        return False
+
+    if normalized_line == normalized_candidate:
+        return True
+
+    if len(normalized_candidate) < 6:
+        return False
+
+    return (
+        normalized_candidate in normalized_line
+        or normalized_line in normalized_candidate
+    )
+
+
+def locate_page_line_ranges(
+    document_markdown: str,
+    pages: list[dict[str, Any]],
+) -> dict[int, dict[str, Any]]:
+    """
+    Estimate page ranges in flattened Markdown using page-specific text.
+
+    Docling Markdown does not preserve physical page containers. These ranges
+    give form placement a page-level safety boundary while retaining the
+    original reading order.
+    """
+
+    lines = document_markdown.splitlines()
+    located_starts: list[tuple[int, int, bool]] = []
+    search_start = 0
+
+    for page_index, page in enumerate(pages):
+        page_number = int(page.get("page_number", page_index + 1))
+        candidates = source_page_anchor_candidates(page)
+        found: int | None = None
+
+        if page_index == 0:
+            found = 0
+        else:
+            for candidate in candidates:
+                for line_index in range(search_start, len(lines)):
+                    if anchor_line_matches(lines[line_index], candidate):
+                        found = line_index
+                        break
+
+                if found is not None:
+                    break
+
+        if found is None:
+            found = search_start
+            located = False
+        else:
+            located = True
+            search_start = max(found + 1, search_start)
+
+        located_starts.append((page_number, found, located))
+
+    ranges: dict[int, dict[str, Any]] = {}
+
+    for index, (page_number, start, located) in enumerate(located_starts):
+        later_starts = [
+            candidate_start
+            for _, candidate_start, _ in located_starts[index + 1:]
+            if candidate_start > start
+        ]
+        end = min(later_starts) if later_starts else len(lines)
+        ranges[page_number] = {
+            "start": start,
+            "end": end,
+            "located": located,
+        }
+
+    return ranges
+
+
+def form_anchor_candidates(form: dict[str, Any]) -> list[str]:
+    """Collect source labels and lines that identify a form in document text."""
+
+    candidates: list[str] = []
+
+    def add(value: Any) -> None:
+        text = str(value or "").strip()
+
+        if not text or len(markdown_anchor_text(text)) < 3:
+            return
+
+        normalized_existing = {
+            markdown_anchor_text(candidate) for candidate in candidates
+        }
+
+        if markdown_anchor_text(text) not in normalized_existing:
+            candidates.append(text)
+
+    for field in form.get("fields", {}).values():
+        add(field.get("source_line"))
+        add(field.get("matched_label"))
+        add(field.get("field_label"))
+
+        for label in field.get("labels", []) or []:
+            add(label)
+
+    for candidate in form.get("generic_form_candidates", []) or []:
+        add(candidate.get("source_line"))
+        add(candidate.get("label"))
+
+    # Readable text preserves source labels. Skip the generated first title
+    # line because it may not appear in the original PDF.
+    readable_lines = nonempty_lines(str(form.get("readable_text") or ""))
+
+    for line in readable_lines[1:]:
+        add(line)
+
+    return candidates
+
+
+def widget_geometry_anchor_candidate(
+    form: dict[str, Any],
+    document_json: dict[str, Any],
+) -> str | None:
+    """Use widget geometry to find nearby Docling text when labels are absent."""
+
+    bboxes = [
+        field.get("bbox")
+        for field in form.get("fields", {}).values()
+        if isinstance(field.get("bbox"), list)
+        and len(field.get("bbox")) >= 4
+    ]
+
+    if not bboxes:
+        return None
+
+    page_number = int(form.get("page_number", 1))
+    form_top = min(float(bbox[1]) for bbox in bboxes)
+    page_record = document_json.get("pages", {}).get(str(page_number), {})
+    page_height = float(
+        page_record.get("size", {}).get("height", 0.0) or 0.0
+    )
+    text_positions: list[tuple[float, str]] = []
+
+    for item in document_json.get("texts", []):
+        parent_ref = str(item.get("parent", {}).get("$ref") or "")
+
+        if parent_ref != "#/body":
+            continue
+
+        text = str(item.get("text") or "").strip()
+
+        if not text:
+            continue
+
+        for provenance in item.get("prov", []):
+            if int(provenance.get("page_no", 0) or 0) != page_number:
+                continue
+
+            bbox = provenance.get("bbox", {})
+            top = float(bbox.get("t", 0.0) or 0.0)
+
+            if str(bbox.get("coord_origin") or "").upper() == "BOTTOMLEFT":
+                top = page_height - top
+
+            text_positions.append((top, text))
+            break
+
+    if not text_positions:
+        return None
+
+    text_positions.sort(key=lambda item: item[0])
+    nearby_or_below = [
+        item for item in text_positions if item[0] >= form_top - 12.0
+    ]
+
+    if nearby_or_below:
+        return nearby_or_below[0][1]
+
+    return min(
+        text_positions,
+        key=lambda item: abs(item[0] - form_top),
+    )[1]
+
+
+def find_form_anchor_line(
+    lines: list[str],
+    candidates: list[str],
+    start: int,
+    end: int,
+) -> tuple[int | None, int]:
+    """Find the strongest local cluster of form labels in one page range."""
+
+    candidate_positions: list[tuple[int, str]] = []
+
+    for candidate in candidates:
+        for line_index in range(max(start, 0), min(end, len(lines))):
+            if anchor_line_matches(lines[line_index], candidate):
+                candidate_positions.append((line_index, candidate))
+                break
+
+    if not candidate_positions:
+        return None, 0
+
+    candidate_positions.sort(key=lambda item: item[0])
+    best_anchor: int | None = None
+    best_score = 0
+
+    for line_index, _ in candidate_positions:
+        cluster = [
+            (position, candidate)
+            for position, candidate in candidate_positions
+            if line_index <= position <= line_index + 40
+        ]
+        score = len({markdown_anchor_text(candidate) for _, candidate in cluster})
+        cluster_anchor = min(position for position, _ in cluster)
+
+        if score > best_score or (
+            score == best_score
+            and (best_anchor is None or cluster_anchor < best_anchor)
+        ):
+            best_score = score
+            best_anchor = cluster_anchor
+
+    if best_score == 1:
+        matched_candidate = next(
+            candidate
+            for position, candidate in candidate_positions
+            if position == best_anchor
+        )
+
+        if len(markdown_anchor_text(matched_candidate)) < 8:
+            return None, 0
+
+    return best_anchor, best_score
+
+
+def safe_markdown_insertion_line(lines: list[str], index: int) -> int:
+    """Avoid inserting a form block inside HTML tables or fenced code blocks."""
+
+    index = max(0, min(index, len(lines)))
+    table_start: int | None = None
+
+    for line_index in range(index - 1, -1, -1):
+        stripped = lines[line_index].strip().lower()
+
+        if stripped.startswith("</table"):
+            break
+
+        if stripped.startswith("<table"):
+            table_start = line_index
+            break
+
+    if table_start is not None:
+        return table_start
+
+    fence_start: int | None = None
+    fence_count = 0
+
+    for line_index in range(0, index):
+        if lines[line_index].strip().startswith("```"):
+            fence_count += 1
+            fence_start = line_index
+
+    if fence_count % 2 == 1 and fence_start is not None:
+        return fence_start
+
+    return index
+
+
+def place_form_results_in_document(
+    document_markdown: str,
+    forms: list[dict[str, Any]],
+    manifest: dict[str, Any],
+    output_folder: Path,
+) -> tuple[str, dict[str, Any]]:
+    """
+    Insert readable and structured form results at their source locations.
+
+    Physical two-dimensional PDF coordinates cannot be represented directly in
+    Markdown. The pipeline therefore uses source labels, page text, and widget
+    geometry to place each reconstructed form at the closest reliable
+    reading-order position on its original page.
+    """
+
+    if not forms:
+        return document_markdown, {
+            "placement_method": "source_label_and_page_anchor",
+            "forms_available": 0,
+            "forms_inserted_inline": 0,
+            "forms_positioned_by_source_anchor": 0,
+            "forms_positioned_by_page_fallback": 0,
+            "forms_appended_as_document_fallback": 0,
+        }
+
+    lines = document_markdown.splitlines()
+    page_ranges = locate_page_line_ranges(
+        document_markdown,
+        manifest.get("pages", []),
+    )
+    document_json_path = output_folder / "document.json"
+    document_json = (
+        read_json(document_json_path)
+        if document_json_path.is_file()
+        else {}
+    )
+    placements: list[dict[str, Any]] = []
+
+    for form in sorted(forms, key=lambda item: int(item.get("page_number", 1))):
+        page_number = int(form.get("page_number", 1))
+        page_range = page_ranges.get(
+            page_number,
+            {"start": 0, "end": len(lines), "located": False},
+        )
+        candidates = form_anchor_candidates(form)
+        geometry_candidate = widget_geometry_anchor_candidate(
+            form,
+            document_json,
+        )
+
+        if geometry_candidate:
+            candidates.insert(0, geometry_candidate)
+
+        anchor, match_count = find_form_anchor_line(
+            lines,
+            candidates,
+            int(page_range["start"]),
+            int(page_range["end"]),
+        )
+
+        if anchor is not None:
+            insertion_line = safe_markdown_insertion_line(lines, anchor)
+            method = "source_label_or_widget_anchor"
+        elif page_range.get("located") or page_number == 1:
+            insertion_line = safe_markdown_insertion_line(
+                lines,
+                int(page_range["start"]),
+            )
+            method = "page_start_fallback"
+            match_count = 0
+        else:
+            insertion_line = len(lines)
+            method = "document_end_fallback"
+            match_count = 0
+
+        placements.append(
+            {
+                "page_number": page_number,
+                "line_index": insertion_line,
+                "method": method,
+                "matched_anchor_count": match_count,
+                "block": inline_form_markdown(form),
+            }
+        )
+
+    # Insert from the end so earlier line indexes remain stable.
+    for placement in sorted(
+        placements,
+        key=lambda item: (item["line_index"], item["page_number"]),
+        reverse=True,
+    ):
+        index = int(placement["line_index"])
+        block_lines = ["", placement["block"], ""]
+        lines[index:index] = block_lines
+
+    rendered = "\n".join(lines).strip() + "\n"
+    source_anchor_count = sum(
+        placement["method"] == "source_label_or_widget_anchor"
+        for placement in placements
+    )
+    page_fallback_count = sum(
+        placement["method"] == "page_start_fallback"
+        for placement in placements
+    )
+    document_fallback_count = sum(
+        placement["method"] == "document_end_fallback"
+        for placement in placements
+    )
+    metadata = {
+        "placement_method": "source_label_and_page_anchor",
+        "forms_available": len(forms),
+        "forms_inserted_inline": len(forms) - document_fallback_count,
+        "forms_positioned_by_source_anchor": source_anchor_count,
+        "forms_positioned_by_page_fallback": page_fallback_count,
+        "forms_appended_as_document_fallback": document_fallback_count,
+        "placements": [
+            {
+                key: value
+                for key, value in placement.items()
+                if key != "block"
+            }
+            for placement in placements
+        ],
+    }
+
+    return rendered, metadata
+
+
 def granite_runtime_values(output_folder: Path) -> tuple[float, float]:
     """Return model-load time once and the sum of chart inference times."""
 
@@ -1827,64 +2905,6 @@ def granite_runtime_values(output_folder: Path) -> tuple[float, float]:
         max(load_times, default=0.0),
         sum(inference_times),
     )
-
-
-def append_readable_forms_section(
-    markdown_parts: list[str],
-    forms: list[dict[str, Any]],
-) -> None:
-    """Add normalized form text before the detailed structured JSON."""
-
-    readable_forms = [
-        form for form in forms if form.get("readable_text")
-    ]
-
-    if not readable_forms:
-        return
-
-    markdown_parts.extend(["", "## Reconstructed readable forms", ""])
-
-    for form in readable_forms:
-        markdown_parts.extend(
-            [
-                f"### Page {form['page_number']} form",
-                "",
-                f"**Method:** `{form['method']}`",
-                "",
-                "```text",
-                form["readable_text"],
-                "```",
-                "",
-            ]
-        )
-
-
-def append_structured_forms_section(
-    markdown_parts: list[str],
-    forms: list[dict[str, Any]],
-) -> None:
-    if not forms:
-        return
-
-    markdown_parts.extend(["", "## Structured forms", ""])
-
-    for form in forms:
-        markdown_parts.extend(
-            [
-                f"### Page {form['page_number']} form",
-                "",
-                f"**Method:** `{form['method']}`",
-                "",
-                "```json",
-                json.dumps(
-                    form.get("fields", {}),
-                    indent=2,
-                    ensure_ascii=False,
-                ),
-                "```",
-                "",
-            ]
-        )
 
 
 def read_rectangular_csv(csv_path: Path) -> list[list[str]]:
@@ -1995,9 +3015,12 @@ def markdown_table_block_ranges(markdown: str) -> list[tuple[int, int]]:
 def replace_markdown_tables_with_html(
     document_markdown: str,
     table_files: list[Path],
+    language: str,
 ) -> tuple[str, dict[str, Any]]:
     """Replace Docling pipe tables with CSV-derived HTML in document order."""
 
+    language = normalized_output_language(language)
+    labels = DOCUMENT_MARKDOWN_LABELS[language]
     html_tables: list[str] = []
 
     for csv_path in table_files:
@@ -2023,7 +3046,13 @@ def replace_markdown_tables_with_html(
     unmatched_html_tables = html_tables[replacement_count:]
 
     if unmatched_html_tables:
-        output.extend(["", "## Tables not positioned in document", ""])
+        output.extend(
+            [
+                "",
+                f"## {labels['tables_not_positioned']}",
+                "",
+            ]
+        )
 
         for offset, html_table in enumerate(
             unmatched_html_tables,
@@ -2031,7 +3060,7 @@ def replace_markdown_tables_with_html(
         ):
             output.extend(
                 [
-                    f"### Extracted table {offset}",
+                    f"### {labels['extracted_table']} {offset}",
                     "",
                     html_table,
                     "",
@@ -2054,41 +3083,200 @@ def replace_markdown_tables_with_html(
     return "\n".join(output).strip() + "\n", metadata
 
 
-def append_charts_section(
-    markdown_parts: list[str],
-    document_result: dict[str, Any],
-) -> None:
-    chart_sections: list[str] = []
+def chart_identifier(page: dict[str, Any], picture: dict[str, Any]) -> str:
+    """Return a stable identifier for one picture/chart in the document."""
 
-    for page in document_result["pages"]:
-        for picture in page["pictures"]:
-            granite = picture.get("granite_result")
+    return (
+        f"page_{int(page['page_number']):03d}_"
+        f"picture_{int(picture['page_picture_number']):02d}"
+    )
 
-            if not granite or granite["status"] != "success":
-                continue
 
-            classification = picture.get("classification", {}).get(
-                "top_class"
-            )
-            chart_sections.extend(
-                [
-                    f"### Page {page['page_number']} chart",
-                    "",
-                    f"**Detected type:** `{classification}`",
-                    "",
-                    "```csv",
-                    granite["chart_data"] or "",
-                    "```",
-                    "",
-                    granite["chart_summary"] or "",
-                    "",
-                ]
-            )
+def inline_chart_markdown(
+    page: dict[str, Any],
+    picture: dict[str, Any],
+    output_folder: Path,
+) -> str | None:
+    """Build the chart CSV data and summary for one chart."""
 
-    if chart_sections:
-        markdown_parts.extend(
-            ["", "## Granite chart results", "", *chart_sections]
+    granite = picture.get("granite_result")
+
+    if not granite or granite.get("status") != "success":
+        return None
+
+    page_number = int(page["page_number"])
+    picture_number = int(picture["page_picture_number"])
+    classification = picture.get("classification", {}).get("top_class")
+    output_language = str(
+        granite.get("output_language")
+        or picture.get("output_language")
+        or page.get("detected_language", {}).get("language")
+        or "en"
+    ).lower()
+
+    if output_language not in {"en", "fr"}:
+        output_language = "en"
+
+    labels = CHART_MARKDOWN_LABELS[output_language]
+    classification_label = CHART_CLASS_LABELS[output_language].get(
+        str(classification),
+        str(classification or ""),
+    )
+    chart_data = strip_markdown_code_fence(
+        str(granite.get("chart_data") or "")
+    ) or ""
+    chart_summary = str(granite.get("chart_summary") or "").strip()
+    lines = [
+        f"<!-- extracted-chart:{chart_identifier(page, picture)} -->",
+        "",
+    ]
+
+    lines.extend(
+        [
+            f"**{labels['title']} — page {page_number}, "
+            f"{labels['chart_number']} {picture_number}**",
+            "",
+        ]
+    )
+
+    if classification:
+        lines.extend(
+            [
+                f"**{labels['detected_type']}:** `{classification_label}`",
+                "",
+            ]
         )
+
+    if chart_data:
+        lines.extend(
+            [
+                f"**{labels['data']}:**",
+                "",
+                "```csv",
+                chart_data,
+                "```",
+                "",
+            ]
+        )
+
+    if chart_summary:
+        lines.extend(
+            [
+                f"**{labels['summary']}:**",
+                "",
+                chart_summary,
+                "",
+            ]
+        )
+
+    lines.append(
+        f"<!-- /extracted-chart:{chart_identifier(page, picture)} -->"
+    )
+
+    return "\n".join(lines).strip()
+
+
+def place_chart_results_in_document(
+    document_markdown: str,
+    document_result: dict[str, Any],
+    output_folder: Path,
+    document_language: str,
+) -> tuple[str, dict[str, Any]]:
+    """
+    Replace Docling image placeholders with Granite chart results.
+
+    Docling places ``<!-- image -->`` markers in Markdown at picture locations.
+    Pictures are mapped to those markers in their original document order. A
+    successful chart receives its extracted CSV and summary in place. The chart
+    crop is still used internally by Granite but is not embedded in Markdown.
+    Non-chart images keep the original placeholder. Any chart that cannot be
+    matched safely is appended as an explicit fallback instead of being lost.
+    """
+
+    document_language = normalized_output_language(document_language)
+    document_labels = DOCUMENT_MARKDOWN_LABELS[document_language]
+    picture_entries: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+
+    for page in document_result.get("pages", []):
+        for picture in page.get("pictures", []):
+            global_number = int(
+                picture.get("global_picture_number")
+                or len(picture_entries) + 1
+            )
+            picture_entries.append((global_number, page, picture))
+
+    picture_entries.sort(key=lambda entry: entry[0])
+    placeholder_pattern = re.compile(r"<!--\s*image\s*-->", re.IGNORECASE)
+    matches = list(placeholder_pattern.finditer(document_markdown))
+    output_parts: list[str] = []
+    cursor = 0
+    inline_chart_ids: set[str] = set()
+    non_chart_placeholders_preserved = 0
+
+    for placeholder_index, match in enumerate(matches):
+        output_parts.append(document_markdown[cursor:match.start()])
+
+        if placeholder_index >= len(picture_entries):
+            output_parts.append(match.group(0))
+            cursor = match.end()
+            continue
+
+        _, page, picture = picture_entries[placeholder_index]
+        chart_block = inline_chart_markdown(page, picture, output_folder)
+
+        if chart_block:
+            output_parts.append(chart_block)
+            inline_chart_ids.add(chart_identifier(page, picture))
+        else:
+            output_parts.append(match.group(0))
+            non_chart_placeholders_preserved += 1
+
+        cursor = match.end()
+
+    output_parts.append(document_markdown[cursor:])
+    rendered = "".join(output_parts).strip()
+    fallback_blocks: list[str] = []
+
+    for _, page, picture in picture_entries:
+        chart_block = inline_chart_markdown(page, picture, output_folder)
+
+        if not chart_block:
+            continue
+
+        identifier = chart_identifier(page, picture)
+
+        if identifier not in inline_chart_ids:
+            fallback_blocks.append(chart_block)
+
+    if fallback_blocks:
+        rendered = "\n\n".join(
+            [
+                rendered,
+                f"## {document_labels['charts_not_positioned']}",
+                *fallback_blocks,
+            ]
+        )
+
+    successful_chart_count = len(inline_chart_ids) + len(fallback_blocks)
+    metadata = {
+        "placement_method": "docling_image_placeholder_order",
+        "image_placeholders_found": len(matches),
+        "pictures_in_manifest": len(picture_entries),
+        "charts_available": successful_chart_count,
+        "charts_inserted_inline": len(inline_chart_ids),
+        "charts_appended_as_fallback": len(fallback_blocks),
+        "non_chart_placeholders_preserved": non_chart_placeholders_preserved,
+        "unmatched_image_placeholders": max(
+            len(matches) - len(picture_entries),
+            0,
+        ),
+        "pictures_without_placeholder": max(
+            len(picture_entries) - len(matches),
+            0,
+        ),
+    }
+
+    return rendered.strip() + "\n", metadata
 
 
 def run_finalize(args: argparse.Namespace) -> None:
@@ -2123,6 +3311,11 @@ def run_finalize(args: argparse.Namespace) -> None:
                 "chart_summary": read_optional_text(
                     chart_folder / "chart_summary.txt"
                 ),
+                "output_language": (
+                    metadata.get("output_language")
+                    if metadata
+                    else picture.get("output_language")
+                ),
                 "metadata": metadata,
             }
 
@@ -2138,24 +3331,36 @@ def run_finalize(args: argparse.Namespace) -> None:
             picture["granite_result"] = granite_result
 
     structured_forms = load_structured_forms(output_folder)
-    forms = structured_forms.get("forms", [])
+    forms = prepare_forms_for_finalize(
+        structured_forms.get("forms", []),
+        manifest,
+    )
+    structured_forms["forms"] = forms
     successful_forms = sum(form.get("status") == "success" for form in forms)
     partial_forms = sum(form.get("status") == "partial" for form in forms)
     charts_complete = completed_charts == manifest["chart_task_count"]
     forms_complete = all(form.get("status") == "success" for form in forms)
+    document_language_info = manifest.get("document_language", {})
+    document_output_language = normalized_output_language(
+        document_language_info.get("language")
+        if isinstance(document_language_info, dict)
+        else document_language_info
+    )
+    document_labels = DOCUMENT_MARKDOWN_LABELS[document_output_language]
 
     table_files = sorted((output_folder / "tables").glob("*.csv"))
     raw_document_markdown = (
         read_optional_text(output_folder / "document.md") or ""
     )
-    rendered_document_markdown, table_rendering = (
+    rendered_table_markdown, table_rendering = (
         replace_markdown_tables_with_html(
             raw_document_markdown,
             table_files,
+            document_output_language,
         )
     )
     (output_folder / "document_with_html_tables.md").write_text(
-        rendered_document_markdown,
+        rendered_table_markdown,
         encoding="utf-8",
     )
 
@@ -2166,20 +3371,47 @@ def run_finalize(args: argparse.Namespace) -> None:
         "table_rendering": table_rendering,
         "pipeline_complete": charts_complete and forms_complete,
     }
+
+    rendered_chart_markdown, chart_placement = (
+        place_chart_results_in_document(
+            rendered_table_markdown,
+            document_result,
+            output_folder,
+            document_output_language,
+        )
+    )
+    document_result["chart_placement"] = chart_placement
+
+    (output_folder / "document_with_inline_charts.md").write_text(
+        rendered_chart_markdown,
+        encoding="utf-8",
+    )
+
+    rendered_document_markdown, form_placement = (
+        place_form_results_in_document(
+            rendered_chart_markdown,
+            forms,
+            manifest,
+            output_folder,
+        )
+    )
+    document_result["form_placement"] = form_placement
     write_json(output_folder / "document_result.json", document_result)
 
+    (output_folder / "document_with_inline_forms.md").write_text(
+        rendered_document_markdown,
+        encoding="utf-8",
+    )
+
     markdown_parts = [
-        "# Final PDF Extraction Result",
+        f"# {document_labels['final_title']}",
         "",
-        f"**Source:** `{manifest['source_pdf']}`",
+        f"**{document_labels['source']}:** `{manifest['source_pdf']}`",
         "",
-        "## Extracted document",
+        f"## {document_labels['extracted_document']}",
         "",
         rendered_document_markdown,
     ]
-    append_readable_forms_section(markdown_parts, forms)
-    append_structured_forms_section(markdown_parts, forms)
-    append_charts_section(markdown_parts, document_result)
 
     (output_folder / "combined_result.md").write_text(
         "\n".join(markdown_parts).strip() + "\n",
@@ -2201,6 +3433,7 @@ def run_finalize(args: argparse.Namespace) -> None:
     summary = {
         "pipeline_version": PIPELINE_VERSION,
         "source_pdf": manifest["source_pdf"],
+        "document_language": manifest.get("document_language", {}),
         "pages": manifest["page_count"],
         "tables": manifest["table_count"],
         "table_display_format": table_rendering["display_format"],
@@ -2213,11 +3446,38 @@ def run_finalize(args: argparse.Namespace) -> None:
         "pictures": manifest["picture_count"],
         "charts_detected": manifest["chart_task_count"],
         "charts_completed": completed_charts,
+        "charts_inserted_inline": chart_placement[
+            "charts_inserted_inline"
+        ],
+        "chart_inline_fallbacks": chart_placement[
+            "charts_appended_as_fallback"
+        ],
+        "image_placeholders_found": chart_placement[
+            "image_placeholders_found"
+        ],
         "form_pages_structured": len(forms),
         "form_pages_successful": successful_forms,
         "form_pages_partial": partial_forms,
         "form_fields_extracted": form_fields_extracted,
         "readable_form_pages": readable_form_pages,
+        "forms_inserted_inline": form_placement[
+            "forms_inserted_inline"
+        ],
+        "forms_positioned_by_source_anchor": form_placement[
+            "forms_positioned_by_source_anchor"
+        ],
+        "form_page_fallbacks": form_placement[
+            "forms_positioned_by_page_fallback"
+        ],
+        "form_document_fallbacks": form_placement[
+            "forms_appended_as_document_fallback"
+        ],
+        "form_output_language_counts": dict(
+            Counter(
+                normalized_output_language(form.get("output_language"))
+                for form in forms
+            )
+        ),
         "native_widgets": manifest["widget_count"],
         "document_is_scanned_candidate": manifest[
             "document_is_scanned_candidate"

@@ -1,128 +1,1257 @@
-# Final PDF Extraction Pipeline
+# Project 2: PDF Text Extraction and Document Routing Pipeline
 
-This folder contains the cleaned final version of the Project 2 extraction
-pipeline. The complete Python logic is in one file:
+## 1. Project overview
 
-```text
-pipeline.py
-```
+Project 2 investigates how to extract reliable text and structured information
+from Government of Canada PDF records collected from WARC archives.
 
-The script is divided into four clearly marked stages because the project uses
-three different Conda environments.
+The main difficulty is that a file ending in `.pdf` can contain very different
+kinds of content:
 
-```text
-PDF
- ↓
-1. PyMuPDF inspection
-   - Reads native text
-   - Detects scan candidates
-   - Extracts interactive form widgets
- ↓
-2. Docling extraction
-   - Extracts normal text and OCR text
-   - Extracts tables to CSV
-   - Detects and crops pictures
-   - Classifies chart candidates
-   - Structures form content
- ↓
-3. Granite chart extraction
-   - Runs only on chart crops queued by Docling
-   - Produces chart CSV and a chart summary
- ↓
-4. Finalization
-   - Merges text, tables, forms, and charts
-   - Creates the final Markdown and JSON files
-   - Creates a compact runtime and completion summary
-```
+- Normal digital text
+- Image-only scanned pages
+- Digital or scanned tables
+- Interactive PDF forms
+- Flattened or scanned forms
+- Charts and graphs
+- Mixed pages containing paragraphs, tables, forms, and charts
+- Broken, misleading, or invisible text layers
+- Non-PDF payloads saved with a `.pdf` filename
 
-## Why one Python file still has several jobs
-
-The stages cannot all run in one Python process because their packages are in
-separate environments:
-
-| Stage | Environment |
-|---|---|
-| `inspect` | `canai-rag` |
-| `extract` | `canai-docling` |
-| `charts` | `canai-granite-v100` |
-| `finalize` | `canai-docling` |
-
-The imports for PyMuPDF, Docling, and Granite are placed inside their stage
-functions. This lets every environment use the same script without requiring
-all libraries to be installed together.
-
-## Main commands
-
-The SLURM scripts call these commands automatically:
-
-```bash
-python pipeline.py inspect \
-  --pdf input.pdf \
-  --output-folder outputs/final/example
-```
-
-```bash
-python pipeline.py extract \
-  --pdf input.pdf \
-  --output-folder outputs/final/example \
-  --inspection-json outputs/final/example/pymupdf_inspection.json \
-  --form-schema form_schema.json \
-  --languages eng fra
-```
-
-```bash
-python pipeline.py charts \
-  --tasks-jsonl outputs/final/example/chart_tasks.jsonl
-```
-
-```bash
-python pipeline.py finalize \
-  --output-folder outputs/final/example
-```
-
-## Normal submission
-
-From the project root:
-
-```bash
-bash slurm/final/submit_final_pipeline.sh \
-  data/document_routing_sample/pdfs/05_digital_mixed.pdf \
-  final_digital_mixed
-```
-
-An optional third argument supplies a schema for a known flattened form:
-
-```bash
-bash slurm/final/submit_final_pipeline.sh \
-  data/document_routing_sample/pdfs/03_scanned_form.pdf \
-  final_scanned_form \
-  scripts/text-extraction/document-routing/final/form_schema.json
-```
-
-Do not supply the synthetic schema for an unrelated real form. Without a
-schema, interactive forms are still extracted from widgets and flattened forms
-are preserved as generic partial candidates.
-
-The submission script creates three dependent jobs:
+The final design does not use one extractor for every document. It first
+inspects the PDF, then routes each type of content to the most suitable tool.
 
 ```text
-CPU extraction → GPU chart stage → finalization
+WARC record or local PDF
+        ↓
+Validate the actual payload type
+        ↓
+PyMuPDF inspection
+        ↓
+Docling layout, OCR, table, picture, and form processing
+        ↓
+Granite Vision only for chart crops
+        ↓
+Deterministic finalization
+        ↓
+Markdown, HTML tables, JSON, and compact run metadata
 ```
 
-The GPU stage exits immediately when no chart tasks were detected.
+The current consolidated pipeline is implemented in:
 
-## Important output files
+```text
+scripts/text-extraction/document-routing/final/pipeline.py
+```
+
+Its current version is:
+
+```text
+final-1.2
+```
+
+---
+
+## 2. Final routing design
+
+The final routing logic is:
+
+```text
+PDF page
+  ↓
+PyMuPDF native checks + Docling layout detection
+  ↓
+normal digital page
+  → native text from PyMuPDF and Docling
+
+normal scanned page
+  → Tesseract OCR through Docling
+
+digital interactive form
+  → exact PDF widget extraction with PyMuPDF
+
+scanned or flattened form
+  → generic structural form detection + OCR/Docling
+  → optional schema only for a known template
+
+table
+  → Docling TableFormer
+  → canonical CSV
+  → embedded HTML table for Markdown display
+
+chart
+  → Docling detection and crop
+  → Granite Vision chart extraction
+
+uncertain or unsupported content
+  → preserve available text and provenance
+  → mark the result for review rather than inventing content
+```
+
+The main decisions behind this design came from the experiments documented
+below.
+
+---
+
+# Part I — Experiment history
+
+## 3. Experiment 1: Understanding WARC files and collecting PDF samples
+
+### 3.1 Initial problem
+
+The source data was stored in compressed WARC archives. A WARC file is not a
+folder of PDFs. It is a container of captured web resources. One WARC archive
+can contain HTML, JSON, images, PDFs, redirects, metadata, and other payloads.
+
+The first task was therefore not to convert a WARC archive into a PDF. The task
+was to:
+
+```text
+Open each WARC archive
+        ↓
+Iterate through WARC records
+        ↓
+Inspect record metadata and payload bytes
+        ↓
+Identify likely PDF records
+        ↓
+Save the raw PDF payload
+```
+
+### 3.2 Early scripts
+
+The initial WARC work used scripts such as:
+
+```text
+pdf_extractor.py
+collect_pdf_samples.py
+```
+
+Their purposes were:
+
+- Extract one PDF from a WARC file for a basic proof of concept
+- Scan multiple WARC files
+- Save PDF candidates
+- Open candidates with PyMuPDF
+- Categorize samples as digital, scanned, rotated, multilingual, or
+  forms/tables
+- Reduce duplicated examples so the evaluation set remained manageable
+
+The existing `ssc-dsai-data-curation` WARC reader was also examined because it
+used layered content detection based on metadata and payload information.
+
+### 3.3 Result
+
+A curated set of real WARC-extracted PDF candidates was created under:
+
+```text
+samples/warc_pdf_samples/all/
+```
+
+The later pilot contained 29 original WARC records.
+
+### 3.4 Conclusion and decision
+
+The collection stage must preserve the original record provenance, but file
+extensions and HTTP metadata cannot be trusted by themselves. Actual payload
+bytes must also be inspected.
+
+The production boundary became:
+
+```text
+WARC preprocessing
+  → identify and validate the payload
+  → pass only a real PDF to the PDF pipeline
+```
+
+The PDF extraction pipeline should not be responsible for guessing every
+possible archive or container format.
+
+---
+
+## 4. Experiment 2: Baseline PyMuPDF extraction
+
+### 4.1 Goal
+
+PyMuPDF was tested as a fast native-text extractor before adding OCR or layout
+models.
+
+The baseline evaluation included synthetic documents representing:
+
+- Clean English digital text
+- Clean French digital text
+- Bilingual and multi-column text
+- Financial tables
+- Forms
+- Mixed layouts
+- Rotated text
+- A long 20-page report
+- Clean and degraded scans
+- A scanned table with checkboxes
+- Special characters and small print
+- A document with a misleading invisible text layer
+
+### 4.2 Results
+
+PyMuPDF performed well when a PDF had a clean embedded text layer:
+
+- English and French text were extracted well
+- Long digital reports were processed quickly
+- Rotated digital text could be recovered
+- Many special characters were preserved
+
+Important weaknesses were found:
+
+- Image-only scanned documents produced no useful text
+- Table structure was flattened into reading-order text
+- Form layout relationships were not always preserved
+- Multi-column content could be linearized incorrectly
+- PyMuPDF trusted embedded text even when it did not match the visible page
+
+The invisible-text-layer sample was especially important. PyMuPDF returned
+unrelated hidden text even though different content was visibly displayed.
+
+### 4.3 Conclusion and decision
+
+PyMuPDF was kept as the fast first inspection layer, but it was not selected as
+the complete extraction solution.
+
+```text
+Use PyMuPDF for:
+- native text signals
+- page count and geometry
+- interactive widgets
+- fast digital-page extraction
+
+Do not rely on PyMuPDF alone for:
+- scanned pages
+- complex layout
+- table structure
+- chart semantics
+- suspicious or invisible text layers
+```
+
+---
+
+## 5. Experiment 3: Hybrid PyMuPDF and Tesseract text extraction
+
+### 5.1 Goal
+
+The next experiment added page-level routing between PyMuPDF and Tesseract.
+
+### 5.2 Method
+
+For each page:
+
+```text
+Extract native text with PyMuPDF
+        ↓
+Count non-whitespace characters
+        ↓
+At least 20 characters?
+  ├── Yes → use PyMuPDF text
+  └── No  → render the page and run Tesseract OCR
+```
+
+The default settings were:
+
+```text
+Languages: eng+fra
+Rendering: 300 DPI
+Tesseract PSM: 3
+Native-text threshold: 20 characters
+```
+
+### 5.3 Parallel SLURM test
+
+The hybrid workflow used one array task per PDF.
+
+Small test:
+
+```bash
+mkdir -p logs/tesseract
+chmod +x slurm/run_tesseract_array.sh
+
+sbatch \
+  --array=0-1%2 \
+  slurm/run_tesseract_array.sh \
+  eng+fra \
+  300 \
+  2
+```
+
+Complete list:
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+
+PDF_LIST="scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt"
+NUM_PDFS=$(wc -l < "$PDF_LIST")
+LAST_INDEX=$((NUM_PDFS - 1))
+
+sbatch \
+  --array=0-${LAST_INDEX}%5 \
+  slurm/run_tesseract_array.sh \
+  eng+fra \
+  300
+```
+
+### 5.4 Result
+
+The hybrid method avoided OCR on pages with a usable native text layer while
+recovering text from obvious image-only pages.
+
+Its compact summary tracked:
+
+- PyMuPDF page count
+- Tesseract page count
+- OCR avoidance rate
+- Extracted character count
+- Runtime and seconds per page
+- Empty and failed pages
+
+### 5.5 Limitation
+
+A character threshold cannot detect every bad text layer. A page can contain
+more than 20 embedded characters and still have hidden or incorrect text.
+
+### 5.6 Conclusion and decision
+
+The threshold was retained as a useful scan-candidate signal, not as proof that
+the native text is correct. Layout analysis and later validation were still
+required.
+
+---
+
+## 6. Experiment 4: Controlled document-routing sample
+
+### 6.1 Goal
+
+Real PDFs are difficult to evaluate because their exact expected output is not
+always known. A controlled sample pack was created with five matched digital
+and scanned pairs:
+
+```text
+01_digital_text.pdf      01_scanned_text.pdf
+02_digital_table.pdf     02_scanned_table.pdf
+03_digital_form.pdf      03_scanned_form.pdf
+04_digital_chart.pdf     04_scanned_chart.pdf
+05_digital_mixed.pdf     05_scanned_mixed.pdf
+```
+
+The digital and scanned versions had the same visible information. The scanned
+versions were rasterized and contained no native text or interactive widgets.
+
+Ground truth was stored under:
+
+```text
+data/document_routing_sample/ground_truth/
+├── page_labels.csv
+├── expected_content.json
+└── verification_report.json
+```
+
+### 6.2 Decision
+
+All major extraction methods would first be validated on these controlled
+pairs before being applied to real WARC samples.
+
+---
+
+## 7. Environment and shared-cache decision
+
+### 7.1 Problem
+
+Installing Docling in the existing environment changed packages such as
+Transformers, Hugging Face Hub, and `fsspec`, which conflicted with existing
+DataTrove dependencies.
+
+### 7.2 Final environments
+
+```text
+canai-rag
+  → PyMuPDF, Tesseract-related tools, and existing Project 2 dependencies
+
+canai-docling
+  → Docling 2.115.0, layout models, TableFormer, and OCR processing
+
+canai-granite-v100
+  → PyTorch, Transformers, Granite Vision, and V100 GPU inference
+```
+
+The Granite environment uses `torch.float16` on V100 GPUs.
+
+The environments share the configured model cache through:
+
+```bash
+source "$HOME/shared_cache_env.sh"
+```
+
+The intended shared Hugging Face cache is:
+
+```text
+/gpfs/fs7/ssc/ssc_dsai/.cache/huggingface
+```
+
+### 7.3 Conclusion and decision
+
+The final workflow keeps the tools in separate environments and runs the same
+pipeline script in four separate stages. Heavy imports are performed lazily
+inside the stage that needs them.
+
+---
+
+## 8. Experiment 5: Digital table extraction with Docling
+
+### 8.1 Input
+
+```text
+02_digital_table.pdf
+```
+
+### 8.2 Method
+
+```text
+Docling layout detection
+        ↓
+TableFormer structure recognition
+        ↓
+CSV export
+```
+
+OCR was disabled because the PDF contained native text.
+
+### 8.3 Result
+
+```text
+Pages: 1
+Tables detected: 1
+Pictures detected: 0
+Runtime: 14.20 seconds
+```
+
+Manual verification found:
+
+```text
+Table detected correctly: Yes
+Rows and columns correct: Yes
+Cell values correct: Yes
+```
+
+### 8.4 Conclusion and decision
+
+Docling/TableFormer was selected for digital table detection and extraction.
+The structured CSV was more reliable than reading-order text.
+
+---
+
+## 9. Experiment 6: Scanned table extraction
+
+### 9.1 Input
+
+```text
+02_scanned_table.pdf
+```
+
+### 9.2 Method
+
+```text
+Tesseract full-page OCR
+        ↓
+Docling layout detection
+        ↓
+TableFormer reconstruction
+        ↓
+CSV export
+```
+
+The installed Docling version did not support the newer `OcrMode` example that
+was initially attempted. The compatible configuration was:
+
+```python
+TesseractCliOcrOptions(
+    lang=["eng", "fra"],
+    force_full_page_ocr=True,
+)
+```
+
+### 9.3 Result
+
+The scanned-table CSV was compared against the verified digital-table CSV.
+
+```text
+Tables detected: 1
+Cell exact-match rate: 1.0
+Accuracy: 100%
+OCR errors: 0
+Cell-placement errors: 0
+```
+
+### 9.4 Conclusion and decision
+
+Docling plus Tesseract was selected for clean scanned tables. The result also
+showed that tables should be retained in a structured format instead of only as
+plain text.
+
+---
+
+## 10. Experiment 7: Digital and scanned forms
+
+### 10.1 Digital form with standard Docling
+
+Input:
+
+```text
+03_digital_form.pdf
+```
+
+Docling recovered most visible words, but labels, values, and checkbox states
+were not connected correctly. The PDF stored labels, values, and widget objects
+in an order that did not match the visual layout.
+
+Result:
+
+```text
+Text recovery: mostly successful
+Structured field-value relationships: weak
+Checkbox semantics: weak
+```
+
+### 10.2 Scanned form with Docling and OCR
+
+Input:
+
+```text
+03_scanned_form.pdf
+```
+
+OCR read the visible page rather than the internal PDF object order. It
+preserved label-value order and checkbox markers such as:
+
+```text
+[x] Digital inclusion
+[ ] Environmental sustainability
+[x] Youth services
+```
+
+Result:
+
+```text
+Expected form values recovered: 10 of 10
+Accuracy: 100%
+```
+
+### 10.3 Digital interactive widgets with PyMuPDF
+
+PyMuPDF directly inspected the AcroForm widgets and extracted:
+
+- Field name
+- Field label
+- Field type
+- Field value
+- Checkbox state
+- Bounding box
+
+Result:
+
+```text
+Native widgets found: 10
+Correct fields: 10 of 10
+Accuracy: 100%
+```
+
+### 10.4 Conclusion and decision
+
+```text
+Digital interactive form
+  → PyMuPDF widgets
+
+Scanned or flattened form
+  → OCR + Docling
+```
+
+A form schema was later added for reconstructing one known flattened template,
+but it was made optional. A synthetic schema must never be applied to unrelated
+real WARC documents.
+
+The original form detector also used fixed terms such as `applicant`. This was
+rejected because arbitrary forms can use different terminology and languages.
+The final generic form detector instead uses layout signals:
+
+- Interactive widgets
+- Checkbox markers
+- Short `label: value` lines
+- Empty labelled fields
+- Fill-in lines
+- High short-line ratio
+- Low long-paragraph ratio
+
+Known schemas remain optional enhancements, not general form detection logic.
+
+---
+
+## 11. Experiment 8: Chart detection with Docling
+
+### 11.1 Goal
+
+The chart tests examined whether Docling could detect a chart region and
+recover its semantic values.
+
+### 11.2 Result
+
+Docling's picture classifier identified the synthetic chart crop with roughly
+99.8% chart-class confidence. The crop and classification were useful, but the
+normal document output did not reliably reconstruct the exact series values
+and relationships.
+
+### 11.3 Conclusion and decision
+
+Docling was kept as the chart detector and crop generator, but not as the final
+chart-value extractor.
+
+```text
+Docling
+  → detect picture
+  → classify chart candidate
+  → save crop
+```
+
+---
+
+## 12. Experiment 9: Granite Vision for chart semantics
+
+### 12.1 Method
+
+The detected chart crop was sent to Granite Vision using chart-specific tasks.
+The model produced:
+
+- Structured chart data
+- A natural-language chart summary
+
+### 12.2 Result
+
+On the controlled digital and scanned charts, Granite recovered the expected
+months and percentage values exactly. For example, the line chart values were:
+
+```text
+January   68%
+February  72%
+March     76%
+April     81%
+May       84%
+June      87%
+```
+
+### 12.3 Conclusion and decision
+
+Granite was selected as a specialized fallback only for Docling-detected chart
+crops.
+
+It is not run on every page. When `chart_tasks.jsonl` is empty, the GPU job exits
+immediately.
+
+A larger multimodal model such as Qwen could be tested later for especially
+uncertain pages, but it was not added to the production path.
+
+---
+
+## 13. Experiment 10: Unified MVP pipeline
+
+### 13.1 First integration
+
+The first integrated version used separate Python files:
+
+```text
+inspect_pdf.py
+process_docling.py
+process_charts.py
+finalize_output.py
+```
+
+and separate dependent SLURM jobs:
+
+```text
+CPU inspection/extraction
+        ↓
+GPU chart processing
+        ↓
+CPU finalization
+```
+
+It was tested on:
+
+```text
+05_digital_mixed.pdf
+05_scanned_mixed.pdf
+```
+
+Each mixed sample contained normal document text, one table, and one chart.
+
+### 13.2 Result
+
+The integration successfully created:
+
+- PyMuPDF inspection data
+- Docling Markdown and JSON
+- Table CSV files
+- Chart crops and Granite outputs
+- Form candidates
+- One combined Markdown file
+- One machine-readable document result
+- One compact run summary
+
+### 13.3 Form reconstruction patches
+
+The first MVP only marked unknown flattened forms as candidates. Additional
+form reconstruction work added:
+
+- Optional schema-based reconstruction for a known form
+- Readable form output
+- Structured JSON form output
+- Generic partial candidates when no schema matched
+
+### 13.4 Conclusion and decision
+
+The multi-script design worked, but it was harder to maintain. The logic was
+consolidated into one `pipeline.py` file with four subcommands while still
+using separate environments and jobs.
+
+---
+
+## 14. Experiment 11: Final consolidated pipeline
+
+The consolidated script introduced four commands:
+
+```text
+inspect
+extract
+charts
+finalize
+```
+
+### 14.1 `inspect`
+
+Runs in `canai-rag` and uses PyMuPDF to:
+
+- Validate that the PDF opens
+- Count pages
+- Extract native text signals
+- Identify scan candidates
+- Extract interactive form widgets
+
+### 14.2 `extract`
+
+Runs in `canai-docling` and uses Docling/Tesseract to:
+
+- Extract native and OCR text
+- Detect page layout
+- Export tables to CSV
+- Detect and crop pictures
+- Classify chart candidates
+- Generate `chart_tasks.jsonl`
+- Detect generic form candidates
+- Apply an optional known form schema
+
+### 14.3 `charts`
+
+Runs in `canai-granite-v100` and:
+
+- Loads Granite only when chart tasks exist
+- Processes chart crops
+- Writes chart data, summary, and runtime metadata
+
+### 14.4 `finalize`
+
+Runs in `canai-docling` and:
+
+- Merges all stage outputs
+- Writes `document_result.json`
+- Writes `combined_result.md`
+- Writes `run_summary.json`
+- Reports completion, routing, and runtime information
+
+### 14.5 Decision
+
+One readable Python entry point was easier to understand and audit, while four
+subcommands still respected the separate environment requirements.
+
+---
+
+## 15. Experiment 12: Real 29-record WARC pilot
+
+### 15.1 Pilot set
+
+The original list is stored in:
+
+```text
+data/warc_pilot/pdf_list.txt
+```
+
+It contains 29 original WARC record filenames.
+
+The validated direct-PDF list is stored in:
+
+```text
+data/warc_pilot/valid_pdf_list.txt
+```
+
+It contains 25 actual PDFs.
+
+### 15.2 Parallel design
+
+The pilot used three corresponding SLURM arrays:
+
+```text
+CPU array
+  inspect + extract
+        ↓ aftercorr
+GPU array
+  process charts for the matching PDF
+        ↓ aftercorr
+Finalize array
+  merge results for the matching PDF
+```
+
+Chosen maximum concurrency:
+
+```text
+CPU array:      16 tasks at once
+GPU array:       2 tasks at once
+Finalize array: 16 tasks at once
+```
+
+The CPU worker requested four CPUs per task. Sixteen simultaneous CPU tasks
+therefore matched the approved maximum of 64 requested CPUs.
+
+### 15.3 Result
+
+Twenty-five records were processed as direct PDFs. Four CPU tasks failed before
+Docling extraction because the files were not PDFs at all.
+
+The four records were:
+
+```text
+489f1884840f_warc_pdf_489f1884840f.pdf
+ba103a71469a_warc_pdf_ba103a71469a.pdf
+fdb848815937_warc_pdf_fdb848815937.pdf
+ff42c466f67d_warc_pdf_ff42c466f67d.pdf
+```
+
+Binary inspection showed:
+
+```text
+First bytes: 50 4b 03 04
+Signature:   PK
+Actual type: ZIP archive
+```
+
+Each ZIP contained or appeared to contain a PDF member. The failures were not
+OCR failures and were not damaged-PDF failures. They were input-type failures
+caused by ZIP archives saved with `.pdf` filenames.
+
+The corresponding GPU jobs remained pending as:
+
+```text
+DependencyNeverSatisfied
+```
+
+because their matching CPU tasks had failed.
+
+### 15.4 Uppercase extension issue
+
+An early valid-list generator used:
+
+```python
+glob("*.pdf")
+```
+
+Linux matching is case-sensitive, so it accidentally excluded:
+
+```text
+b38e8348eaa0_TP14636E.PDF
+ccd157753c16_TP13705F.PDF
+```
+
+The list temporarily contained 23 rather than 25 files.
+
+The corrected method reads every filename from the original 29-record manifest
+and checks the payload signature, independent of extension case.
+
+### 15.5 Conclusion and decision
+
+```text
+Original WARC records: 29
+Direct readable PDFs:  25
+ZIP container records:  4
+```
+
+The original 29-record manifest is retained for provenance. A separate
+25-record valid list is used for the PDF arrays.
+
+Future WARC preprocessing must use actual payload signatures, not only the
+filename or declared MIME type.
+
+The PDF pipeline should also record a structured `invalid_pdf` status rather
+than crashing when input validation fails.
+
+---
+
+## 16. Experiment 13: VLM verification of extracted tables
+
+### 16.1 Why it was tested
+
+In a real WARC PDF, table column labels appeared incorrect in the Markdown
+preview. The first assumption was that Docling/TableFormer had assigned labels
+to the wrong columns.
+
+A test was created that sent every Docling table crop to Granite twice:
+
+```text
+Table image → Granite HTML
+Table image → Granite JSON
+```
+
+The selected PDF was:
+
+```text
+344fcb320826_liberal_2009.pdf
+```
+
+Docling detected 18 tables.
+
+### 16.2 Runtime result
+
+After about ten minutes, only four tables had completed:
+
+```text
+HTML results:       4
+JSON results:       4
+Comparison reports: 4
+```
+
+This was approximately 2.5 minutes per table and suggested roughly 45 minutes
+for one 18-table PDF.
+
+### 16.3 Decision
+
+Automatic VLM table verification was rejected as too expensive for WARC-scale
+processing.
+
+A second idea was to make only one request per table:
+
+```text
+Table image + Docling CSV
+        ↓
+Granite returns corrected CSV
+```
+
+Before running this broadly, the CSV itself was inspected closely.
+
+---
+
+## 17. Experiment 14: Finding the real table problem
+
+### 17.1 CSV inspection
+
+The Docling CSV was accurate. For example:
+
+```csv
+,2009 $,2008 $
+Assets,,
+Current assets,,
+Cash and cash equivalents,"3,155,074","802,304"
+```
+
+A normal CSV parser also preserved the three columns correctly.
+
+### 17.2 Markdown rendering failure
+
+The pipe-style Markdown header was:
+
+```markdown
+|  | 2009 $ | 2008 $ |
+```
+
+In the VS Code Markdown preview, the dollar signs activated math processing.
+The sequence between the two dollar signs included the pipe separator:
+
+```text
+$ | 2008 $
+```
+
+The renderer therefore displayed `2009 $ | 2008 $` as one cell.
+
+Attempts to escape the dollar sign with:
+
+```text
+&#36;
+\$
+```
+
+still failed in that renderer.
+
+### 17.3 Working solution
+
+The CSV was converted to an HTML table embedded inside the Markdown file:
+
+```html
+<table>
+  <thead>
+    <tr>
+      <th></th>
+      <th>2009 &#36;</th>
+      <th>2008 &#36;</th>
+    </tr>
+  </thead>
+  ...
+</table>
+```
+
+This displayed all three columns correctly.
+
+### 17.4 Final conclusion and decision
+
+The extraction was correct. The visible error was caused by Markdown rendering,
+not TableFormer.
+
+The final table policy became:
+
+```text
+Docling CSV
+  → canonical structured table
+
+CSV-derived HTML
+  → stable human-readable display inside Markdown
+
+VLM table correction
+  → not used
+```
+
+The final pipeline now:
+
+1. Keeps every `tables/*.csv` file unchanged.
+2. Generates a matching `tables/*.html` file.
+3. Replaces Docling pipe tables with CSV-derived HTML in document order.
+4. Writes `document_with_html_tables.md`.
+5. Uses that corrected document in `combined_result.md`.
+6. Keeps the original `document.md` for debugging.
+
+---
+
+# Part II — Current production pipeline
+
+## 18. Current repository structure
+
+```text
+project2_pdf_extraction/
+├── data/
+│   ├── document_routing_sample/
+│   │   ├── pdfs/
+│   │   ├── ground_truth/
+│   │   └── form_schemas/
+│   │       └── community_innovation_grant.json
+│   └── warc_pilot/
+│       ├── pdf_list.txt
+│       └── valid_pdf_list.txt
+├── samples/
+│   └── warc_pdf_samples/
+│       ├── all/
+│       └── recovered_from_zip/
+├── scripts/
+│   └── text-extraction/
+│       ├── tesseract-hybrid/
+│       └── document-routing/
+│           └── final/
+│               ├── pipeline.py
+│               ├── README.md
+│               └── INSTALL_AND_TEST.md
+├── slurm/
+│   ├── final/
+│   │   ├── run_final_cpu.sh
+│   │   ├── run_final_gpu.sh
+│   │   ├── run_final_finalize.sh
+│   │   └── submit_final_pipeline.sh
+│   └── warc-pilot/
+│       ├── run_warc_pilot_cpu_array.sh
+│       ├── run_warc_pilot_gpu_array.sh
+│       ├── run_warc_pilot_finalize_array.sh
+│       ├── submit_warc_pilot_arrays.sh
+│       └── refinalize_warc_html.sh
+├── logs/
+└── outputs/
+```
+
+Generated outputs and logs should normally remain excluded from Git.
+
+---
+
+## 19. What each current file does
+
+### 19.1 Data and manifests
+
+#### `data/warc_pilot/pdf_list.txt`
+
+The immutable pilot manifest containing all 29 original WARC record filenames.
+It includes the four ZIP containers because they are part of the original
+sample and are important provenance findings.
+
+#### `data/warc_pilot/valid_pdf_list.txt`
+
+The 25 records whose payload bytes contain a valid PDF signature. This is the
+list used by the PDF job arrays.
+
+#### `data/document_routing_sample/ground_truth/*`
+
+Expected page routes, form fields, table values, chart values, and verification
+information for the synthetic matched samples.
+
+#### `data/document_routing_sample/form_schemas/community_innovation_grant.json`
+
+An optional synthetic example schema for reconstructing one known flattened
+form. It is not a universal form schema and must not be automatically applied
+to unrelated WARC PDFs.
+
+---
+
+### 19.2 Main Python pipeline
+
+#### `scripts/text-extraction/document-routing/final/pipeline.py`
+
+The complete production logic. It exposes four subcommands:
+
+```text
+inspect  → PyMuPDF
+extract  → Docling/Tesseract
+charts   → Granite Vision
+finalize → deterministic merge and HTML-table rendering
+```
+
+It also contains:
+
+- Widget normalization
+- Scan-candidate signals
+- Generic form-layout detection
+- Optional known-schema reconstruction
+- Table CSV export
+- CSV-to-embedded-HTML conversion
+- Markdown table replacement
+- Chart task creation and result merging
+- Output metadata and completion checks
+
+#### `scripts/text-extraction/document-routing/final/README.md`
+
+A shorter operational explanation of the current final pipeline.
+
+#### `scripts/text-extraction/document-routing/final/INSTALL_AND_TEST.md`
+
+Installation, syntax validation, and smoke-test commands.
+
+---
+
+### 19.3 Single-PDF SLURM scripts
+
+#### `slurm/final/run_final_cpu.sh`
+
+Runs on the standard CPU partition. It:
+
+1. Removes an old output folder for the same run name.
+2. Runs `inspect` with `canai-rag`.
+3. Runs `extract` with `canai-docling`.
+4. Passes the optional form schema only when one was supplied.
+
+Typical resources:
+
+```text
+Partition: standard
+Account: ssc_dsai
+CPUs: 4
+Memory: 16 GB
+```
+
+#### `slurm/final/run_final_gpu.sh`
+
+Runs on a V100 node. It:
+
+1. Checks `chart_tasks.jsonl`.
+2. Exits immediately when no charts exist.
+3. Runs `charts` using `canai-granite-v100` when chart tasks exist.
+
+The expected GPU allocation is:
+
+```text
+Partition: gpu_v100
+Account: ssc_dsai__gpu_v100
+GPU: 1 V100
+CPUs: 4
+```
+
+Check that the script uses the approved GPU account before submission.
+
+#### `slurm/final/run_final_finalize.sh`
+
+Runs the lightweight `finalize` stage on the CPU partition. It creates the final
+JSON and Markdown outputs, including HTML tables.
+
+#### `slurm/final/submit_final_pipeline.sh`
+
+User-facing wrapper for one PDF. It submits:
+
+```text
+CPU job
+  ↓ afterok
+GPU job
+  ↓ afterok
+Finalize job
+```
+
+It prints all job IDs and the output folder.
+
+---
+
+### 19.4 WARC pilot array scripts
+
+#### `slurm/warc-pilot/run_warc_pilot_cpu_array.sh`
+
+Reads one filename from the valid PDF list using `SLURM_ARRAY_TASK_ID`, builds a
+stable run name, and executes the single-PDF CPU worker.
+
+#### `slurm/warc-pilot/run_warc_pilot_gpu_array.sh`
+
+Processes the chart tasks for the corresponding PDF. It should use the same PDF
+list and run-name calculation as the CPU array.
+
+#### `slurm/warc-pilot/run_warc_pilot_finalize_array.sh`
+
+Finalizes the corresponding PDF after its GPU task finishes.
+
+#### `slurm/warc-pilot/submit_warc_pilot_arrays.sh`
+
+Submits all three arrays with matching indexes and bounded concurrency. It uses
+`aftercorr` so CPU task `N`, GPU task `N`, and finalize task `N` stay connected.
+
+#### `slurm/warc-pilot/refinalize_warc_html.sh`
+
+Re-runs only the lightweight finalization stage for completed outputs. It was
+added so table-display changes can be applied without repeating Docling, OCR,
+or Granite processing.
+
+---
+
+## 20. Main output files
+
+For one run:
 
 ```text
 outputs/final/<run-name>/
 ├── pymupdf_inspection.json
 ├── document.md
 ├── document.json
+├── document_with_html_tables.md
 ├── routing_manifest.json
 ├── chart_tasks.jsonl
 ├── document_result.json
 ├── combined_result.md
 ├── run_summary.json
+├── granite_runtime.json
 ├── pages/
 ├── forms/
 ├── tables/
@@ -130,26 +1259,610 @@ outputs/final/<run-name>/
 └── charts/
 ```
 
-The three most useful files are:
+### `pymupdf_inspection.json`
 
-- `combined_result.md`: readable combined result for review.
-- `document_result.json`: detailed machine-readable result with provenance.
-- `run_summary.json`: counts, runtimes, scan status, and completion status.
+Native text signals, scan candidates, page information, and widget counts.
 
-## Form schema note
+### `document.md`
 
-Interactive digital forms do not depend on `form_schema.json`; their values
-come directly from PyMuPDF widgets. The schema is used for a known flattened or
-scanned form where labels and values must be reconstructed from OCR text.
+Original Docling Markdown. It is preserved for comparison and debugging. Its
+pipe tables may render incorrectly in some Markdown viewers.
 
-For a different scanned form, create another schema rather than editing the
-pipeline logic. When no schema is supplied, the script keeps generic
-`Label: value` candidates and marks that form result as partial.
+### `document_with_html_tables.md`
 
-## Current limitation
+The Docling document with pipe-style tables replaced by HTML tables generated
+from the canonical CSV files. This file is useful when reviewing the corrected
+Docling document by itself.
 
-The validated synthetic PDFs contain one page each. The script stores a scan
-candidate decision for every page, but `force_full_page_ocr` is enabled only
-when every page in the document appears scanned. A real multi-page PDF that
-mixes digital and scanned pages should therefore be included in the next real
-Government of Canada evaluation phase.
+### `combined_result.md`
+
+The primary readable final result. It begins with
+`document_with_html_tables.md` and also includes routed form and chart results.
+
+### `document.json`
+
+Docling's machine-readable document representation.
+
+### `routing_manifest.json`
+
+The document-level routing record, including page count, detected tables,
+charts, forms, and task counts.
+
+### `chart_tasks.jsonl`
+
+One queued Granite task per chart crop. An empty file means the GPU stage can
+skip inference.
+
+### `document_result.json`
+
+The detailed merged machine-readable result, including forms, chart completion,
+table-rendering metadata, and pipeline completion status.
+
+### `run_summary.json`
+
+A compact summary for pilot analysis. It includes source name, pages, table and
+chart counts, processing status, and table HTML replacement counts.
+
+### `tables/*.csv`
+
+Canonical structured table data. These files should be treated as the source of
+truth for extracted table cells.
+
+### `tables/*.html`
+
+Human-readable display tables generated deterministically from the CSV files.
+
+### `forms/native_widgets.json`
+
+Exact interactive widget information extracted by PyMuPDF.
+
+### `forms/page_*_form.json`
+
+Structured form result for a page.
+
+### `forms/page_*_form_readable.txt`
+
+Readable reconstructed form output.
+
+### `charts/page_*_chart_*/`
+
+Chart crop results, data, summary, and Granite runtime metadata.
+
+---
+
+# Part III — Installation and execution
+
+## 21. Validate the current files
+
+From the project root:
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+```
+
+Validate Python:
+
+```bash
+DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+PIPELINE="scripts/text-extraction/document-routing/final/pipeline.py"
+
+"$DOCLING_PYTHON" -m py_compile "$PIPELINE"
+```
+
+A successful compile prints nothing.
+
+Validate the shell scripts:
+
+```bash
+for script in slurm/final/*.sh slurm/warc-pilot/*.sh
+do
+    echo "Checking $script"
+    bash -n "$script" || exit 1
+done
+```
+
+Check the pipeline version:
+
+```bash
+grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
+```
+
+Expected:
+
+```text
+PIPELINE_VERSION = "final-1.2"
+```
+
+---
+
+## 22. Run one PDF from scratch
+
+Example:
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+
+bash slurm/final/submit_final_pipeline.sh \
+  samples/warc_pdf_samples/all/344fcb320826_liberal_2009.pdf \
+  warc_test_344fcb320826_liberal_2009
+```
+
+The submission wrapper creates three dependent jobs and prints output similar
+to:
+
+```text
+CPU job:      <job-id>
+GPU job:      <job-id>
+Finalize job: <job-id>
+Output:       .../outputs/final/warc_test_344fcb320826_liberal_2009
+```
+
+### Run a known flattened form with a schema
+
+```bash
+bash slurm/final/submit_final_pipeline.sh \
+  data/document_routing_sample/pdfs/03_scanned_form.pdf \
+  smoke_final_scanned_form \
+  data/document_routing_sample/form_schemas/community_innovation_grant.json
+```
+
+Do not supply the schema for unrelated forms.
+
+### Monitor one submission
+
+```bash
+squeue -u "$USER" \
+  -o "%.18i %.26j %.12P %.3t %.10M %.6C %.30R"
+```
+
+After completion:
+
+```bash
+cat outputs/final/warc_test_344fcb320826_liberal_2009/run_summary.json
+code outputs/final/warc_test_344fcb320826_liberal_2009/combined_result.md
+```
+
+---
+
+## 23. Run each stage manually
+
+Set paths:
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+source "$HOME/shared_cache_env.sh"
+
+PROJECT_ROOT="$PWD"
+PIPELINE="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
+PDF="$PROJECT_ROOT/samples/warc_pdf_samples/all/344fcb320826_liberal_2009.pdf"
+RUN_NAME="manual_344fcb320826_liberal_2009"
+OUTPUT_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
+
+RAG_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-rag/bin/python"
+DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+GRANITE_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
+
+rm -rf "$OUTPUT_FOLDER"
+mkdir -p "$OUTPUT_FOLDER"
+```
+
+### Stage 1: inspect
+
+```bash
+"$RAG_PYTHON" "$PIPELINE" inspect \
+  --pdf "$PDF" \
+  --output-folder "$OUTPUT_FOLDER"
+```
+
+### Stage 2: extract
+
+```bash
+"$DOCLING_PYTHON" "$PIPELINE" extract \
+  --pdf "$PDF" \
+  --output-folder "$OUTPUT_FOLDER" \
+  --inspection-json "$OUTPUT_FOLDER/pymupdf_inspection.json" \
+  --languages eng fra
+```
+
+### Stage 3: charts
+
+Run this on a V100 allocation, not directly on the login node:
+
+```bash
+"$GRANITE_PYTHON" "$PIPELINE" charts \
+  --tasks-jsonl "$OUTPUT_FOLDER/chart_tasks.jsonl"
+```
+
+When there are no chart tasks, the stage exits successfully without loading
+Granite.
+
+### Stage 4: finalize
+
+```bash
+"$DOCLING_PYTHON" "$PIPELINE" finalize \
+  --output-folder "$OUTPUT_FOLDER"
+```
+
+The HTML table conversion occurs automatically during this final stage.
+
+---
+
+## 24. Rebuild the valid WARC PDF list
+
+This method preserves the original 29-record ordering and includes uppercase
+`.PDF` names.
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+
+python - <<'PY'
+from pathlib import Path
+
+pdf_root = Path("samples/warc_pdf_samples/all")
+original_list = Path("data/warc_pilot/pdf_list.txt")
+valid_list = Path("data/warc_pilot/valid_pdf_list.txt")
+
+names = [
+    line.strip()
+    for line in original_list.read_text(encoding="utf-8").splitlines()
+    if line.strip()
+]
+
+valid = []
+invalid = []
+missing = []
+
+for name in names:
+    path = pdf_root / name
+
+    if not path.is_file():
+        missing.append(name)
+        continue
+
+    with path.open("rb") as file:
+        beginning = file.read(1024)
+
+    if b"%PDF-" in beginning:
+        valid.append(name)
+    else:
+        invalid.append(name)
+
+valid_list.write_text(
+    "\n".join(valid) + "\n",
+    encoding="utf-8",
+)
+
+print("Original WARC records:", len(names))
+print("Valid direct PDFs:", len(valid))
+print("Non-PDF payloads:", len(invalid))
+print("Missing files:", len(missing))
+
+print("\nNon-PDF payloads:")
+for name in invalid:
+    print("  ", name)
+
+print("\nMissing files:")
+for name in missing:
+    print("  ", name)
+PY
+```
+
+Expected:
+
+```text
+Original WARC records: 29
+Valid direct PDFs: 25
+Non-PDF payloads: 4
+Missing files: 0
+```
+
+---
+
+## 25. Submit the WARC pilot arrays
+
+### 25.1 Normal wrapper command
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+
+PDF_LIST="$PWD/data/warc_pilot/valid_pdf_list.txt" \
+  bash slurm/warc-pilot/submit_warc_pilot_arrays.sh
+```
+
+The wrapper should print three array job IDs.
+
+### 25.2 Equivalent low-level submission logic
+
+The submission wrapper is conceptually equivalent to:
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+
+PROJECT_ROOT="$PWD"
+PDF_LIST="$PROJECT_ROOT/data/warc_pilot/valid_pdf_list.txt"
+NUM_PDFS=$(wc -l < "$PDF_LIST")
+LAST_INDEX=$((NUM_PDFS - 1))
+
+CPU_JOB=$(
+  sbatch --parsable \
+    --array=0-${LAST_INDEX}%16 \
+    --export=ALL,PDF_LIST="$PDF_LIST" \
+    "$PROJECT_ROOT/slurm/warc-pilot/run_warc_pilot_cpu_array.sh"
+)
+
+GPU_JOB=$(
+  sbatch --parsable \
+    --array=0-${LAST_INDEX}%2 \
+    --dependency="aftercorr:$CPU_JOB" \
+    --export=ALL,PDF_LIST="$PDF_LIST" \
+    "$PROJECT_ROOT/slurm/warc-pilot/run_warc_pilot_gpu_array.sh"
+)
+
+FINAL_JOB=$(
+  sbatch --parsable \
+    --array=0-${LAST_INDEX}%16 \
+    --dependency="aftercorr:$GPU_JOB" \
+    --export=ALL,PDF_LIST="$PDF_LIST" \
+    "$PROJECT_ROOT/slurm/warc-pilot/run_warc_pilot_finalize_array.sh"
+)
+
+printf 'CPU array:      %s\n' "$CPU_JOB"
+printf 'GPU array:      %s\n' "$GPU_JOB"
+printf 'Finalize array: %s\n' "$FINAL_JOB"
+```
+
+`aftercorr` links matching array indexes. For example:
+
+```text
+CPU task 7 → GPU task 7 → finalize task 7
+```
+
+When CPU task 7 fails, GPU task 7 becomes
+`DependencyNeverSatisfied`; unrelated indexes can still complete.
+
+### 25.3 Monitor arrays
+
+```bash
+squeue -u "$USER" \
+  -o "%.18i %.26j %.12P %.3t %.10M %.6C %.30R"
+```
+
+Accounting view:
+
+```bash
+sacct --starttime today \
+  --format=JobID%20,JobName%26,Partition,State%22,ExitCode,Elapsed,AllocCPUS,NodeList
+```
+
+Logs:
+
+```bash
+find logs/warc-pilot -maxdepth 1 -type f | sort
+```
+
+---
+
+## 26. Re-finalize existing results after a display-only change
+
+The HTML-table update does not require rerunning OCR, Docling, or Granite when
+CSV outputs already exist.
+
+Submit the helper job:
+
+```bash
+sbatch slurm/warc-pilot/refinalize_warc_html.sh
+```
+
+Or run finalization directly for one folder:
+
+```bash
+DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+RUN_FOLDER="outputs/final/<existing-run-name>"
+
+"$DOCLING_PYTHON" \
+  scripts/text-extraction/document-routing/final/pipeline.py \
+  finalize \
+  --output-folder "$RUN_FOLDER"
+```
+
+This regenerates:
+
+```text
+tables/*.html
+document_with_html_tables.md
+document_result.json
+combined_result.md
+run_summary.json
+```
+
+It preserves the original extraction files, including `document.md` and the
+canonical CSV tables.
+
+---
+
+## 27. Validate regenerated HTML table outputs
+
+```bash
+python - <<'PY'
+import json
+from pathlib import Path
+
+for folder in sorted(Path("outputs/final").glob("warc_pilot_*")):
+    summary_path = folder / "run_summary.json"
+    result_path = folder / "document_result.json"
+    rendered_path = folder / "document_with_html_tables.md"
+
+    if not all(path.is_file() for path in (
+        summary_path,
+        result_path,
+        rendered_path,
+    )):
+        continue
+
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    rendering = result.get("table_rendering", {})
+
+    print(
+        folder.name,
+        "tables=", summary.get("tables", 0),
+        "replaced=", rendering.get(
+            "html_tables_replaced_in_document", 0
+        ),
+        "fallback=", rendering.get(
+            "html_tables_appended_as_fallback", 0
+        ),
+        "unmatched=", rendering.get(
+            "unmatched_markdown_table_blocks", 0
+        ),
+    )
+PY
+```
+
+For the Liberal 2009 test, the expected table count was 18. A clean result
+should have all 18 replaced and no fallback tables.
+
+---
+
+# Part IV — Final conclusions
+
+## 28. What worked best
+
+### Native digital text
+
+```text
+PyMuPDF + Docling
+```
+
+### Scanned text
+
+```text
+Tesseract OCR through Docling
+```
+
+### Digital interactive forms
+
+```text
+PyMuPDF widgets
+```
+
+### Scanned or flattened forms
+
+```text
+Docling OCR + generic structural detection
++ optional schema for a known template
+```
+
+### Tables
+
+```text
+Docling/TableFormer → canonical CSV
+CSV → deterministic embedded HTML for Markdown
+```
+
+### Charts
+
+```text
+Docling detection/crop → Granite Vision
+```
+
+### Large batches
+
+```text
+Corresponding CPU, GPU, and finalize SLURM arrays
+with bounded concurrency
+```
+
+---
+
+## 29. Approaches that were rejected or limited
+
+### PyMuPDF as the only extractor
+
+Rejected because it cannot OCR scans and can trust misleading hidden text.
+
+### Standard Docling output for interactive digital forms
+
+Rejected for structured form extraction because widget relationships and
+checkbox states were weaker than direct PyMuPDF widget access.
+
+### Fixed vocabulary for arbitrary form detection
+
+Rejected because real forms can use different field names, languages, and
+terminology.
+
+### Docling alone for chart values
+
+Limited to detection and cropping because semantic value relationships were not
+reliably reconstructed.
+
+### VLM verification for every table
+
+Rejected because the observed cost was approximately 2.5 minutes per table in
+the first test.
+
+### Pipe-style Markdown as the authoritative table format
+
+Rejected because Markdown rendering extensions could combine correct columns.
+CSV is now authoritative and HTML is used for display.
+
+### Trusting `.pdf` extensions
+
+Rejected after four WARC records were found to be ZIP archives.
+
+---
+
+## 30. Current limitations and future work
+
+The pipeline has been validated on controlled samples and a small real WARC
+pilot, but additional evaluation is still needed for:
+
+- Low-resolution and heavily degraded scans
+- Skewed or rotated scanned tables
+- Borderless tables
+- Complex merged headers
+- Tables spanning several pages
+- Handwritten fields
+- Stamps and signatures
+- Bilingual forms with unusual layouts
+- PDFs containing mixed digital and scanned pages
+- Bad but non-empty native text layers
+- Multiple PDFs inside one ZIP record
+- Archive members whose extension is not `.pdf` but whose bytes are PDF
+- Production-scale compact JSONL output and temporary-workspace cleanup
+
+The production WARC design should eventually write one compact record per PDF
+into compressed JSONL shards while retaining source provenance:
+
+- Original WARC record identifier
+- Original URI and MIME metadata
+- Detected payload signature
+- Archive member name when applicable
+- Extracted PDF hash
+- Page text and structured content
+- Routing methods
+- Errors and runtime metrics
+
+During the current pilot, detailed per-PDF folders should remain available for
+manual review because `pipeline_complete: true` means the stages completed; it
+does not prove that every extracted value is accurate.
+
+---
+
+## 31. Final mental model
+
+```text
+First validate what the file actually is.
+        ↓
+Use PyMuPDF for fast native signals and interactive widgets.
+        ↓
+Use Docling for layout, OCR, tables, pictures, and document structure.
+        ↓
+Use Granite only where visual semantics are necessary: charts.
+        ↓
+Keep tables as CSV and render them deterministically as HTML.
+        ↓
+Use SLURM dependencies and arrays to separate environments and run PDFs in parallel.
+        ↓
+Preserve provenance and uncertainty instead of silently guessing.
+```
