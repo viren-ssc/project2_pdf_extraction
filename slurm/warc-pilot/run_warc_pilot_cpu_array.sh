@@ -15,6 +15,14 @@
 
 set -euo pipefail
 
+THREADS="${SLURM_CPUS_PER_TASK:-1}"
+
+export OMP_NUM_THREADS="$THREADS"
+export MKL_NUM_THREADS="$THREADS"
+export OPENBLAS_NUM_THREADS="$THREADS"
+export NUMEXPR_NUM_THREADS="$THREADS"
+
+
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 PDF_ROOT="$PROJECT_ROOT/samples/warc_pdf_samples/all"
 PDF_LIST="${PDF_LIST:-$PROJECT_ROOT/data/warc_pilot/pdf_list.txt}"
@@ -51,8 +59,11 @@ if [[ -z "$SAFE_STEM" ]]; then
     SAFE_STEM="pdf"
 fi
 
+RUN_PREFIX="${RUN_PREFIX:-warc_pilot}"
+
 RUN_NAME="$(
-    printf 'warc_pilot_%03d_%s' \
+    printf '%s_%03d_%s' \
+        "$RUN_PREFIX" \
       "$SAMPLE_NUMBER" \
       "$SAFE_STEM"
 )"
