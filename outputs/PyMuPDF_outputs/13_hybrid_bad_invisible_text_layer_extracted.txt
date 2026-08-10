@@ -1,5 +1,0 @@
-Annual cafeteria menu
-Monday: soup and sandwich
-Tuesday: pasta
-Wednesday: salad
-Reference code FOOD-991

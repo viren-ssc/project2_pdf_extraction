@@ -1,0 +1,23 @@
+logs/
+# Generated pipeline outputs
+outputs/*
+!outputs/.gitkeep
+
+# Archived and experimental generated outputs
+archive/**/outputs/
+experiments/**/outputs/
+
+# SLURM logs
+logs/
+*.out
+*.err
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Python cache
+__pycache__/
+*.pyc
+*.out
+*.err
