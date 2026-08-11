@@ -452,6 +452,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=20,
         help="Pages below this non-space character count are scan candidates.",
     )
+    inspect_parser.add_argument(
+        "--max-pages",
+        type=int,
+        default=None,
+        help="Optional safety limit checked before inspecting page content.",
+    )
 
     extract_parser = subparsers.add_parser(
         "extract",
@@ -572,6 +578,11 @@ def compact_character_count(text: str) -> int:
 def run_inspection(args: argparse.Namespace) -> None:
     """Inspect native PDF signals before the heavier Docling stage."""
 
+    max_pages = getattr(args, "max_pages", None)
+
+    if max_pages is not None and max_pages < 1:
+        raise ValueError("--max-pages must be at least one.")
+
     # PyMuPDF changed its import name over time. Supporting both names keeps
     # this script compatible with the existing canai-rag environment.
     try:
@@ -593,6 +604,11 @@ def run_inspection(args: argparse.Namespace) -> None:
     start_time = time.perf_counter()
 
     with pymupdf.open(pdf_path) as document:
+        if max_pages is not None and len(document) > max_pages:
+            raise RuntimeError(
+                f"PDF has {len(document)} pages; limit is {max_pages}."
+            )
+
         for page_index, page in enumerate(document):
             page_number = page_index + 1
             native_text = page.get_text("text")

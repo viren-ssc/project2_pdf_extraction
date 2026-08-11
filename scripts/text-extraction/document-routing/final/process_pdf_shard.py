@@ -6,7 +6,6 @@ import argparse
 import gc
 import json
 import re
-import shutil
 import subprocess
 import time
 from dataclasses import dataclass
@@ -57,7 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-pages-per-converter", type=int, default=500)
     parser.add_argument("--max-file-size", type=int, default=100 * 1024 * 1024)
     parser.add_argument("--max-num-pages", type=int, default=500)
-    parser.add_argument("--max-rss-mb", type=int, default=6500)
+    parser.add_argument("--rss-warning-mb", type=int, default=6500)
+    parser.add_argument("--inspection-timeout-seconds", type=int, default=600)
+    parser.add_argument("--finalize-chartless", action="store_true")
     return parser
 
 
@@ -112,8 +113,11 @@ def validate_limits(args: argparse.Namespace) -> None:
         if value < 1:
             raise ValueError(f"{option} must be at least one.")
 
-    if args.max_rss_mb < 0:
-        raise ValueError("--max-rss-mb cannot be negative.")
+    if args.rss_warning_mb < 0:
+        raise ValueError("--rss-warning-mb cannot be negative.")
+
+    if args.inspection_timeout_seconds < 1:
+        raise ValueError("--inspection-timeout-seconds must be at least one.")
 
 
 def resolve_pdf(pdf_root: Path, entry: str) -> Path:
@@ -136,16 +140,23 @@ def inspect_pdf(
     output_root: Path,
 ) -> PdfWorkItem:
     pdf_path = resolve_pdf(pdf_root, entry)
+
+    if pdf_path.stat().st_size > args.max_file_size:
+        raise RuntimeError(
+            f"PDF exceeds the {args.max_file_size}-byte file-size limit."
+        )
+
     run_name = f"{args.run_prefix}_{item_index + 1:06d}_{safe_stem(entry)}"
     output_folder = (output_root / run_name).resolve()
 
     if output_folder.parent != output_root:
         raise ValueError(f"Output path escapes the expected root: {output_folder}")
 
-    # Benchmark runs use distinct prefixes. Clearing only this validated run
-    # folder prevents stale artifacts from being counted as fresh output.
     if output_folder.exists():
-        shutil.rmtree(output_folder)
+        raise FileExistsError(
+            f"Output folder already exists: {output_folder}. "
+            "Use a new run prefix or move the previous benchmark output."
+        )
 
     output_folder.mkdir(parents=True)
     command = [
@@ -156,10 +167,31 @@ def inspect_pdf(
         str(pdf_path),
         "--output-folder",
         str(output_folder),
+        "--max-pages",
+        str(args.max_num_pages),
     ]
-    subprocess.run(command, check=True)
-    inspection_path = output_folder / "pymupdf_inspection.json"
-    inspection = pipeline.read_json(inspection_path)
+
+    try:
+        subprocess.run(
+            command,
+            check=True,
+            timeout=args.inspection_timeout_seconds,
+        )
+        inspection_path = output_folder / "pymupdf_inspection.json"
+        inspection = pipeline.read_json(inspection_path)
+    except Exception as error:
+        write_json(
+            output_folder / "worker_result.json",
+            {
+                "list_index": item_index,
+                "manifest_entry": entry,
+                "status": "failure",
+                "failed_stage": "inspection",
+                "error": str(error),
+            },
+        )
+        raise
+
     return PdfWorkItem(item_index, pdf_path, output_folder, inspection)
 
 
@@ -198,10 +230,26 @@ def peak_rss_mb() -> float:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
 
 
-def conversion_succeeded(result: Any) -> bool:
-    status = str(getattr(result, "status", "")).lower()
-    document = getattr(result, "document", None)
-    return document is not None and "failure" not in status
+def normalized_conversion_status(result: Any) -> str:
+    status = getattr(result, "status", "")
+    value = getattr(status, "value", status)
+    normalized = str(value).strip().lower().replace(" ", "_")
+    return normalized.rsplit(".", maxsplit=1)[-1]
+
+
+def conversion_outcome(result: Any) -> str:
+    status = normalized_conversion_status(result)
+
+    if status == "success" and getattr(result, "document", None) is not None:
+        return "success"
+
+    if (
+        status == "partial_success"
+        and getattr(result, "document", None) is not None
+    ):
+        return "partial_success"
+
+    return "failure"
 
 
 def record_failure(
@@ -222,10 +270,12 @@ def record_failure(
     worker_results.append(result)
 
 
-def save_success(
+def save_conversion_result(
     item: PdfWorkItem,
     conversion_result: Any,
     conversion_seconds: float,
+    outcome: str,
+    args: argparse.Namespace,
     worker_results: list[dict[str, Any]],
 ) -> None:
     pipeline.save_docling_conversion_result(
@@ -237,9 +287,10 @@ def save_success(
     )
     pipeline.run_form_processing(item.output_folder, schema_path=None)
     chart_tasks_path = item.output_folder / "chart_tasks.jsonl"
-    chartless_finalized = not chart_tasks_path.read_text(
+    chartless = not chart_tasks_path.read_text(
         encoding="utf-8"
     ).strip()
+    chartless_finalized = chartless and args.finalize_chartless
 
     if chartless_finalized:
         pipeline.run_finalize(
@@ -250,7 +301,11 @@ def save_success(
         "list_index": item.list_index,
         "source_pdf": str(item.pdf_path),
         "output_folder": str(item.output_folder),
-        "status": "success",
+        "status": outcome,
+        "conversion_status": normalized_conversion_status(conversion_result),
+        "conversion_errors": pipeline.serialize_docling_value(
+            getattr(conversion_result, "errors", [])
+        ),
         "pages": item.page_count,
         "force_full_page_ocr": item.force_full_page_ocr,
         "docling_conversion_seconds": round(conversion_seconds, 4),
@@ -289,16 +344,20 @@ def process_batch(
             conversion_result = next(iterator)
             conversion_seconds = time.perf_counter() - conversion_started
 
-            if not conversion_succeeded(conversion_result):
+            outcome = conversion_outcome(conversion_result)
+
+            if outcome == "failure":
                 errors = pipeline.serialize_docling_value(
                     getattr(conversion_result, "errors", [])
                 )
                 raise RuntimeError(f"Docling conversion failed: {errors}")
 
-            save_success(
+            save_conversion_result(
                 item,
                 conversion_result,
                 conversion_seconds,
+                outcome,
+                args,
                 worker_results,
             )
         except StopIteration:
@@ -335,8 +394,8 @@ def process_batch(
         ),
         "elapsed_seconds": round(time.perf_counter() - batch_started, 4),
         "peak_rss_mb": round(peak_rss_mb(), 2),
-        "memory_threshold_exceeded": bool(
-            args.max_rss_mb and peak_rss_mb() >= args.max_rss_mb
+        "rss_warning_exceeded": bool(
+            args.rss_warning_mb and peak_rss_mb() >= args.rss_warning_mb
         ),
     }
     del iterator, converter
@@ -413,17 +472,19 @@ def main() -> None:
                             worker_results,
                         )
 
-            if args.max_rss_mb and peak_rss_mb() >= args.max_rss_mb:
-                gc.collect()
-
     success_count = sum(
         result.get("status") == "success" for result in worker_results
+    )
+    partial_count = sum(
+        result.get("status") == "partial_success"
+        for result in worker_results
     )
     summary = {
         "shard_index": args.shard_index,
         "shard_size": len(shard_entries),
         "successful_pdfs": success_count,
-        "failed_pdfs": len(worker_results) - success_count,
+        "partial_pdfs": partial_count,
+        "failed_pdfs": len(worker_results) - success_count - partial_count,
         "elapsed_seconds": round(time.perf_counter() - worker_started, 4),
         "peak_rss_mb": round(peak_rss_mb(), 2),
         "converter_batches": batches,

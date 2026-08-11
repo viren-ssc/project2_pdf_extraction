@@ -24,7 +24,10 @@ OUTPUT_ROOT="${OUTPUT_ROOT:-$PROJECT_ROOT/outputs/final}"
 RUN_PREFIX="${RUN_PREFIX:-persistent_docling}"
 MAX_DOCUMENTS_PER_CONVERTER="${MAX_DOCUMENTS_PER_CONVERTER:-25}"
 MAX_PAGES_PER_CONVERTER="${MAX_PAGES_PER_CONVERTER:-500}"
-MAX_RSS_MB="${MAX_RSS_MB:-6500}"
+MAX_FILE_SIZE="${MAX_FILE_SIZE:-104857600}"
+MAX_NUM_PAGES="${MAX_NUM_PAGES:-500}"
+RSS_WARNING_MB="${RSS_WARNING_MB:-6500}"
+INSPECTION_TIMEOUT_SECONDS="${INSPECTION_TIMEOUT_SECONDS:-600}"
 
 WORKER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/process_pdf_shard.py"
 RAG_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-rag/bin/python"
@@ -58,4 +61,7 @@ done
     --run-prefix "$RUN_PREFIX" \
     --max-documents-per-converter "$MAX_DOCUMENTS_PER_CONVERTER" \
     --max-pages-per-converter "$MAX_PAGES_PER_CONVERTER" \
-    --max-rss-mb "$MAX_RSS_MB"
+    --max-file-size "$MAX_FILE_SIZE" \
+    --max-num-pages "$MAX_NUM_PAGES" \
+    --rss-warning-mb "$RSS_WARNING_MB" \
+    --inspection-timeout-seconds "$INSPECTION_TIMEOUT_SECONDS"

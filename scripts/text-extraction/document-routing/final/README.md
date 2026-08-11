@@ -1342,8 +1342,15 @@ Validate Python:
 ```bash
 DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
 PIPELINE="scripts/text-extraction/document-routing/final/pipeline.py"
+SHARD_WORKER="scripts/text-extraction/document-routing/final/process_pdf_shard.py"
+SHARD_TEST="scripts/text-extraction/document-routing/final/test_process_pdf_shard.py"
+BENCHMARK_VALIDATOR="scripts/text-extraction/document-routing/final/validate_benchmark_manifest.py"
 
-"$DOCLING_PYTHON" -m py_compile "$PIPELINE"
+"$DOCLING_PYTHON" -m py_compile \
+    "$PIPELINE" \
+    "$SHARD_WORKER" \
+    "$BENCHMARK_VALIDATOR"
+"$DOCLING_PYTHON" "$SHARD_TEST"
 ```
 
 A successful compile prints nothing.
@@ -1351,7 +1358,7 @@ A successful compile prints nothing.
 Validate the shell scripts:
 
 ```bash
-for script in slurm/final/*.sh slurm/warc-pilot/*.sh
+for script in slurm/final/*.sh slurm/warc-pilot/*.sh slurm/benchmarks/*.sh
 do
     echo "Checking $script"
     bash -n "$script" || exit 1
@@ -1816,11 +1823,16 @@ a converter with forced full-page OCR. Other PDFs use a converter without that
 option. This preserves the current routing behavior while allowing each group
 to use `DocumentConverter.convert_all()`.
 
-Each PDF retains its own output folder and `worker_result.json`. A failed
-inspection, conversion, or output step is recorded for that PDF without
-discarding successful results from the same shard. Chartless PDFs are finalized
-inside the persistent process. PDFs with chart tasks retain their queue for the
-existing Granite stage.
+Each successfully inspected PDF retains its own output folder and
+`worker_result.json`. Inspection failures are retained in the shard summary and
+also receive a per-PDF result when the output folder was safely created. A
+failed inspection, conversion, or output step does not discard successful
+results from the same shard.
+
+The worker can finalize chartless PDFs inside the persistent process when
+`--finalize-chartless` is supplied. The A/B benchmark deliberately leaves this
+option disabled so both arms stop after extraction and form processing. PDFs
+with chart tasks retain their queue for the existing Granite stage.
 
 After pushing this branch and pulling it on the cluster, submit the comparison
 with:
@@ -1830,6 +1842,7 @@ cd ~/canai_projects/project2_pdf_extraction
 
 PDF_LIST="$PWD/data/warc_pilot/valid_pdf_list.txt" \
 SHARD_SIZE=20 \
+BENCHMARK_RUN_ID=pilot_2026_08_11 \
 bash slurm/benchmarks/submit_persistent_docling_benchmark.sh
 ```
 
@@ -1839,10 +1852,16 @@ throughput test needs at least `SHARD_SIZE * 12` PDFs. The 25-PDF WARC pilot is
 still useful as a correctness and model-initialization smoke test, but it cannot
 fill the complete CPU budget with 20-PDF shards.
 
+`BENCHMARK_RUN_ID` is required and must be unique. It is added to both output
+prefixes. Before submitting either array, the script rejects output collisions,
+non-LF or whitespace-padded manifest entries, and PDFs outside the shared file
+and page limits. This prevents a repeated command from overwriting only one arm
+of an earlier comparison.
+
 Worker summaries are written under:
 
 ```text
-outputs/final/worker-summaries/docling_persistent_shard_*.json
+outputs/final/worker-summaries/docling_persistent_<run-id>_shard_*.json
 ```
 
 Before accepting the optimization, compare the same PDFs for:
@@ -1852,7 +1871,7 @@ Before accepting the optimization, compare the same PDFs for:
 - Success and empty-output rates
 - Total elapsed time and PDFs per hour at the same CPU budget
 - Docling conversion time per PDF
-- Peak resident memory and out-of-memory failures
+- Peak resident memory, RSS warnings, and out-of-memory failures
 
 The optimization is successful only if the persistent run preserves per-PDF
 outputs within expected nondeterminism and improves whole-cluster throughput.
