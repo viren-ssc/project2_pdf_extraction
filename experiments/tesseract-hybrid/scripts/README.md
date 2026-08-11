@@ -1,5 +1,10 @@
 # Hybrid PyMuPDF–Tesseract Text Extraction
 
+> Historical baseline: this experiment predates the active Docling-based
+> `final-1.5` pipeline. It is retained for method comparison and should not be
+> used as the production extraction entry point. Current production commands
+> are documented in the repository root README.
+
 This folder contains the hybrid PDF text-extraction workflow used for Project 2.
 
 The Python script processes one PDF at a time:

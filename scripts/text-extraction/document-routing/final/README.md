@@ -46,7 +46,7 @@ scripts/text-extraction/document-routing/final/pipeline.py
 Its current version is:
 
 ```text
-final-1.2
+final-1.5
 ```
 
 ---
@@ -1046,24 +1046,27 @@ project2_pdf_extraction/
 ├── data/
 │   ├── document_routing_sample/
 │   │   ├── pdfs/
-│   │   ├── ground_truth/
-│   │   └── form_schemas/
-│   │       └── community_innovation_grant.json
+│   │   └── ground_truth/
 │   └── warc_pilot/
 │       ├── pdf_list.txt
+│       ├── recovered_pdf_list.txt
 │       └── valid_pdf_list.txt
 ├── samples/
 │   └── warc_pdf_samples/
 │       ├── all/
 │       └── recovered_from_zip/
 ├── scripts/
+│   ├── evaluation/
+│   ├── warc-extraction/
 │   └── text-extraction/
-│       ├── tesseract-hybrid/
 │       └── document-routing/
+│           ├── unified/
 │           └── final/
 │               ├── pipeline.py
 │               ├── README.md
-│               └── INSTALL_AND_TEST.md
+│               └── validate_pdf_manifest.py
+├── experiments/
+│   └── tesseract-hybrid/
 ├── slurm/
 │   ├── final/
 │   │   ├── run_final_cpu.sh
@@ -1104,14 +1107,6 @@ list used by the PDF job arrays.
 Expected page routes, form fields, table values, chart values, and verification
 information for the synthetic matched samples.
 
-#### `data/document_routing_sample/form_schemas/community_innovation_grant.json`
-
-An optional synthetic example schema for reconstructing one known flattened
-form. It is not a universal form schema and must not be automatically applied
-to unrelated WARC PDFs.
-
----
-
 ### 19.2 Main Python pipeline
 
 #### `scripts/text-extraction/document-routing/final/pipeline.py`
@@ -1139,11 +1134,13 @@ It also contains:
 
 #### `scripts/text-extraction/document-routing/final/README.md`
 
-A shorter operational explanation of the current final pipeline.
+This detailed experiment record and operational guide for the current final
+pipeline.
 
-#### `scripts/text-extraction/document-routing/final/INSTALL_AND_TEST.md`
+#### `scripts/text-extraction/document-routing/final/validate_pdf_manifest.py`
 
-Installation, syntax validation, and smoke-test commands.
+Validates manifest entries by checking the payload for a literal PDF signature
+and writes separate valid and invalid reports.
 
 ---
 
@@ -1163,8 +1160,8 @@ Typical resources:
 ```text
 Partition: standard
 Account: ssc_dsai
-CPUs: 4
-Memory: 16 GB
+CPUs: 2
+Memory: 7 GB
 ```
 
 #### `slurm/final/run_final_gpu.sh`
@@ -1370,7 +1367,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-1.2"
+PIPELINE_VERSION = "final-1.5"
 ```
 
 ---
@@ -1397,13 +1394,17 @@ Finalize job: <job-id>
 Output:       .../outputs/final/warc_test_344fcb320826_liberal_2009
 ```
 
-### Run a known flattened form with a schema
+### Run with an optional known-template form schema
+
+The repository does not currently include a maintained example schema. If a
+reviewed schema is supplied externally for a known template, pass it as the
+third argument:
 
 ```bash
 bash slurm/final/submit_final_pipeline.sh \
-  data/document_routing_sample/pdfs/03_scanned_form.pdf \
-  smoke_final_scanned_form \
-  data/document_routing_sample/form_schemas/community_innovation_grant.json
+  path/to/input.pdf \
+  known_form_run \
+  path/to/reviewed_schema.json
 ```
 
 Do not supply the schema for unrelated forms.

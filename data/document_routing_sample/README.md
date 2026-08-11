@@ -26,7 +26,16 @@ The scanned PDFs are image-only PDFs created by rasterizing the matching digital
 - Normal scanned text: OCR
 - Table, chart, form, or mixed page: layout detector followed by a specialized extractor or multimodal model
 
+The active `final-1.5` pipeline records scan candidacy per page, but forced
+full-page OCR is currently enabled only when every page in the document falls
+below the native-text threshold. These fixtures can expose mixed-page routing
+behavior, but the pipeline must not yet be described as fully page-selective.
+
 ## Evaluation ideas
+
+The checked-in evaluator currently targets the legacy
+`outputs/unified/eval_*` runs. It does not yet provide a regression suite for
+`outputs/final/` without corresponding path and manifest changes.
 
 Compare digital and scanned versions using:
 

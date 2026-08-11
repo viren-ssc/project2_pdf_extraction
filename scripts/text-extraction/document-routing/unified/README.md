@@ -1,6 +1,11 @@
 # Unified PDF Processing Pipeline
 
-This pipeline combines the extraction methods tested in Project 2.
+> Historical implementation: this directory contains the earlier multi-script
+> MVP. New production behavior belongs in `../final/pipeline.py`. The legacy
+> synthetic evaluator still reads `outputs/unified/eval_*`, so these files are
+> retained until evaluation is migrated to the final pipeline.
+
+This pipeline combined the extraction methods tested in Project 2.
 
 ## Processing stages
 
