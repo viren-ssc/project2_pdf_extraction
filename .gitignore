@@ -1,4 +1,3 @@
-logs/
 # Generated pipeline outputs
 outputs/*
 !outputs/.gitkeep
@@ -6,18 +5,45 @@ outputs/*
 # Archived and experimental generated outputs
 archive/**/outputs/
 experiments/**/outputs/
+results/
 
 # SLURM logs
 logs/
 *.out
 *.err
 
-# Python cache
-__pycache__/
-*.pyc
+# Local AI and agentic-coding instructions
+# These files configure local assistants and must not be pushed to GitHub.
+AGENTS.md
+AGENTS.local.md
+CLAUDE.md
+GEMINI.md
+.codex/
+.claude/
+.cursor/
+.cursorrules
+.windsurf/
+.windsurfrules
+.continue/
+.aider*
+.github/copilot-instructions.md
+
+# Secrets and local credentials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+credentials.json
+secrets.json
+
+# Model caches and weights
+.cache/
+*.pt
+*.safetensors
 
 # Python cache
 __pycache__/
 *.pyc
-*.out
-*.err

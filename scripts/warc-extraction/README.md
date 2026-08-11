@@ -1,5 +1,17 @@
 # WARC PDF Extraction Summary
 
+> Project boundary: these scripts support targeted sample collection and
+> extraction experiments in Project 2. Corpus-wide WARC cataloguing,
+> deduplication, and shared curation belong to Project 1. Do not overwrite
+> shared curation outputs with these scripts.
+
+This README records the sample-collection work that produced the curated PDFs
+under `samples/warc_pdf_samples/`. The active WARC pilot additionally validates
+payload signatures with
+`scripts/text-extraction/document-routing/final/validate_pdf_manifest.py`
+before submitting PDF jobs. A `.pdf` filename or HTTP MIME type alone is not
+sufficient evidence that a payload is a PDF.
+
 For this part of the project, the goal was to extract real PDF samples from the WARC archive data. The WARC files are stored on the shared SSC filesystem, under paths like:
 
 ```bash

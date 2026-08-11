@@ -1,5 +1,10 @@
 # Hybrid PyMuPDF–Tesseract Text Extraction
 
+> Historical baseline: this experiment predates the active Docling-based
+> `final-1.5` pipeline. It is retained for method comparison and should not be
+> used as the production extraction entry point. Current production commands
+> are documented in the repository root README.
+
 This folder contains the hybrid PDF text-extraction workflow used for Project 2.
 
 The Python script processes one PDF at a time:
@@ -17,7 +22,7 @@ hybrid_pdf_list.txt
 The SLURM script runs several PDFs in parallel:
 
 ```text
-slurm/run_tesseract_array.sh
+experiments/tesseract-hybrid/slurm/run_tesseract_array.sh
 ```
 
 ---
@@ -30,14 +35,14 @@ project2_pdf_extraction/
 │   └── warc_pdf_samples/
 │       └── all/
 │           └── PDF files
-├── scripts/
-│   └── text-extraction/
-│       └── tesseract-hybrid/
-│           ├── process_one_pdf.py
-│           ├── hybrid_pdf_list.txt
-│           └── README.md
-├── slurm/
-│   └── run_tesseract_array.sh
+├── experiments/
+│   └── tesseract-hybrid/
+│       ├── scripts/
+│       │   ├── process_one_pdf.py
+│       │   ├── hybrid_pdf_list.txt
+│       │   └── README.md
+│       └── slurm/
+│           └── run_tesseract_array.sh
 ├── logs/
 │   └── tesseract/
 └── outputs/
@@ -281,7 +286,7 @@ Nothing should be printed when all paths are valid.
 ## Make the SLURM script executable
 
 ```bash
-chmod +x slurm/run_tesseract_array.sh
+chmod +x experiments/tesseract-hybrid/slurm/run_tesseract_array.sh
 ```
 
 The log directory must exist before submitting a job:
@@ -316,7 +321,7 @@ else
 
     sbatch \
       --array=0-${LAST_INDEX}%5 \
-      slurm/run_tesseract_array.sh \
+      experiments/tesseract-hybrid/slurm/run_tesseract_array.sh \
       eng+fra \
       300
 fi

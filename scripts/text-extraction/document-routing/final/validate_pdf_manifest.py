@@ -101,6 +101,30 @@ def inspect_file(path: Path) -> tuple[bool, str, str]:
     return True, "", initial_hex
 
 
+def resolve_manifest_path(pdf_root: Path, filename: str) -> Path | None:
+    """Resolve a plain manifest filename without allowing root escape."""
+
+    manifest_path = Path(filename)
+
+    if (
+        manifest_path.is_absolute()
+        or manifest_path.name != filename
+        or filename in {".", ".."}
+        or "/" in filename
+        or "\\" in filename
+    ):
+        return None
+
+    candidate = (pdf_root / manifest_path).resolve()
+
+    try:
+        candidate.relative_to(pdf_root)
+    except ValueError:
+        return None
+
+    return candidate
+
+
 def main() -> int:
     args = parse_arguments()
 
@@ -115,7 +139,18 @@ def main() -> int:
     invalid_records: list[dict[str, object]] = []
 
     for source_index, filename in enumerate(filenames):
-        pdf_path = pdf_root / filename
+        pdf_path = resolve_manifest_path(pdf_root, filename)
+
+        if pdf_path is None:
+            invalid_records.append(
+                {
+                    "source_index": source_index,
+                    "filename": filename,
+                    "reason": "unsafe_manifest_path",
+                    "first_16_bytes_hex": "",
+                }
+            )
+            continue
 
         is_valid, reason, initial_hex = inspect_file(
             pdf_path

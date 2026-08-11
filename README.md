@@ -1,31 +1,145 @@
-# CanAI Project 2 Synthetic PDF Benchmark
+# Project 2: PDF Extraction and Document Routing
 
-This folder contains synthetic PDFs designed for early OCR and PDF text-extraction experiments. Every document has a matching UTF-8 ground-truth text file.
+This repository develops and evaluates a bilingual English/French pipeline for extracting useful content from heterogeneous Government of Canada PDFs recovered from WARC archives. It handles born-digital text, image-only scans, tables, interactive and flattened forms, charts, mixed-layout pages, and files incorrectly labelled as PDFs. Misleading text layers are included in evaluation but are not yet detected reliably in every document.
 
-## Important scope
+The active implementation is `scripts/text-extraction/document-routing/final/pipeline.py` (pipeline version `final-1.5`). The longer experiment record and operational notes are in `scripts/text-extraction/document-routing/final/README.md`.
 
-Use this folder to develop code, compare extraction libraries, and learn evaluation metrics. It is controlled synthetic data, not a substitute for the final evaluation on real Government of Canada archive PDFs. A strong final Project 2 report will be added a subset of real-GC sample supplied after curation by a teammate or supervisor.
+Project 2 is the PDF-extraction component of a larger CanAI workflow. General archive cataloguing, deduplication, and corpus-wide WARC curation belong to Project 1. This repository performs only the targeted WARC retrieval and payload validation needed to develop and evaluate PDF extraction. Its cleaned, provenance-preserving documents are intended to feed Project 3, which compares RAG with long-context question answering. Do not modify shared curation outputs in place.
 
-## Contents
+## How the pipeline works
 
-- `pdfs/`: the test PDFs.
-- `ground_truth/`: expected human-readable text, separated by page markers.
+The pipeline is deliberately split across environments because its dependencies conflict and chart extraction requires a GPU:
 
-## Suggested first experiment
+1. **Inspect - PyMuPDF (`canai-rag`)**: saves native page text, detects scan candidates, and reads exact interactive form widgets.
+2. **Extract - Docling (`canai-docling`)**: runs OCR when needed, exports document Markdown/JSON and canonical table CSVs, detects form-like structure, classifies pictures, and queues chart crops.
+3. **Charts - Granite Vision (`canai-granite-v100`)**: processes only chart-classified images with `ibm-granite/granite-vision-4.1-4b`, producing source-language CSV and a factual summary.
+4. **Finalize - standard CPU environment**: merges stage outputs, renders CSV tables as stable embedded HTML, inserts reconstructed forms and chart results near their source positions, and records completion and runtime metadata.
 
-1. Run PyMuPDF, pypdf, and pdfplumber on every PDF.
-2. Run Tesseract or another OCR method on image-only and hybrid PDFs.
-3. Preserve raw outputs separately by method.
-4. Record runtime, failures, page count, and whether the method chose digital extraction or OCR.
+```text
+PDF/WARC payload
+  -> signature validation
+  -> PyMuPDF inspection
+  -> Docling OCR/layout/tables/forms/pictures
+  -> Granite Vision for detected charts only
+  -> JSON + Markdown + CSV/HTML + provenance
+```
 
-## Expected behavior by document group
+Routing is evidence-based. Native widgets go to PyMuPDF; scanned pages use Tesseract through Docling; tables use TableFormer; flattened forms use conservative generic parsing or an optional known-template schema; uncertain content is preserved rather than guessed.
 
-- Files 01-08 and 12 are born-digital and normally have usable text layers.
-- Files 09-11 are image-only scans and require OCR for meaningful text.
-- File 13 contains a deliberately incorrect invisible text layer; naive digital extraction returns unrelated text even though the visible page is a bridge notice.
+PyMuPDF is intentionally a fast inspector and special-case extractor, while Docling remains the primary layout-aware document representation. The project values reading order, headings, tables, and structure, not text presence alone.
 
-## Fair evaluation notes
+Inspection records scan candidacy per page using the default threshold of 20 non-whitespace native characters. The document-level `document_is_scanned_candidate` flag becomes true only when every page is a candidate; that flag controls whether Docling/Tesseract forces full-page OCR. Per-page evidence remains in the routing manifest, but the active pipeline does not yet force OCR only on selected scanned pages within an otherwise digital document. This is why mixed digital/scanned PDFs remain an explicit improvement area.
 
-- Reading order can differ even when all words are present. Score text accuracy and layout quality separately.
-- Do not use the ground-truth files as input to the extraction systems.
-- Keep the raw extracted text before applying cleanup rules.
+Chart crops are produced by Docling rather than by custom bounding-box code. With page/picture image generation and picture classification enabled at `images_scale=2.0`, `picture.get_image(document)` returns the detected picture region. Only crops classified as bar, line, pie, scatter, or box charts are written to `chart_tasks.jsonl` and sent to Granite; documents with no queued charts skip model loading.
+
+## Repository layout
+
+- `scripts/text-extraction/document-routing/final/`: active consolidated pipeline and PDF-manifest validator.
+- `scripts/text-extraction/document-routing/unified/`: earlier multi-script MVP retained for evaluation and history.
+- `experiments/tesseract-hybrid/`: earlier PyMuPDF/Tesseract baseline retained for comparison.
+- `scripts/evaluation/`: standard-library evaluator and ten-document controlled manifest.
+- `scripts/warc-extraction/`: WARC scanning, PDF extraction, deduplication, and sample categorization.
+- `slurm/`: single-PDF, array, benchmark, evaluation, and model-download jobs for the SSC cluster.
+- `data/`: synthetic PDFs, UTF-8 truth text, routing fixtures, expected structured content, and WARC manifests.
+- `samples/warc_pdf_samples/`: curated real archive samples grouped by document characteristic.
+
+The root README is the project entry point. The README under `final/` contains
+the detailed experiment record and cluster operating instructions. READMEs in
+`unified/` and `experiments/` describe retained historical implementations and
+must not be read as the current production workflow.
+
+Generated `outputs/`, `logs/`, model caches, and benchmark results are intentionally not source artifacts.
+
+## Requirements
+
+The checked-in scripts assume the SSC SLURM filesystem and three pre-existing Conda environments:
+
+- `canai-rag`: PyMuPDF, Tesseract-related tooling, WARC dependencies.
+- `canai-docling`: Docling 2.x, layout models, TableFormer, and Tesseract CLI integration.
+- `canai-granite-v100`: PyTorch, Transformers, Pillow, and Granite Vision on a V100 GPU.
+
+Before Docling or Granite runs, source `$HOME/shared_cache_env.sh`; `DOCLING_ARTIFACTS_PATH` is mandatory. Cluster account names, container images, absolute project paths, and Python locations are currently embedded in `slurm/*.sh` and must be adapted for another environment. There is no lockfile or automated installer in this repository.
+
+## Run the active pipeline
+
+From the repository root on the configured cluster:
+
+```bash
+bash slurm/final/submit_final_pipeline.sh path/to/input.pdf run_name
+```
+
+For a known flattened form, supply a schema as the third argument:
+
+```bash
+bash slurm/final/submit_final_pipeline.sh input.pdf run_name path/to/schema.json
+```
+
+The submitter creates an `afterok` chain of CPU extraction, conditional GPU chart processing, and finalization. To inspect the stage interfaces without loading their heavy dependencies:
+
+```bash
+python scripts/text-extraction/document-routing/final/pipeline.py --help
+python scripts/text-extraction/document-routing/final/pipeline.py inspect --help
+python scripts/text-extraction/document-routing/final/pipeline.py extract --help
+```
+
+For a validated WARC sample batch:
+
+```bash
+bash slurm/warc-pilot/submit_warc_pilot_arrays.sh
+```
+
+The wrapper checks each payload for the literal `%PDF-` signature before submitting bounded CPU, GPU, and finalize arrays. The current benchmark-selected CPU allocation is 2 CPUs and 7 GB per PDF.
+
+That allocation came from a controlled 24-PDF comparison at a fixed 24-core budget. Two CPUs per PDF produced the best projected throughput (about 134 PDFs/hour in that test) even though four CPUs reduced individual-document latency. On the SSC `standard` partition, memory is coupled to CPU allocation (`DefMemPerCPU=3604` MB); the former 16 GB request silently allocated five CPUs. Seven GB keeps the job at two CPUs and covered the observed sample peak of about 5.2 GiB. These are benchmark results, not universal capacity guarantees; unusually large documents need a higher-memory retry path.
+
+## Outputs
+
+Each active run is written to `outputs/final/<run-name>/`. Important files are:
+
+- `pymupdf_inspection.json`: native text, images, scan signals, widgets, and inspection timing.
+- `document.md` / `document.json`: raw Docling exports.
+- `routing_manifest.json`: per-page routes, languages, tables, pictures, and queued charts.
+- `tables/*.csv`: authoritative table data; `tables/*.html` is the display representation.
+- `forms/`: structured fields and readable form reconstructions.
+- `charts/`: Granite CSV, summary, and metadata for each detected chart.
+- `combined_result.md`: user-facing document with inline tables, forms, and charts.
+- `document_result.json`: complete machine-readable merged result.
+- `run_summary.json`: counts, runtimes, placement statistics, and `pipeline_complete`.
+
+`pipeline_complete: true` means required stages produced their expected artifacts; it is not a guarantee that every extracted value is correct.
+
+## Evaluation and development checks
+
+The repository does not use pytest or enforce a coverage threshold. Its main regression suite is a controlled ten-PDF routing sample covering digital/scanned text, tables, forms, charts, and mixed documents:
+
+```bash
+bash slurm/evaluation/submit_synthetic_evaluation.sh
+sbatch slurm/evaluation/run_evaluation_summary.sh
+```
+
+The evaluator reports routing accuracy, word/character similarity, table cell accuracy, form-field accuracy, chart detection/data accuracy, and component runtimes. It currently evaluates the earlier `outputs/unified/eval_*` workflow, so do not assume it targets `outputs/final/` without adjusting its paths and manifest.
+
+Evaluation should use three complementary tiers:
+
+1. Controlled synthetic PDFs with exact ground truth for repeatable accuracy tests.
+2. A smaller human-reviewed set of real WARC/GC PDFs for realistic layout and archive failure modes.
+3. A larger unlabeled scale sample for throughput, memory, failure, and empty-output rates.
+
+Preserve three distinct text representations when adding cleanup: exact `raw_extracted_text`, neutrally normalized evaluation text, and stronger downstream-cleaned text. Never improve the raw output before scoring it. Useful metrics include CER/WER or word/character similarity, completeness, reading order, structured table/form/chart accuracy, seconds per page, pages per hour, peak memory, failure rate, and downstream QA usefulness.
+
+Useful lightweight checks are:
+
+```bash
+python -m compileall scripts experiments/tesseract-hybrid/scripts
+python scripts/text-extraction/document-routing/final/validate_pdf_manifest.py --help
+```
+
+Never use ground-truth text as extraction input. Preserve raw outputs before cleanup, keep CSV as the canonical table format, and retain source WARC URI, record identifiers, hashes, archive-member names, errors, and routing decisions when extending production ingestion.
+
+## Current limitations
+
+The system has controlled-test and small real-pilot evidence, not production-scale validation. Difficult cases remain: degraded or rotated scans, borderless and multi-page tables, handwriting, stamps, unusual bilingual forms, reliable page-selective OCR for mixed digital/scanned documents, plausible but incorrect hidden text, and archives containing multiple or extensionless PDFs. Form and chart placement in Markdown is heuristic because flattened Markdown cannot preserve the PDF’s full two-dimensional geometry.
+
+The anticipated corpus may approach two million PDFs, so the next optimization work should measure whole-cluster throughput rather than isolated latency. Planned experiments include persistent multi-PDF Docling workers to avoid repeated model initialization, page-level quality routing, deduplication before expensive extraction, compact compressed output shards to reduce filesystem pressure, chart-only GPU queues with batching, and a higher-memory retry route.
+
+Surya and Chandra are research candidates, not dependencies of the active pipeline. A fair OCR study should give Tesseract and Surya identical rendered pages, compare CPU-parallel Tesseract with GPU-batched Surya on the actual HPC hardware, and measure accuracy, reading order, pages/hour, memory/VRAM, and contention with Granite chart jobs. Chandra should initially be evaluated as a costly fallback for unusually difficult scans, handwriting, forms, tables, or charts. No replacement is justified until its quality gain outweighs its end-to-end resource cost.

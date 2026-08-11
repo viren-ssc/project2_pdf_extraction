@@ -46,7 +46,7 @@ scripts/text-extraction/document-routing/final/pipeline.py
 Its current version is:
 
 ```text
-final-1.2
+final-1.5
 ```
 
 ---
@@ -269,11 +269,11 @@ Small test:
 
 ```bash
 mkdir -p logs/tesseract
-chmod +x slurm/run_tesseract_array.sh
+chmod +x experiments/tesseract-hybrid/slurm/run_tesseract_array.sh
 
 sbatch \
   --array=0-1%2 \
-  slurm/run_tesseract_array.sh \
+  experiments/tesseract-hybrid/slurm/run_tesseract_array.sh \
   eng+fra \
   300 \
   2
@@ -284,13 +284,13 @@ Complete list:
 ```bash
 cd ~/canai_projects/project2_pdf_extraction
 
-PDF_LIST="scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt"
+PDF_LIST="experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt"
 NUM_PDFS=$(wc -l < "$PDF_LIST")
 LAST_INDEX=$((NUM_PDFS - 1))
 
 sbatch \
   --array=0-${LAST_INDEX}%5 \
-  slurm/run_tesseract_array.sh \
+  experiments/tesseract-hybrid/slurm/run_tesseract_array.sh \
   eng+fra \
   300
 ```
@@ -1046,24 +1046,27 @@ project2_pdf_extraction/
 ├── data/
 │   ├── document_routing_sample/
 │   │   ├── pdfs/
-│   │   ├── ground_truth/
-│   │   └── form_schemas/
-│   │       └── community_innovation_grant.json
+│   │   └── ground_truth/
 │   └── warc_pilot/
 │       ├── pdf_list.txt
+│       ├── recovered_pdf_list.txt
 │       └── valid_pdf_list.txt
 ├── samples/
 │   └── warc_pdf_samples/
 │       ├── all/
 │       └── recovered_from_zip/
 ├── scripts/
+│   ├── evaluation/
+│   ├── warc-extraction/
 │   └── text-extraction/
-│       ├── tesseract-hybrid/
 │       └── document-routing/
+│           ├── unified/
 │           └── final/
 │               ├── pipeline.py
 │               ├── README.md
-│               └── INSTALL_AND_TEST.md
+│               └── validate_pdf_manifest.py
+├── experiments/
+│   └── tesseract-hybrid/
 ├── slurm/
 │   ├── final/
 │   │   ├── run_final_cpu.sh
@@ -1104,14 +1107,6 @@ list used by the PDF job arrays.
 Expected page routes, form fields, table values, chart values, and verification
 information for the synthetic matched samples.
 
-#### `data/document_routing_sample/form_schemas/community_innovation_grant.json`
-
-An optional synthetic example schema for reconstructing one known flattened
-form. It is not a universal form schema and must not be automatically applied
-to unrelated WARC PDFs.
-
----
-
 ### 19.2 Main Python pipeline
 
 #### `scripts/text-extraction/document-routing/final/pipeline.py`
@@ -1139,11 +1134,13 @@ It also contains:
 
 #### `scripts/text-extraction/document-routing/final/README.md`
 
-A shorter operational explanation of the current final pipeline.
+This detailed experiment record and operational guide for the current final
+pipeline.
 
-#### `scripts/text-extraction/document-routing/final/INSTALL_AND_TEST.md`
+#### `scripts/text-extraction/document-routing/final/validate_pdf_manifest.py`
 
-Installation, syntax validation, and smoke-test commands.
+Validates manifest entries by checking the payload for a literal PDF signature
+and writes separate valid and invalid reports.
 
 ---
 
@@ -1163,8 +1160,8 @@ Typical resources:
 ```text
 Partition: standard
 Account: ssc_dsai
-CPUs: 4
-Memory: 16 GB
+CPUs: 2
+Memory: 7 GB
 ```
 
 #### `slurm/final/run_final_gpu.sh`
@@ -1370,7 +1367,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-1.2"
+PIPELINE_VERSION = "final-1.5"
 ```
 
 ---
@@ -1397,13 +1394,17 @@ Finalize job: <job-id>
 Output:       .../outputs/final/warc_test_344fcb320826_liberal_2009
 ```
 
-### Run a known flattened form with a schema
+### Run with an optional known-template form schema
+
+The repository does not currently include a maintained example schema. If a
+reviewed schema is supplied externally for a known template, pass it as the
+third argument:
 
 ```bash
 bash slurm/final/submit_final_pipeline.sh \
-  data/document_routing_sample/pdfs/03_scanned_form.pdf \
-  smoke_final_scanned_form \
-  data/document_routing_sample/form_schemas/community_innovation_grant.json
+  path/to/input.pdf \
+  known_form_run \
+  path/to/reviewed_schema.json
 ```
 
 Do not supply the schema for unrelated forms.
@@ -1489,71 +1490,26 @@ The HTML table conversion occurs automatically during this final stage.
 
 ## 24. Rebuild the valid WARC PDF list
 
-This method preserves the original 29-record ordering and includes uppercase
-`.PDF` names.
+Use the same validator as the WARC submission wrapper. It preserves manifest
+order, accepts uppercase extensions because it checks bytes rather than names,
+and requires the PDF signature at the beginning of the payload.
 
 ```bash
 cd ~/canai_projects/project2_pdf_extraction
 
-python - <<'PY'
-from pathlib import Path
-
-pdf_root = Path("samples/warc_pdf_samples/all")
-original_list = Path("data/warc_pilot/pdf_list.txt")
-valid_list = Path("data/warc_pilot/valid_pdf_list.txt")
-
-names = [
-    line.strip()
-    for line in original_list.read_text(encoding="utf-8").splitlines()
-    if line.strip()
-]
-
-valid = []
-invalid = []
-missing = []
-
-for name in names:
-    path = pdf_root / name
-
-    if not path.is_file():
-        missing.append(name)
-        continue
-
-    with path.open("rb") as file:
-        beginning = file.read(1024)
-
-    if b"%PDF-" in beginning:
-        valid.append(name)
-    else:
-        invalid.append(name)
-
-valid_list.write_text(
-    "\n".join(valid) + "\n",
-    encoding="utf-8",
-)
-
-print("Original WARC records:", len(names))
-print("Valid direct PDFs:", len(valid))
-print("Non-PDF payloads:", len(invalid))
-print("Missing files:", len(missing))
-
-print("\nNon-PDF payloads:")
-for name in invalid:
-    print("  ", name)
-
-print("\nMissing files:")
-for name in missing:
-    print("  ", name)
-PY
+python scripts/text-extraction/document-routing/final/validate_pdf_manifest.py \
+  --input-list data/warc_pilot/pdf_list.txt \
+  --pdf-root samples/warc_pdf_samples/all \
+  --valid-list data/warc_pilot/valid_pdf_list.txt \
+  --invalid-report outputs/warc-pilot/invalid_pdf_report.tsv
 ```
 
 Expected:
 
 ```text
-Original WARC records: 29
-Valid direct PDFs: 25
-Non-PDF payloads: 4
-Missing files: 0
+Original records: 29
+Valid PDFs: 25
+Excluded records: 4
 ```
 
 ---
