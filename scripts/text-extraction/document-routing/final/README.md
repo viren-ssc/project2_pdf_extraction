@@ -1803,6 +1803,61 @@ During the current pilot, detailed per-PDF folders should remain available for
 manual review because `pipeline_complete: true` means the stages completed; it
 does not prove that every extracted value is accurate.
 
+### 30.1 Persistent Docling worker experiment
+
+The first pipeline optimization experiment measures whether reusing Docling
+models across a bounded PDF shard improves CPU throughput without changing
+extraction quality. It does not replace the current WARC pilot scripts.
+
+The experiment keeps PyMuPDF inspection in `canai-rag`. A worker running in
+`canai-docling` inspects every shard entry through that interpreter, then groups
+PDFs by the existing document-level OCR decision. Fully scanned candidates use
+a converter with forced full-page OCR. Other PDFs use a converter without that
+option. This preserves the current routing behavior while allowing each group
+to use `DocumentConverter.convert_all()`.
+
+Each PDF retains its own output folder and `worker_result.json`. A failed
+inspection, conversion, or output step is recorded for that PDF without
+discarding successful results from the same shard. Chartless PDFs are finalized
+inside the persistent process. PDFs with chart tasks retain their queue for the
+existing Granite stage.
+
+After pushing this branch and pulling it on the cluster, submit the comparison
+with:
+
+```bash
+cd ~/canai_projects/project2_pdf_extraction
+
+PDF_LIST="$PWD/data/warc_pilot/valid_pdf_list.txt" \
+SHARD_SIZE=20 \
+bash slurm/benchmarks/submit_persistent_docling_benchmark.sh
+```
+
+The submitter runs the current one-process-per-PDF baseline first and the
+persistent-worker array second so they do not compete. A meaningful 24-core
+throughput test needs at least `SHARD_SIZE * 12` PDFs. The 25-PDF WARC pilot is
+still useful as a correctness and model-initialization smoke test, but it cannot
+fill the complete CPU budget with 20-PDF shards.
+
+Worker summaries are written under:
+
+```text
+outputs/final/worker-summaries/docling_persistent_shard_*.json
+```
+
+Before accepting the optimization, compare the same PDFs for:
+
+- Routing decisions and page counts
+- Extracted Markdown and structured table, form, and chart metadata
+- Success and empty-output rates
+- Total elapsed time and PDFs per hour at the same CPU budget
+- Docling conversion time per PDF
+- Peak resident memory and out-of-memory failures
+
+The optimization is successful only if the persistent run preserves per-PDF
+outputs within expected nondeterminism and improves whole-cluster throughput.
+Local syntax checks alone do not establish a performance benefit.
+
 ---
 
 ## 31. Final mental model
