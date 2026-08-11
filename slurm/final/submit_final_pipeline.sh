@@ -12,6 +12,13 @@ PDF_PATH="$(realpath "$1")"
 RUN_NAME="${2:-$(basename "${PDF_PATH%.pdf}")}"
 FORM_SCHEMA_PATH=""
 
+if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
+      ! "$RUN_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "Invalid run name: $RUN_NAME" >&2
+    echo "Use only letters, numbers, periods, underscores, and hyphens." >&2
+    exit 2
+fi
+
 if [[ $# -eq 3 ]]; then
     FORM_SCHEMA_PATH="$(realpath "$3")"
 fi

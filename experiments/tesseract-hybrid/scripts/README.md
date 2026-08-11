@@ -22,7 +22,7 @@ hybrid_pdf_list.txt
 The SLURM script runs several PDFs in parallel:
 
 ```text
-slurm/run_tesseract_array.sh
+experiments/tesseract-hybrid/slurm/run_tesseract_array.sh
 ```
 
 ---
@@ -35,14 +35,14 @@ project2_pdf_extraction/
 │   └── warc_pdf_samples/
 │       └── all/
 │           └── PDF files
-├── scripts/
-│   └── text-extraction/
-│       └── tesseract-hybrid/
-│           ├── process_one_pdf.py
-│           ├── hybrid_pdf_list.txt
-│           └── README.md
-├── slurm/
-│   └── run_tesseract_array.sh
+├── experiments/
+│   └── tesseract-hybrid/
+│       ├── scripts/
+│       │   ├── process_one_pdf.py
+│       │   ├── hybrid_pdf_list.txt
+│       │   └── README.md
+│       └── slurm/
+│           └── run_tesseract_array.sh
 ├── logs/
 │   └── tesseract/
 └── outputs/
@@ -286,7 +286,7 @@ Nothing should be printed when all paths are valid.
 ## Make the SLURM script executable
 
 ```bash
-chmod +x slurm/run_tesseract_array.sh
+chmod +x experiments/tesseract-hybrid/slurm/run_tesseract_array.sh
 ```
 
 The log directory must exist before submitting a job:
@@ -321,7 +321,7 @@ else
 
     sbatch \
       --array=0-${LAST_INDEX}%5 \
-      slurm/run_tesseract_array.sh \
+      experiments/tesseract-hybrid/slurm/run_tesseract_array.sh \
       eng+fra \
       300
 fi

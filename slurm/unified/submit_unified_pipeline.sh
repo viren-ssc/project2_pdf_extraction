@@ -11,6 +11,13 @@ PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 PDF_PATH="$(realpath "$1")"
 RUN_NAME="${2:-$(basename "${PDF_PATH%.pdf}")}"
 
+if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
+      ! "$RUN_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "Invalid run name: $RUN_NAME" >&2
+    echo "Use only letters, numbers, periods, underscores, and hyphens." >&2
+    exit 2
+fi
+
 if [[ ! -f "$PDF_PATH" ]]; then
     echo "PDF not found: $PDF_PATH" >&2
     exit 1

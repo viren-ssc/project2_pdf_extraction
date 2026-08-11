@@ -19,8 +19,26 @@ set -euo pipefail
 : "${RUN_NAME:?RUN_NAME was not supplied}"
 
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
-OUTPUT_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
+OUTPUT_ROOT="$(realpath -m -- "$PROJECT_ROOT/outputs/final")"
 PIPELINE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
+
+# RUN_NAME crosses the SLURM environment boundary, so validate it again before
+# using it in the output path or the cleanup command.
+if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
+      ! "$RUN_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "Invalid run name: $RUN_NAME" >&2
+    exit 2
+fi
+
+OUTPUT_FOLDER="$(realpath -m -- "$OUTPUT_ROOT/$RUN_NAME")"
+
+case "$OUTPUT_FOLDER" in
+    "$OUTPUT_ROOT"/*) ;;
+    *)
+        echo "Output folder escapes the expected root: $OUTPUT_FOLDER" >&2
+        exit 2
+        ;;
+esac
 
 RAG_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-rag/bin/python"
 DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
@@ -40,7 +58,7 @@ do
 done
 
 # A fresh output folder prevents old files from being mistaken for new results.
-rm -rf "$OUTPUT_FOLDER"
+rm -rf -- "$OUTPUT_FOLDER"
 mkdir -p "$OUTPUT_FOLDER"
 
 echo "Source PDF: $PDF_PATH"

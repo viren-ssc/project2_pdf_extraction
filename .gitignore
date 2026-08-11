@@ -5,6 +5,7 @@ outputs/*
 # Archived and experimental generated outputs
 archive/**/outputs/
 experiments/**/outputs/
+results/
 
 # SLURM logs
 logs/
@@ -37,6 +38,11 @@ GEMINI.md
 *.pfx
 credentials.json
 secrets.json
+
+# Model caches and weights
+.cache/
+*.pt
+*.safetensors
 
 # Python cache
 __pycache__/

@@ -1,6 +1,6 @@
 # Project 2: PDF Extraction and Document Routing
 
-This repository develops and evaluates a bilingual English/French pipeline for extracting useful content from heterogeneous Government of Canada PDFs recovered from WARC archives. It handles born-digital text, image-only scans, misleading text layers, tables, interactive and flattened forms, charts, mixed-layout pages, and files incorrectly labelled as PDFs.
+This repository develops and evaluates a bilingual English/French pipeline for extracting useful content from heterogeneous Government of Canada PDFs recovered from WARC archives. It handles born-digital text, image-only scans, tables, interactive and flattened forms, charts, mixed-layout pages, and files incorrectly labelled as PDFs. Misleading text layers are included in evaluation but are not yet detected reliably in every document.
 
 The active implementation is `scripts/text-extraction/document-routing/final/pipeline.py` (pipeline version `final-1.5`). The longer experiment record and operational notes are in `scripts/text-extraction/document-routing/final/README.md`.
 

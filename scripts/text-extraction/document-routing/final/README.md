@@ -269,11 +269,11 @@ Small test:
 
 ```bash
 mkdir -p logs/tesseract
-chmod +x slurm/run_tesseract_array.sh
+chmod +x experiments/tesseract-hybrid/slurm/run_tesseract_array.sh
 
 sbatch \
   --array=0-1%2 \
-  slurm/run_tesseract_array.sh \
+  experiments/tesseract-hybrid/slurm/run_tesseract_array.sh \
   eng+fra \
   300 \
   2
@@ -284,13 +284,13 @@ Complete list:
 ```bash
 cd ~/canai_projects/project2_pdf_extraction
 
-PDF_LIST="scripts/text-extraction/tesseract-hybrid/hybrid_pdf_list.txt"
+PDF_LIST="experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt"
 NUM_PDFS=$(wc -l < "$PDF_LIST")
 LAST_INDEX=$((NUM_PDFS - 1))
 
 sbatch \
   --array=0-${LAST_INDEX}%5 \
-  slurm/run_tesseract_array.sh \
+  experiments/tesseract-hybrid/slurm/run_tesseract_array.sh \
   eng+fra \
   300
 ```
@@ -1490,71 +1490,26 @@ The HTML table conversion occurs automatically during this final stage.
 
 ## 24. Rebuild the valid WARC PDF list
 
-This method preserves the original 29-record ordering and includes uppercase
-`.PDF` names.
+Use the same validator as the WARC submission wrapper. It preserves manifest
+order, accepts uppercase extensions because it checks bytes rather than names,
+and requires the PDF signature at the beginning of the payload.
 
 ```bash
 cd ~/canai_projects/project2_pdf_extraction
 
-python - <<'PY'
-from pathlib import Path
-
-pdf_root = Path("samples/warc_pdf_samples/all")
-original_list = Path("data/warc_pilot/pdf_list.txt")
-valid_list = Path("data/warc_pilot/valid_pdf_list.txt")
-
-names = [
-    line.strip()
-    for line in original_list.read_text(encoding="utf-8").splitlines()
-    if line.strip()
-]
-
-valid = []
-invalid = []
-missing = []
-
-for name in names:
-    path = pdf_root / name
-
-    if not path.is_file():
-        missing.append(name)
-        continue
-
-    with path.open("rb") as file:
-        beginning = file.read(1024)
-
-    if b"%PDF-" in beginning:
-        valid.append(name)
-    else:
-        invalid.append(name)
-
-valid_list.write_text(
-    "\n".join(valid) + "\n",
-    encoding="utf-8",
-)
-
-print("Original WARC records:", len(names))
-print("Valid direct PDFs:", len(valid))
-print("Non-PDF payloads:", len(invalid))
-print("Missing files:", len(missing))
-
-print("\nNon-PDF payloads:")
-for name in invalid:
-    print("  ", name)
-
-print("\nMissing files:")
-for name in missing:
-    print("  ", name)
-PY
+python scripts/text-extraction/document-routing/final/validate_pdf_manifest.py \
+  --input-list data/warc_pilot/pdf_list.txt \
+  --pdf-root samples/warc_pdf_samples/all \
+  --valid-list data/warc_pilot/valid_pdf_list.txt \
+  --invalid-report outputs/warc-pilot/invalid_pdf_report.tsv
 ```
 
 Expected:
 
 ```text
-Original WARC records: 29
-Valid direct PDFs: 25
-Non-PDF payloads: 4
-Missing files: 0
+Original records: 29
+Valid PDFs: 25
+Excluded records: 4
 ```
 
 ---

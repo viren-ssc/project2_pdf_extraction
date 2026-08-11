@@ -24,7 +24,7 @@ export NUMEXPR_NUM_THREADS="$THREADS"
 
 
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
-PDF_ROOT="$PROJECT_ROOT/samples/warc_pdf_samples/all"
+PDF_ROOT="$(realpath -e -- "$PROJECT_ROOT/samples/warc_pdf_samples/all")"
 PDF_LIST="${PDF_LIST:-$PROJECT_ROOT/data/warc_pilot/pdf_list.txt}"
 
 # SLURM array indexes start at zero, while sed line numbers start at one.
@@ -39,7 +39,21 @@ if [[ -z "$PDF_NAME" ]]; then
     exit 1
 fi
 
-PDF_PATH="$PDF_ROOT/$PDF_NAME"
+if [[ "$PDF_NAME" == "." || "$PDF_NAME" == ".." || \
+      "$PDF_NAME" == */* || "$PDF_NAME" == *\\* ]]; then
+    echo "Unsafe PDF manifest entry: $PDF_NAME" >&2
+    exit 1
+fi
+
+PDF_PATH="$(realpath -e -- "$PDF_ROOT/$PDF_NAME")"
+
+case "$PDF_PATH" in
+    "$PDF_ROOT"/*) ;;
+    *)
+        echo "PDF path escapes the expected root: $PDF_PATH" >&2
+        exit 1
+        ;;
+esac
 
 if [[ ! -f "$PDF_PATH" ]]; then
     echo "PDF not found: $PDF_PATH" >&2
