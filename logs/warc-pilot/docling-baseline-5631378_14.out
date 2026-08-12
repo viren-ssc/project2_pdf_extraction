@@ -1,0 +1,10 @@
+Array task:   14
+Sample:       15
+PDF:          2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16.pdf
+Run name:     docling_baseline_pilot_2026_08_12_015_2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/docling_baseline_pilot_2026_08_12_015_2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16
+PyMuPDF inspection completed.
+Pages: 108
+Native widgets: 0
+Scanned document candidate: False

@@ -1,0 +1,18 @@
+Array task:   16
+Sample:       17
+PDF:          37df79a0d213_ml_2009.pdf
+Run name:     cpu_bench_4c_017_37df79a0d213_ml_2009
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/37df79a0d213_ml_2009.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_4c_017_37df79a0d213_ml_2009
+PyMuPDF inspection completed.
+Pages: 8
+Native widgets: 0
+Scanned document candidate: True
+Docling extraction completed.
+Pages: 8
+Tables: 6
+Pictures: 3
+Charts queued for Granite: 0
+Structured form processing completed.
+Form pages: 0
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_4c_017_37df79a0d213_ml_2009

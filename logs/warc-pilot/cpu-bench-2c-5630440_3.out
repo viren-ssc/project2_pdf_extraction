@@ -1,0 +1,19 @@
+Array task:   3
+Sample:       4
+PDF:          14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter.pdf
+Run name:     cpu_bench_2c_004_14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_004_14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter
+PyMuPDF inspection completed.
+Pages: 6
+Native widgets: 0
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 6
+Tables: 4
+Pictures: 6
+Charts queued for Granite: 0
+Structured form processing completed.
+Form pages: 1
+Page 2: docling_generic_form_parser (partial)
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_004_14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter

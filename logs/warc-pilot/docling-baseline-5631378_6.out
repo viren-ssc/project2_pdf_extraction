@@ -1,0 +1,10 @@
+Array task:   6
+Sample:       7
+PDF:          10a2294c9c15_51-007-x2010004-eng.pdf
+Run name:     docling_baseline_pilot_2026_08_12_007_10a2294c9c15_51-007-x2010004-eng
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/10a2294c9c15_51-007-x2010004-eng.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/docling_baseline_pilot_2026_08_12_007_10a2294c9c15_51-007-x2010004-eng
+PyMuPDF inspection completed.
+Pages: 50
+Native widgets: 0
+Scanned document candidate: False

@@ -1,0 +1,24 @@
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.1",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/recovered_from_zip/ff42c466f67d_Cohen_commission_report_pdf_1.pdf",
+  "pages": 2,
+  "tables": 0,
+  "pictures": 2,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.0547,
+  "docling_runtime_seconds": 53.8978,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 53.9525,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_retry_ff42c466f67d_Cohen_commission_report_pdf_1

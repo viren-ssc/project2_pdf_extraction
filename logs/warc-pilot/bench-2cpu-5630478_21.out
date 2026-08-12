@@ -1,0 +1,18 @@
+Array task:   21
+Sample:       22
+PDF:          52f9e5bb9841_Project1A-ExecutiveSummary.pdf
+Run name:     cpu_bench_2c_022_52f9e5bb9841_Project1A-ExecutiveSummary
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/52f9e5bb9841_Project1A-ExecutiveSummary.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_022_52f9e5bb9841_Project1A-ExecutiveSummary
+PyMuPDF inspection completed.
+Pages: 4
+Native widgets: 0
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 4
+Tables: 0
+Pictures: 0
+Charts queued for Granite: 0
+Structured form processing completed.
+Form pages: 0
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_022_52f9e5bb9841_Project1A-ExecutiveSummary

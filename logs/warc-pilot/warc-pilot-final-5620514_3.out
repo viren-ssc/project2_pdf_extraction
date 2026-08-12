@@ -1,0 +1,31 @@
+Array task:   3
+Sample:       4
+PDF:          04d16a127fe7_TP14371E-5.pdf
+Run name:     warc_pilot_004_04d16a127fe7_TP14371E-5
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/04d16a127fe7_TP14371E-5.pdf",
+  "pages": 52,
+  "tables": 40,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 39,
+  "table_html_fallbacks": 1,
+  "pictures": 50,
+  "charts_detected": 2,
+  "charts_completed": 2,
+  "form_pages_structured": 52,
+  "form_pages_successful": 52,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 312,
+  "readable_form_pages": 52,
+  "native_widgets": 312,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 1.8257,
+  "docling_runtime_seconds": 211.765,
+  "granite_model_load_seconds": 13.3814,
+  "granite_inference_seconds": 29.6989,
+  "known_component_runtime_seconds": 256.671,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_004_04d16a127fe7_TP14371E-5

@@ -1,0 +1,31 @@
+Array task:   10
+Sample:       11
+PDF:          14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter.pdf
+Run name:     warc_pilot_011_14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter.pdf",
+  "pages": 6,
+  "tables": 4,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 4,
+  "table_html_fallbacks": 0,
+  "pictures": 6,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 1,
+  "form_pages_successful": 0,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 6,
+  "readable_form_pages": 1,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.1042,
+  "docling_runtime_seconds": 100.5565,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 100.6607,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_011_14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter

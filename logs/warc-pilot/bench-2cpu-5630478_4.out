@@ -1,0 +1,18 @@
+Array task:   4
+Sample:       5
+PDF:          0926d400aff8_av-2008-05.pdf
+Run name:     cpu_bench_2c_005_0926d400aff8_av-2008-05
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/0926d400aff8_av-2008-05.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_005_0926d400aff8_av-2008-05
+PyMuPDF inspection completed.
+Pages: 2
+Native widgets: 0
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 2
+Tables: 0
+Pictures: 2
+Charts queued for Granite: 0
+Structured form processing completed.
+Form pages: 0
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_005_0926d400aff8_av-2008-05

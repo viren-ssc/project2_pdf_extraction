@@ -1,0 +1,24 @@
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.1",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/recovered_from_zip/489f1884840f_2010DAO_90_1-14HerringDisease.pdf",
+  "pages": 14,
+  "tables": 4,
+  "pictures": 5,
+  "charts_detected": 5,
+  "charts_completed": 5,
+  "form_pages_structured": 3,
+  "form_pages_successful": 2,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 49,
+  "readable_form_pages": 3,
+  "native_widgets": 45,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.1223,
+  "docling_runtime_seconds": 102.8431,
+  "granite_model_load_seconds": 5.9134,
+  "granite_inference_seconds": 155.7291,
+  "known_component_runtime_seconds": 264.6079,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_retry_489f1884840f_2010DAO_90_1-14HerringDisease

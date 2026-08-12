@@ -1,0 +1,19 @@
+Array task:   22
+Sample:       23
+PDF:          55baf4ae7ab3_rec_execri_pilplan_e.pdf
+Run name:     cpu_bench_4c_023_55baf4ae7ab3_rec_execri_pilplan_e
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/55baf4ae7ab3_rec_execri_pilplan_e.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_4c_023_55baf4ae7ab3_rec_execri_pilplan_e
+PyMuPDF inspection completed.
+Pages: 1
+Native widgets: 0
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 1
+Tables: 0
+Pictures: 0
+Charts queued for Granite: 0
+Structured form processing completed.
+Form pages: 1
+Page 1: docling_generic_form_parser (partial)
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_4c_023_55baf4ae7ab3_rec_execri_pilplan_e

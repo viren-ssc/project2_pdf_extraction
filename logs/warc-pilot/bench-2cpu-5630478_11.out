@@ -1,0 +1,24 @@
+Array task:   11
+Sample:       12
+PDF:          19506a768fe1_oc_2005_f.pdf
+Run name:     cpu_bench_2c_012_19506a768fe1_oc_2005_f
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_012_19506a768fe1_oc_2005_f
+PyMuPDF inspection completed.
+Pages: 79
+Native widgets: 0
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 79
+Tables: 41
+Pictures: 28
+Charts queued for Granite: 13
+Structured form processing completed.
+Form pages: 6
+Page 1: docling_generic_form_parser (partial)
+Page 12: docling_generic_form_parser (partial)
+Page 13: docling_generic_form_parser (partial)
+Page 21: docling_generic_form_parser (partial)
+Page 65: docling_generic_form_parser (partial)
+Page 66: docling_generic_form_parser (partial)
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_012_19506a768fe1_oc_2005_f

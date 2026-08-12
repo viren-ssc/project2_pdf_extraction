@@ -1,0 +1,28 @@
+Array task:   18
+Sample:       19
+PDF:          39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche.pdf
+Run name:     warc_pilot_019_39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.1",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche.pdf",
+  "pages": 133,
+  "tables": 14,
+  "pictures": 3,
+  "charts_detected": 1,
+  "charts_completed": 1,
+  "form_pages_structured": 2,
+  "form_pages_successful": 0,
+  "form_pages_partial": 2,
+  "form_fields_extracted": 6,
+  "readable_form_pages": 2,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.5317,
+  "docling_runtime_seconds": 202.1263,
+  "granite_model_load_seconds": 5.9764,
+  "granite_inference_seconds": 26.4693,
+  "known_component_runtime_seconds": 235.1037,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_019_39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche

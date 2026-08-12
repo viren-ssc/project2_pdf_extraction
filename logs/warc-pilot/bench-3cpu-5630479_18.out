@@ -1,0 +1,20 @@
+Array task:   18
+Sample:       19
+PDF:          39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche.pdf
+Run name:     cpu_bench_3c_019_39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_3c_019_39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche
+PyMuPDF inspection completed.
+Pages: 133
+Native widgets: 0
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 133
+Tables: 14
+Pictures: 3
+Charts queued for Granite: 1
+Structured form processing completed.
+Form pages: 2
+Page 37: docling_generic_form_parser (partial)
+Page 89: docling_generic_form_parser (partial)
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_3c_019_39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche

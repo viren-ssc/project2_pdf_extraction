@@ -1,0 +1,75 @@
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/360 [00:00<?, ?it/s]Loading weights: 100%|██████████| 360/360 [00:00<00:00, 6618.46it/s]
+Loading weights:   0%|          | 0/770 [00:00<?, ?it/s]Loading weights:  83%|████████▎ | 636/770 [00:00<00:00, 6357.87it/s]Loading weights: 100%|██████████| 770/770 [00:00<00:00, 6363.13it/s]
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf, page: 0, OCR rectangle: 0, processed image file <tempfile._TemporaryFileWrapper object at 0x7f42fbc75410>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nEstimating resolution as 298\nToo few characters. Skipping this page\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf, page: 0, OCR rectangle: 3, processed image file <tempfile._TemporaryFileWrapper object at 0x7f42fb763ed0>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nEstimating resolution as 505\nToo few characters. Skipping this page\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf, page: 2, OCR rectangle: 0, processed image file <tempfile._TemporaryFileWrapper object at 0x7f42fb729310>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nEstimating resolution as 236\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf, page: 2, OCR rectangle: 1, processed image file <tempfile._TemporaryFileWrapper object at 0x7f42fb7299d0>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nEstimating resolution as 375\nToo few characters. Skipping this page\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf, page: 3, OCR rectangle: 2, processed image file <tempfile._TemporaryFileWrapper object at 0x7f42e4210050>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nEstimating resolution as 274\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf, page: 0, OCR rectangle: 0, processed image file <tempfile._TemporaryFileWrapper object at 0x7f4310284290>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nEstimating resolution as 223\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf, page: 1, OCR rectangle: 0, processed image file <tempfile._TemporaryFileWrapper object at 0x7f43181cf210>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nEstimating resolution as 222\nToo few characters. Skipping this page\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf, page: 1, OCR rectangle: 2, processed image file <tempfile._TemporaryFileWrapper object at 0x7f42d502da10>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nEstimating resolution as 293\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf, page: 1, OCR rectangle: 0, processed image file <tempfile._TemporaryFileWrapper object at 0x7f42d5031950>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nEstimating resolution as 1487\nToo few characters. Skipping this page\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'
+/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/lib/python3.11/site-packages/torch/cuda/__init__.py:1112: UserWarning: Can't initialize NVML
+  raw_cnt = _raw_device_count_nvml()
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
+/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/scripts/text-extraction/document-routing/final/pipeline.py:705: DeprecationWarning: Field `annotations` is deprecated; use `meta` instead.
+  getattr(picture, "annotations", [])

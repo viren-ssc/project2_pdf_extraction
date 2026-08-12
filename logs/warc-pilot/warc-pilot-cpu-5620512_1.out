@@ -1,0 +1,28 @@
+Array task:   1
+Sample:       2
+PDF:          0129a65634d7_TP14371F-9.pdf
+Run name:     warc_pilot_002_0129a65634d7_TP14371F-9
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/0129a65634d7_TP14371F-9.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_002_0129a65634d7_TP14371F-9
+PyMuPDF inspection completed.
+Pages: 10
+Native widgets: 60
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 10
+Tables: 7
+Pictures: 5
+Charts queued for Granite: 0
+Structured form processing completed.
+Form pages: 10
+Page 1: pymupdf_native_widgets (success)
+Page 2: pymupdf_native_widgets (success)
+Page 3: pymupdf_native_widgets (success)
+Page 4: pymupdf_native_widgets (success)
+Page 5: pymupdf_native_widgets (success)
+Page 6: pymupdf_native_widgets (success)
+Page 7: pymupdf_native_widgets (success)
+Page 8: pymupdf_native_widgets (success)
+Page 9: pymupdf_native_widgets (success)
+Page 10: pymupdf_native_widgets (success)
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_002_0129a65634d7_TP14371F-9

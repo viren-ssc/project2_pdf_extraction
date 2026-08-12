@@ -1,0 +1,28 @@
+PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/344fcb320826_liberal_2009.pdf
+Output: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/table_vlm_test/table_alignment_test_01
+Force full-page OCR: True
+Image scale: 2.0
+Saved table 1: page=4, shape=21x3
+Saved table 2: page=5, shape=19x3
+Saved table 3: page=6, shape=4x5
+Saved table 4: page=7, shape=19x3
+Saved table 5: page=9, shape=5x2
+Saved table 6: page=10, shape=6x5
+Saved table 7: page=11, shape=6x2
+Saved table 8: page=11, shape=14x3
+Saved table 9: page=12, shape=6x3
+Saved table 10: page=15, shape=21x3
+Saved table 11: page=16, shape=19x3
+Saved table 12: page=17, shape=4x5
+Saved table 13: page=18, shape=19x3
+Saved table 14: page=20, shape=5x2
+Saved table 15: page=21, shape=6x5
+Saved table 16: page=22, shape=6x3
+Saved table 17: page=23, shape=15x3
+Saved table 18: page=23, shape=6x3
+
+Docling table stage completed.
+Pages: 24
+Tables: 18
+Runtime: 100.13 seconds
+Granite queue: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/table_vlm_test/table_alignment_test_01/table_tasks.jsonl

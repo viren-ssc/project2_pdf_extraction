@@ -1,0 +1,944 @@
+Project root:     /home/vib000/canai_projects/project2_pdf_extraction
+Pipeline:         /home/vib000/canai_projects/project2_pdf_extraction/scripts/text-extraction/document-routing/final/pipeline.py
+Pipeline version:
+PIPELINE_VERSION = "final-1.2"
+
+
+============================================================
+[RUN] outputs/final/warc_pilot_001_007946a254b6_2005-01_1
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/007946a254b6_2005-01_1.pdf",
+  "pages": 2,
+  "tables": 0,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 0,
+  "table_html_fallbacks": 0,
+  "pictures": 2,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.0285,
+  "docling_runtime_seconds": 58.0618,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 58.0903,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_001_007946a254b6_2005-01_1
+[DONE] outputs/final/warc_pilot_001_007946a254b6_2005-01_1
+
+============================================================
+[RUN] outputs/final/warc_pilot_002_0129a65634d7_TP14371F-9
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/0129a65634d7_TP14371F-9.pdf",
+  "pages": 10,
+  "tables": 7,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 7,
+  "table_html_fallbacks": 0,
+  "pictures": 5,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 10,
+  "form_pages_successful": 10,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 60,
+  "readable_form_pages": 10,
+  "native_widgets": 60,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.3388,
+  "docling_runtime_seconds": 71.8716,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 72.2104,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_002_0129a65634d7_TP14371F-9
+[DONE] outputs/final/warc_pilot_002_0129a65634d7_TP14371F-9
+
+============================================================
+[RUN] outputs/final/warc_pilot_003_04350195bbfc_TP14371E-8
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/04350195bbfc_TP14371E-8.pdf",
+  "pages": 14,
+  "tables": 5,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 5,
+  "table_html_fallbacks": 0,
+  "pictures": 12,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 14,
+  "form_pages_successful": 14,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 84,
+  "readable_form_pages": 14,
+  "native_widgets": 84,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.4622,
+  "docling_runtime_seconds": 80.2374,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 80.6996,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_003_04350195bbfc_TP14371E-8
+[DONE] outputs/final/warc_pilot_003_04350195bbfc_TP14371E-8
+
+============================================================
+[RUN] outputs/final/warc_pilot_004_04d16a127fe7_TP14371E-5
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/04d16a127fe7_TP14371E-5.pdf",
+  "pages": 52,
+  "tables": 40,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 39,
+  "table_html_fallbacks": 1,
+  "pictures": 50,
+  "charts_detected": 2,
+  "charts_completed": 2,
+  "form_pages_structured": 52,
+  "form_pages_successful": 52,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 312,
+  "readable_form_pages": 52,
+  "native_widgets": 312,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 1.4586,
+  "docling_runtime_seconds": 208.5365,
+  "granite_model_load_seconds": 6.0176,
+  "granite_inference_seconds": 26.9157,
+  "known_component_runtime_seconds": 242.9284,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_004_04d16a127fe7_TP14371E-5
+[DONE] outputs/final/warc_pilot_004_04d16a127fe7_TP14371E-5
+
+============================================================
+[RUN] outputs/final/warc_pilot_005_0926d400aff8_av-2008-05
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/0926d400aff8_av-2008-05.pdf",
+  "pages": 2,
+  "tables": 0,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 0,
+  "table_html_fallbacks": 0,
+  "pictures": 2,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.0299,
+  "docling_runtime_seconds": 59.5019,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 59.5318,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_005_0926d400aff8_av-2008-05
+[DONE] outputs/final/warc_pilot_005_0926d400aff8_av-2008-05
+
+============================================================
+[RUN] outputs/final/warc_pilot_006_0dabd94f9f9e_pc_2009
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/0dabd94f9f9e_pc_2009.pdf",
+  "pages": 7,
+  "tables": 5,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 5,
+  "table_html_fallbacks": 0,
+  "pictures": 2,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 1,
+  "form_pages_successful": 0,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 4,
+  "readable_form_pages": 1,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": true,
+  "inspection_runtime_seconds": 0.0164,
+  "docling_runtime_seconds": 94.2021,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 94.2185,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_006_0dabd94f9f9e_pc_2009
+[DONE] outputs/final/warc_pilot_006_0dabd94f9f9e_pc_2009
+
+============================================================
+[RUN] outputs/final/warc_pilot_007_10a2294c9c15_51-007-x2010004-eng
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/10a2294c9c15_51-007-x2010004-eng.pdf",
+  "pages": 50,
+  "tables": 39,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 39,
+  "table_html_fallbacks": 0,
+  "pictures": 4,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 2,
+  "form_pages_successful": 0,
+  "form_pages_partial": 2,
+  "form_fields_extracted": 5,
+  "readable_form_pages": 2,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.2006,
+  "docling_runtime_seconds": 479.1956,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 479.3962,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_007_10a2294c9c15_51-007-x2010004-eng
+[DONE] outputs/final/warc_pilot_007_10a2294c9c15_51-007-x2010004-eng
+
+============================================================
+[RUN] outputs/final/warc_pilot_008_1165ae11ec98_CohenCommission-HearingTranscript-2010-12-13
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/1165ae11ec98_CohenCommission-HearingTranscript-2010-12-13.pdf",
+  "pages": 101,
+  "tables": 7,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 7,
+  "table_html_fallbacks": 0,
+  "pictures": 1,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 19,
+  "form_pages_successful": 0,
+  "form_pages_partial": 19,
+  "form_fields_extracted": 127,
+  "readable_form_pages": 19,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.442,
+  "docling_runtime_seconds": 272.5165,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 272.9585,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_008_1165ae11ec98_CohenCommission-HearingTranscript-2010-12-13
+[DONE] outputs/final/warc_pilot_008_1165ae11ec98_CohenCommission-HearingTranscript-2010-12-13
+
+============================================================
+[RUN] outputs/final/warc_pilot_009_1211a463cd52_RDIMS_1441543
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/1211a463cd52_RDIMS_1441543.pdf",
+  "pages": 3,
+  "tables": 0,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 0,
+  "table_html_fallbacks": 0,
+  "pictures": 2,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 1,
+  "form_pages_successful": 0,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 3,
+  "readable_form_pages": 1,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.0385,
+  "docling_runtime_seconds": 57.9744,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 58.0129,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_009_1211a463cd52_RDIMS_1441543
+[DONE] outputs/final/warc_pilot_009_1211a463cd52_RDIMS_1441543
+
+============================================================
+[RUN] outputs/final/warc_pilot_010_1401b33c514f_TP14371F-7
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/1401b33c514f_TP14371F-7.pdf",
+  "pages": 12,
+  "tables": 6,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 6,
+  "table_html_fallbacks": 0,
+  "pictures": 3,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 12,
+  "form_pages_successful": 12,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 72,
+  "readable_form_pages": 12,
+  "native_widgets": 72,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.3421,
+  "docling_runtime_seconds": 71.8105,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 72.1526,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_010_1401b33c514f_TP14371F-7
+[DONE] outputs/final/warc_pilot_010_1401b33c514f_TP14371F-7
+
+============================================================
+[RUN] outputs/final/warc_pilot_011_14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter.pdf",
+  "pages": 6,
+  "tables": 4,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 4,
+  "table_html_fallbacks": 0,
+  "pictures": 6,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 1,
+  "form_pages_successful": 0,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 6,
+  "readable_form_pages": 1,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.0427,
+  "docling_runtime_seconds": 87.6314,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 87.6741,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_011_14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter
+[DONE] outputs/final/warc_pilot_011_14957ef3498b_ResponseToVaryFundingForMusgamagwAndOthers-Letter
+
+============================================================
+[RUN] outputs/final/warc_pilot_012_19506a768fe1_oc_2005_f
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19506a768fe1_oc_2005_f.pdf",
+  "pages": 79,
+  "tables": 50,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 50,
+  "table_html_fallbacks": 0,
+  "pictures": 33,
+  "charts_detected": 15,
+  "charts_completed": 15,
+  "form_pages_structured": 6,
+  "form_pages_successful": 0,
+  "form_pages_partial": 6,
+  "form_fields_extracted": 161,
+  "readable_form_pages": 6,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.3715,
+  "docling_runtime_seconds": 361.1932,
+  "granite_model_load_seconds": 5.9463,
+  "granite_inference_seconds": 367.8896,
+  "known_component_runtime_seconds": 735.4006,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_012_19506a768fe1_oc_2005_f
+[DONE] outputs/final/warc_pilot_012_19506a768fe1_oc_2005_f
+
+============================================================
+[RUN] outputs/final/warc_pilot_013_19a2112f9f1e_RPP9-ProtectionLhabitatPreventionDeLaPollution
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/19a2112f9f1e_RPP9-ProtectionLhabitatPreventionDeLaPollution.pdf",
+  "pages": 55,
+  "tables": 8,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 8,
+  "table_html_fallbacks": 0,
+  "pictures": 4,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 1,
+  "form_pages_successful": 0,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 3,
+  "readable_form_pages": 1,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.2695,
+  "docling_runtime_seconds": 118.2169,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 118.4864,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_013_19a2112f9f1e_RPP9-ProtectionLhabitatPreventionDeLaPollution
+[DONE] outputs/final/warc_pilot_013_19a2112f9f1e_RPP9-ProtectionLhabitatPreventionDeLaPollution
+
+============================================================
+[RUN] outputs/final/warc_pilot_014_2d909d7084ef_liberal_2005
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/2d909d7084ef_liberal_2005.pdf",
+  "pages": 11,
+  "tables": 8,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 8,
+  "table_html_fallbacks": 0,
+  "pictures": 4,
+  "charts_detected": 2,
+  "charts_completed": 2,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": true,
+  "inspection_runtime_seconds": 0.0636,
+  "docling_runtime_seconds": 110.8152,
+  "granite_model_load_seconds": 12.5716,
+  "granite_inference_seconds": 29.0717,
+  "known_component_runtime_seconds": 152.5221,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_014_2d909d7084ef_liberal_2005
+[DONE] outputs/final/warc_pilot_014_2d909d7084ef_liberal_2005
+
+============================================================
+[RUN] outputs/final/warc_pilot_015_2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16.pdf",
+  "pages": 108,
+  "tables": 6,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 6,
+  "table_html_fallbacks": 0,
+  "pictures": 1,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 49,
+  "form_pages_successful": 0,
+  "form_pages_partial": 49,
+  "form_fields_extracted": 323,
+  "readable_form_pages": 49,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.5003,
+  "docling_runtime_seconds": 154.6818,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 155.1821,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_015_2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16
+[DONE] outputs/final/warc_pilot_015_2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16
+
+============================================================
+[RUN] outputs/final/warc_pilot_016_344fcb320826_liberal_2009
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/344fcb320826_liberal_2009.pdf",
+  "pages": 24,
+  "tables": 18,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 18,
+  "table_html_fallbacks": 0,
+  "pictures": 9,
+  "charts_detected": 3,
+  "charts_completed": 3,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": true,
+  "inspection_runtime_seconds": 0.0721,
+  "docling_runtime_seconds": 173.9152,
+  "granite_model_load_seconds": 6.0571,
+  "granite_inference_seconds": 43.2132,
+  "known_component_runtime_seconds": 223.2576,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_016_344fcb320826_liberal_2009
+[DONE] outputs/final/warc_pilot_016_344fcb320826_liberal_2009
+
+============================================================
+[RUN] outputs/final/warc_pilot_017_37df79a0d213_ml_2009
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/37df79a0d213_ml_2009.pdf",
+  "pages": 8,
+  "tables": 6,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 6,
+  "table_html_fallbacks": 0,
+  "pictures": 3,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": true,
+  "inspection_runtime_seconds": 0.0429,
+  "docling_runtime_seconds": 88.2025,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 88.2454,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_017_37df79a0d213_ml_2009
+[DONE] outputs/final/warc_pilot_017_37df79a0d213_ml_2009
+
+============================================================
+[RUN] outputs/final/warc_pilot_018_382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18.pdf",
+  "pages": 111,
+  "tables": 14,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 14,
+  "table_html_fallbacks": 0,
+  "pictures": 1,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 8,
+  "form_pages_successful": 0,
+  "form_pages_partial": 8,
+  "form_fields_extracted": 41,
+  "readable_form_pages": 8,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.5131,
+  "docling_runtime_seconds": 322.661,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 323.1741,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_018_382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18
+[DONE] outputs/final/warc_pilot_018_382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18
+
+============================================================
+[RUN] outputs/final/warc_pilot_019_39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche.pdf",
+  "pages": 133,
+  "tables": 14,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 14,
+  "table_html_fallbacks": 0,
+  "pictures": 3,
+  "charts_detected": 1,
+  "charts_completed": 1,
+  "form_pages_structured": 2,
+  "form_pages_successful": 0,
+  "form_pages_partial": 2,
+  "form_fields_extracted": 6,
+  "readable_form_pages": 2,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.5317,
+  "docling_runtime_seconds": 202.1263,
+  "granite_model_load_seconds": 5.9764,
+  "granite_inference_seconds": 26.4693,
+  "known_component_runtime_seconds": 235.1037,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_019_39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche
+[DONE] outputs/final/warc_pilot_019_39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche
+
+============================================================
+[RUN] outputs/final/warc_pilot_020_4209a3ccd7b2_TP14371E-6
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/4209a3ccd7b2_TP14371E-6.pdf",
+  "pages": 160,
+  "tables": 54,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 54,
+  "table_html_fallbacks": 0,
+  "pictures": 74,
+  "charts_detected": 5,
+  "charts_completed": 5,
+  "form_pages_structured": 160,
+  "form_pages_successful": 160,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 960,
+  "readable_form_pages": 160,
+  "native_widgets": 960,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 5.3005,
+  "docling_runtime_seconds": 340.4552,
+  "granite_model_load_seconds": 6.0783,
+  "granite_inference_seconds": 131.8934,
+  "known_component_runtime_seconds": 483.7274,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_020_4209a3ccd7b2_TP14371E-6
+[DONE] outputs/final/warc_pilot_020_4209a3ccd7b2_TP14371E-6
+[SKIP] Incomplete output: outputs/final/warc_pilot_021_489f1884840f_warc_pdf_489f1884840f
+
+============================================================
+[RUN] outputs/final/warc_pilot_022_50d22d70eb9d_cap_2009
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/50d22d70eb9d_cap_2009.pdf",
+  "pages": 4,
+  "tables": 2,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 2,
+  "table_html_fallbacks": 0,
+  "pictures": 1,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": true,
+  "inspection_runtime_seconds": 0.0211,
+  "docling_runtime_seconds": 109.4446,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 109.4657,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_022_50d22d70eb9d_cap_2009
+[DONE] outputs/final/warc_pilot_022_50d22d70eb9d_cap_2009
+
+============================================================
+[RUN] outputs/final/warc_pilot_023_52f9e5bb9841_Project1A-ExecutiveSummary
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/52f9e5bb9841_Project1A-ExecutiveSummary.pdf",
+  "pages": 4,
+  "tables": 0,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 0,
+  "table_html_fallbacks": 0,
+  "pictures": 0,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.0359,
+  "docling_runtime_seconds": 12.8449,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 12.8808,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_023_52f9e5bb9841_Project1A-ExecutiveSummary
+[DONE] outputs/final/warc_pilot_023_52f9e5bb9841_Project1A-ExecutiveSummary
+
+============================================================
+[RUN] outputs/final/warc_pilot_024_55baf4ae7ab3_rec_execri_pilplan_e
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/55baf4ae7ab3_rec_execri_pilplan_e.pdf",
+  "pages": 1,
+  "tables": 0,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 0,
+  "table_html_fallbacks": 0,
+  "pictures": 0,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 1,
+  "form_pages_successful": 0,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 4,
+  "readable_form_pages": 1,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.0102,
+  "docling_runtime_seconds": 9.8376,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 9.8478,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_024_55baf4ae7ab3_rec_execri_pilplan_e
+[DONE] outputs/final/warc_pilot_024_55baf4ae7ab3_rec_execri_pilplan_e
+
+============================================================
+[RUN] outputs/final/warc_pilot_025_b38e8348eaa0_TP14636E
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/b38e8348eaa0_TP14636E.PDF",
+  "pages": 2,
+  "tables": 0,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 0,
+  "table_html_fallbacks": 0,
+  "pictures": 4,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 1,
+  "form_pages_successful": 0,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 2,
+  "readable_form_pages": 1,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.1026,
+  "docling_runtime_seconds": 63.8658,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 63.9684,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_025_b38e8348eaa0_TP14636E
+[DONE] outputs/final/warc_pilot_025_b38e8348eaa0_TP14636E
+[SKIP] Incomplete output: outputs/final/warc_pilot_026_ba103a71469a_warc_pdf_ba103a71469a
+
+============================================================
+[RUN] outputs/final/warc_pilot_027_ccd157753c16_TP13705F
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/ccd157753c16_TP13705F.PDF",
+  "pages": 59,
+  "tables": 6,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 6,
+  "table_html_fallbacks": 0,
+  "pictures": 91,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 31,
+  "form_pages_successful": 0,
+  "form_pages_partial": 31,
+  "form_fields_extracted": 76,
+  "readable_form_pages": 31,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.2478,
+  "docling_runtime_seconds": 177.7991,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 178.0469,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_027_ccd157753c16_TP13705F
+[DONE] outputs/final/warc_pilot_027_ccd157753c16_TP13705F
+[SKIP] Incomplete output: outputs/final/warc_pilot_028_fdb848815937_warc_pdf_fdb848815937
+[SKIP] Incomplete output: outputs/final/warc_pilot_029_ff42c466f67d_warc_pdf_ff42c466f67d
+
+============================================================
+[RUN] outputs/final/warc_pilot_retry_489f1884840f_2010DAO_90_1-14HerringDisease
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/recovered_from_zip/489f1884840f_2010DAO_90_1-14HerringDisease.pdf",
+  "pages": 14,
+  "tables": 4,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 4,
+  "table_html_fallbacks": 0,
+  "pictures": 5,
+  "charts_detected": 5,
+  "charts_completed": 5,
+  "form_pages_structured": 3,
+  "form_pages_successful": 2,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 49,
+  "readable_form_pages": 3,
+  "native_widgets": 45,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.1223,
+  "docling_runtime_seconds": 102.8431,
+  "granite_model_load_seconds": 5.9134,
+  "granite_inference_seconds": 155.7291,
+  "known_component_runtime_seconds": 264.6079,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_retry_489f1884840f_2010DAO_90_1-14HerringDisease
+[DONE] outputs/final/warc_pilot_retry_489f1884840f_2010DAO_90_1-14HerringDisease
+
+============================================================
+[RUN] outputs/final/warc_pilot_retry_ba103a71469a_100920_-_Madden_Attachment
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/recovered_from_zip/ba103a71469a_100920_-_Madden_Attachment.pdf",
+  "pages": 8,
+  "tables": 0,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 0,
+  "table_html_fallbacks": 0,
+  "pictures": 11,
+  "charts_detected": 2,
+  "charts_completed": 2,
+  "form_pages_structured": 1,
+  "form_pages_successful": 0,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 5,
+  "readable_form_pages": 1,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": true,
+  "inspection_runtime_seconds": 0.0582,
+  "docling_runtime_seconds": 93.0356,
+  "granite_model_load_seconds": 6.0392,
+  "granite_inference_seconds": 37.5147,
+  "known_component_runtime_seconds": 136.6477,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_retry_ba103a71469a_100920_-_Madden_Attachment
+[DONE] outputs/final/warc_pilot_retry_ba103a71469a_100920_-_Madden_Attachment
+
+============================================================
+[RUN] outputs/final/warc_pilot_retry_fdb848815937_100929_-_Staniford_Presentation
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/recovered_from_zip/fdb848815937_100929_-_Staniford_Presentation.pdf",
+  "pages": 54,
+  "tables": 0,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 0,
+  "table_html_fallbacks": 0,
+  "pictures": 67,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.3124,
+  "docling_runtime_seconds": 201.8282,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 202.1406,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_retry_fdb848815937_100929_-_Staniford_Presentation
+[DONE] outputs/final/warc_pilot_retry_fdb848815937_100929_-_Staniford_Presentation
+
+============================================================
+[RUN] outputs/final/warc_pilot_retry_ff42c466f67d_Cohen_commission_report_pdf_1
+============================================================
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/recovered_from_zip/ff42c466f67d_Cohen_commission_report_pdf_1.pdf",
+  "pages": 2,
+  "tables": 0,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 0,
+  "table_html_fallbacks": 0,
+  "pictures": 2,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.0547,
+  "docling_runtime_seconds": 53.8978,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 53.9525,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_retry_ff42c466f67d_Cohen_commission_report_pdf_1
+[DONE] outputs/final/warc_pilot_retry_ff42c466f67d_Cohen_commission_report_pdf_1
+
+============================================================
+Re-finalization summary
+============================================================
+Completed: 29
+Skipped:   4
+Failed:    0

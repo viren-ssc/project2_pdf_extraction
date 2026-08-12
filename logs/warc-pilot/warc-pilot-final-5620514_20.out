@@ -1,0 +1,31 @@
+Array task:   20
+Sample:       21
+PDF:          50d22d70eb9d_cap_2009.pdf
+Run name:     warc_pilot_021_50d22d70eb9d_cap_2009
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/50d22d70eb9d_cap_2009.pdf",
+  "pages": 4,
+  "tables": 2,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 2,
+  "table_html_fallbacks": 0,
+  "pictures": 1,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": true,
+  "inspection_runtime_seconds": 0.0207,
+  "docling_runtime_seconds": 115.7987,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 115.8194,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_021_50d22d70eb9d_cap_2009

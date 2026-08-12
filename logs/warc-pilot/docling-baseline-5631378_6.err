@@ -1,0 +1,7 @@
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/360 [00:00<?, ?it/s]Loading weights: 100%|██████████| 360/360 [00:00<00:00, 5616.51it/s]
+Loading weights:   0%|          | 0/770 [00:00<?, ?it/s]Loading weights:   1%|▏         | 10/770 [00:00<00:21, 34.77it/s]Loading weights:   5%|▍         | 37/770 [00:00<00:06, 111.47it/s]Loading weights:  20%|██        | 157/770 [00:00<00:02, 255.93it/s]Loading weights:  45%|████▍     | 343/770 [00:00<00:00, 581.04it/s]Loading weights:  80%|████████  | 616/770 [00:01<00:00, 593.22it/s]Loading weights: 100%|██████████| 770/770 [00:01<00:00, 590.58it/s]
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/10a2294c9c15_51-007-x2010004-eng.pdf, page: 0, OCR rectangle: 0, processed image file <tempfile._TemporaryFileWrapper object at 0x7fe0178cea10>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'
+OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/10a2294c9c15_51-007-x2010004-eng.pdf, page: 0, OCR rectangle: 1, processed image file <tempfile._TemporaryFileWrapper object at 0x7fe01775a890>):
+ b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'

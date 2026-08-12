@@ -1,0 +1,26 @@
+Array task:   17
+Sample:       18
+PDF:          382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18.pdf
+Run name:     warc_pilot_018_382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_018_382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18
+PyMuPDF inspection completed.
+Pages: 111
+Native widgets: 0
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 111
+Tables: 14
+Pictures: 1
+Charts queued for Granite: 0
+Structured form processing completed.
+Form pages: 8
+Page 7: docling_generic_form_parser (partial)
+Page 22: docling_generic_form_parser (partial)
+Page 42: docling_generic_form_parser (partial)
+Page 68: docling_generic_form_parser (partial)
+Page 69: docling_generic_form_parser (partial)
+Page 91: docling_generic_form_parser (partial)
+Page 109: docling_generic_form_parser (partial)
+Page 110: docling_generic_form_parser (partial)
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_018_382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18

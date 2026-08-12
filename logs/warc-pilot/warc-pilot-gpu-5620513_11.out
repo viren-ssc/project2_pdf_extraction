@@ -1,0 +1,75 @@
+Array task:   11
+Sample:       12
+PDF:          19506a768fe1_oc_2005_f.pdf
+Run name:     warc_pilot_012_19506a768fe1_oc_2005_f
+Thu Jul 30 16:57:20 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 580.126.20             Driver Version: 580.126.20     CUDA Version: 13.0     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  Tesla V100-SXM2-16GB           Off |   00000000:1E:00.0 Off |                    0 |
+| N/A   44C    P0             41W /  300W |       0MiB /  16384MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+Chart tasks: 15
+GPU: Tesla V100-SXM2-16GB
+Model snapshot: /gpfs/fs7/ssc/ssc_dsai/.cache/huggingface/hub/models--ibm-granite--granite-vision-4.1-4b/snapshots/37d591f06319e8f1638b5adcf58bdf50e0f84f7a
+Model dtype: torch.float16
+
+Processing chart 1/15: page_012_picture_01.png
+Inference: 14.09 seconds
+
+Processing chart 2/15: page_013_picture_01.png
+Inference: 10.35 seconds
+
+Processing chart 3/15: page_015_picture_01.png
+Inference: 24.39 seconds
+
+Processing chart 4/15: page_016_picture_01.png
+Inference: 32.16 seconds
+
+Processing chart 5/15: page_017_picture_01.png
+Inference: 20.56 seconds
+
+Processing chart 6/15: page_018_picture_01.png
+Inference: 16.98 seconds
+
+Processing chart 7/15: page_019_picture_01.png
+Inference: 35.90 seconds
+
+Processing chart 8/15: page_020_picture_01.png
+Inference: 22.74 seconds
+
+Processing chart 9/15: page_021_picture_01.png
+Inference: 19.47 seconds
+
+Processing chart 10/15: page_021_picture_02.png
+Inference: 19.60 seconds
+
+Processing chart 11/15: page_023_picture_01.png
+Inference: 22.22 seconds
+
+Processing chart 12/15: page_072_picture_01.png
+Inference: 34.69 seconds
+
+Processing chart 13/15: page_073_picture_01.png
+Inference: 31.80 seconds
+
+Processing chart 14/15: page_078_picture_01.png
+Inference: 34.20 seconds
+
+Processing chart 15/15: page_079_picture_01.png
+Inference: 31.93 seconds
+
+Granite chart stage completed.

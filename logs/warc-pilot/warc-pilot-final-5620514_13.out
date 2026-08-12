@@ -1,0 +1,31 @@
+Array task:   13
+Sample:       14
+PDF:          2d909d7084ef_liberal_2005.pdf
+Run name:     warc_pilot_014_2d909d7084ef_liberal_2005
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.2",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/2d909d7084ef_liberal_2005.pdf",
+  "pages": 11,
+  "tables": 8,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 8,
+  "table_html_fallbacks": 0,
+  "pictures": 4,
+  "charts_detected": 2,
+  "charts_completed": 2,
+  "form_pages_structured": 0,
+  "form_pages_successful": 0,
+  "form_pages_partial": 0,
+  "form_fields_extracted": 0,
+  "readable_form_pages": 0,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": true,
+  "inspection_runtime_seconds": 0.1178,
+  "docling_runtime_seconds": 121.1527,
+  "granite_model_load_seconds": 5.9463,
+  "granite_inference_seconds": 27.4406,
+  "known_component_runtime_seconds": 154.6574,
+  "pipeline_complete": true
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_014_2d909d7084ef_liberal_2005

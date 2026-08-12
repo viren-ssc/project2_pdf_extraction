@@ -1,0 +1,49 @@
+Array task:   5
+Sample:       6
+PDF:          0dabd94f9f9e_pc_2009.pdf
+Run name:     warc_pilot_006_0dabd94f9f9e_pc_2009
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.5",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/0dabd94f9f9e_pc_2009.pdf",
+  "document_language": {
+    "language": "en",
+    "confidence": 0.9918,
+    "english_score": 365.0,
+    "french_score": 1.5,
+    "token_count": 1278,
+    "source": "page_text"
+  },
+  "pages": 7,
+  "tables": 5,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 5,
+  "table_html_fallbacks": 0,
+  "pictures": 2,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "charts_inserted_inline": 0,
+  "chart_inline_fallbacks": 0,
+  "image_placeholders_found": 2,
+  "form_pages_structured": 1,
+  "form_pages_successful": 0,
+  "form_pages_partial": 1,
+  "form_fields_extracted": 4,
+  "readable_form_pages": 1,
+  "forms_inserted_inline": 1,
+  "forms_positioned_by_source_anchor": 1,
+  "form_page_fallbacks": 0,
+  "form_document_fallbacks": 0,
+  "form_output_language_counts": {
+    "en": 1
+  },
+  "native_widgets": 0,
+  "document_is_scanned_candidate": true,
+  "inspection_runtime_seconds": 0.0409,
+  "docling_runtime_seconds": 92.5466,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 92.5875,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_006_0dabd94f9f9e_pc_2009

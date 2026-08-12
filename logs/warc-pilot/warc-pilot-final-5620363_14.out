@@ -1,0 +1,28 @@
+Array task:   14
+Sample:       15
+PDF:          2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16.pdf
+Run name:     warc_pilot_015_2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.1",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16.pdf",
+  "pages": 108,
+  "tables": 6,
+  "pictures": 1,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "form_pages_structured": 49,
+  "form_pages_successful": 0,
+  "form_pages_partial": 49,
+  "form_fields_extracted": 323,
+  "readable_form_pages": 49,
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.5003,
+  "docling_runtime_seconds": 154.6818,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 155.1821,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_015_2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16

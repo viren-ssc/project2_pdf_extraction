@@ -1,0 +1,49 @@
+Array task:   17
+Sample:       18
+PDF:          382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18.pdf
+Run name:     warc_pilot_018_382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.5",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18.pdf",
+  "document_language": {
+    "language": "en",
+    "confidence": 0.9929,
+    "english_score": 9881.0,
+    "french_score": 35.0,
+    "token_count": 35660,
+    "source": "page_text"
+  },
+  "pages": 111,
+  "tables": 14,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 14,
+  "table_html_fallbacks": 0,
+  "pictures": 1,
+  "charts_detected": 0,
+  "charts_completed": 0,
+  "charts_inserted_inline": 0,
+  "chart_inline_fallbacks": 0,
+  "image_placeholders_found": 1,
+  "form_pages_structured": 8,
+  "form_pages_successful": 0,
+  "form_pages_partial": 8,
+  "form_fields_extracted": 41,
+  "readable_form_pages": 8,
+  "forms_inserted_inline": 8,
+  "forms_positioned_by_source_anchor": 6,
+  "form_page_fallbacks": 2,
+  "form_document_fallbacks": 0,
+  "form_output_language_counts": {
+    "en": 8
+  },
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.4035,
+  "docling_runtime_seconds": 316.0735,
+  "granite_model_load_seconds": 0.0,
+  "granite_inference_seconds": 0,
+  "known_component_runtime_seconds": 316.477,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_018_382dc6315c4d_CohenCommission-HearingTranscript-2011-04-18

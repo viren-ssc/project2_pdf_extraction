@@ -1,0 +1,23 @@
+Input document ff42c466f67d_warc_pdf_ff42c466f67d.pdf with format None does not match any allowed format: (dict_keys([<InputFormat.DOCX: 'docx'>, <InputFormat.DOC: 'doc'>, <InputFormat.PPTX: 'pptx'>, <InputFormat.PPT: 'ppt'>, <InputFormat.HTML: 'html'>, <InputFormat.IMAGE: 'image'>, <InputFormat.PDF: 'pdf'>, <InputFormat.ASCIIDOC: 'asciidoc'>, <InputFormat.MD: 'md'>, <InputFormat.CSV: 'csv'>, <InputFormat.XLSX: 'xlsx'>, <InputFormat.XLS: 'xls'>, <InputFormat.ODT: 'odt'>, <InputFormat.ODS: 'ods'>, <InputFormat.ODP: 'odp'>, <InputFormat.XML_USPTO: 'xml_uspto'>, <InputFormat.XML_JATS: 'xml_jats'>, <InputFormat.XML_XBRL: 'xml_xbrl'>, <InputFormat.XML_DOCLANG: 'xml_doclang'>, <InputFormat.DCLX: 'dclx'>, <InputFormat.METS_GBS: 'mets_gbs'>, <InputFormat.JSON_DOCLING: 'json_docling'>, <InputFormat.AUDIO: 'audio'>, <InputFormat.VIDEO: 'video'>, <InputFormat.VTT: 'vtt'>, <InputFormat.LATEX: 'latex'>, <InputFormat.EMAIL: 'email'>, <InputFormat.EPUB: 'epub'>, <InputFormat.BOXNOTE: 'boxnote'>]))
+Traceback (most recent call last):
+  File "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/scripts/text-extraction/document-routing/final/pipeline.py", line 3526, in <module>
+    main()
+  File "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/scripts/text-extraction/document-routing/final/pipeline.py", line 3516, in main
+    run_extraction(args)
+  File "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/scripts/text-extraction/document-routing/final/pipeline.py", line 1975, in run_extraction
+    run_docling_extraction(
+  File "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/scripts/text-extraction/document-routing/final/pipeline.py", line 975, in run_docling_extraction
+    conversion_result = converter.convert(pdf_path)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/lib/python3.11/site-packages/pydantic/_internal/_validate_call.py", line 40, in wrapper_function
+    return wrapper(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/lib/python3.11/site-packages/pydantic/_internal/_validate_call.py", line 137, in __call__
+    res = self.__pydantic_validator__.validate_python(pydantic_core.ArgsKwargs(args, kwargs))
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/lib/python3.11/site-packages/docling/document_converter.py", line 494, in convert
+    return next(all_res)
+           ^^^^^^^^^^^^^
+  File "/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/lib/python3.11/site-packages/docling/document_converter.py", line 570, in convert_all
+    raise ConversionError(
+docling.exceptions.ConversionError: Conversion failed for: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/ff42c466f67d_warc_pdf_ff42c466f67d.pdf with status: skipped. Errors: File format not allowed: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/ff42c466f67d_warc_pdf_ff42c466f67d.pdf

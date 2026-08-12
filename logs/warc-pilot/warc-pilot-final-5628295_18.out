@@ -1,0 +1,49 @@
+Array task:   18
+Sample:       19
+PDF:          39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche.pdf
+Run name:     warc_pilot_019_39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche
+Final pipeline output created.
+{
+  "pipeline_version": "final-1.5",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche.pdf",
+  "document_language": {
+    "language": "fr",
+    "confidence": 0.9667,
+    "english_score": 231.0,
+    "french_score": 13628.0,
+    "token_count": 38593,
+    "source": "page_text"
+  },
+  "pages": 133,
+  "tables": 14,
+  "table_display_format": "embedded_html",
+  "table_html_replacements": 14,
+  "table_html_fallbacks": 0,
+  "pictures": 3,
+  "charts_detected": 1,
+  "charts_completed": 1,
+  "charts_inserted_inline": 1,
+  "chart_inline_fallbacks": 0,
+  "image_placeholders_found": 3,
+  "form_pages_structured": 2,
+  "form_pages_successful": 0,
+  "form_pages_partial": 2,
+  "form_fields_extracted": 6,
+  "readable_form_pages": 2,
+  "forms_inserted_inline": 2,
+  "forms_positioned_by_source_anchor": 2,
+  "form_page_fallbacks": 0,
+  "form_document_fallbacks": 0,
+  "form_output_language_counts": {
+    "fr": 2
+  },
+  "native_widgets": 0,
+  "document_is_scanned_candidate": false,
+  "inspection_runtime_seconds": 0.4641,
+  "docling_runtime_seconds": 188.741,
+  "granite_model_load_seconds": 6.1029,
+  "granite_inference_seconds": 26.5669,
+  "known_component_runtime_seconds": 221.8749,
+  "pipeline_complete": false
+}
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/warc_pilot_019_39223b39c0b9_RPP5-ApercuDeLaGestionDeLaPeche

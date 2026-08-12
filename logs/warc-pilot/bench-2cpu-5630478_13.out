@@ -1,0 +1,18 @@
+Array task:   13
+Sample:       14
+PDF:          2d909d7084ef_liberal_2005.pdf
+Run name:     cpu_bench_2c_014_2d909d7084ef_liberal_2005
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/2d909d7084ef_liberal_2005.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_014_2d909d7084ef_liberal_2005
+PyMuPDF inspection completed.
+Pages: 11
+Native widgets: 0
+Scanned document candidate: True
+Docling extraction completed.
+Pages: 11
+Tables: 8
+Pictures: 4
+Charts queued for Granite: 2
+Structured form processing completed.
+Form pages: 0
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_014_2d909d7084ef_liberal_2005

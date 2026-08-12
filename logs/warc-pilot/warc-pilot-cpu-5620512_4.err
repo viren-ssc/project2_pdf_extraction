@@ -1,0 +1,7 @@
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/360 [00:00<?, ?it/s]Loading weights: 100%|██████████| 360/360 [00:00<00:00, 7929.70it/s]
+Loading weights:   0%|          | 0/770 [00:00<?, ?it/s]Loading weights:  95%|█████████▍| 729/770 [00:00<00:00, 7289.14it/s]Loading weights: 100%|██████████| 770/770 [00:00<00:00, 7346.03it/s]
+/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/lib/python3.11/site-packages/torch/cuda/__init__.py:1112: UserWarning: Can't initialize NVML
+  raw_cnt = _raw_device_count_nvml()
+/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/scripts/text-extraction/document-routing/final/pipeline.py:413: DeprecationWarning: Field `annotations` is deprecated; use `meta` instead.
+  getattr(picture, "annotations", [])

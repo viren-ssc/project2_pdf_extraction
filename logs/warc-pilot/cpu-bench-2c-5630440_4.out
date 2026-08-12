@@ -1,0 +1,67 @@
+Array task:   4
+Sample:       5
+PDF:          2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16.pdf
+Run name:     cpu_bench_2c_005_2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_005_2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16
+PyMuPDF inspection completed.
+Pages: 108
+Native widgets: 0
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 108
+Tables: 6
+Pictures: 1
+Charts queued for Granite: 0
+Structured form processing completed.
+Form pages: 49
+Page 10: docling_generic_form_parser (partial)
+Page 11: docling_generic_form_parser (partial)
+Page 12: docling_generic_form_parser (partial)
+Page 13: docling_generic_form_parser (partial)
+Page 14: docling_generic_form_parser (partial)
+Page 16: docling_generic_form_parser (partial)
+Page 20: docling_generic_form_parser (partial)
+Page 21: docling_generic_form_parser (partial)
+Page 22: docling_generic_form_parser (partial)
+Page 24: docling_generic_form_parser (partial)
+Page 25: docling_generic_form_parser (partial)
+Page 32: docling_generic_form_parser (partial)
+Page 35: docling_generic_form_parser (partial)
+Page 38: docling_generic_form_parser (partial)
+Page 41: docling_generic_form_parser (partial)
+Page 42: docling_generic_form_parser (partial)
+Page 48: docling_generic_form_parser (partial)
+Page 49: docling_generic_form_parser (partial)
+Page 51: docling_generic_form_parser (partial)
+Page 52: docling_generic_form_parser (partial)
+Page 53: docling_generic_form_parser (partial)
+Page 54: docling_generic_form_parser (partial)
+Page 55: docling_generic_form_parser (partial)
+Page 57: docling_generic_form_parser (partial)
+Page 58: docling_generic_form_parser (partial)
+Page 66: docling_generic_form_parser (partial)
+Page 68: docling_generic_form_parser (partial)
+Page 69: docling_generic_form_parser (partial)
+Page 70: docling_generic_form_parser (partial)
+Page 72: docling_generic_form_parser (partial)
+Page 74: docling_generic_form_parser (partial)
+Page 75: docling_generic_form_parser (partial)
+Page 79: docling_generic_form_parser (partial)
+Page 80: docling_generic_form_parser (partial)
+Page 81: docling_generic_form_parser (partial)
+Page 82: docling_generic_form_parser (partial)
+Page 83: docling_generic_form_parser (partial)
+Page 84: docling_generic_form_parser (partial)
+Page 85: docling_generic_form_parser (partial)
+Page 89: docling_generic_form_parser (partial)
+Page 90: docling_generic_form_parser (partial)
+Page 92: docling_generic_form_parser (partial)
+Page 93: docling_generic_form_parser (partial)
+Page 94: docling_generic_form_parser (partial)
+Page 100: docling_generic_form_parser (partial)
+Page 101: docling_generic_form_parser (partial)
+Page 103: docling_generic_form_parser (partial)
+Page 104: docling_generic_form_parser (partial)
+Page 106: docling_generic_form_parser (partial)
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_005_2f2fabead4b0_CohenCommission-HearingTranscript-2011-09-16

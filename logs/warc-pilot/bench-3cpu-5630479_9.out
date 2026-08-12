@@ -1,0 +1,30 @@
+Array task:   9
+Sample:       10
+PDF:          1401b33c514f_TP14371F-7.pdf
+Run name:     cpu_bench_3c_010_1401b33c514f_TP14371F-7
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/1401b33c514f_TP14371F-7.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_3c_010_1401b33c514f_TP14371F-7
+PyMuPDF inspection completed.
+Pages: 12
+Native widgets: 72
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 12
+Tables: 6
+Pictures: 3
+Charts queued for Granite: 0
+Structured form processing completed.
+Form pages: 12
+Page 1: pymupdf_native_widgets (success)
+Page 2: pymupdf_native_widgets (success)
+Page 3: pymupdf_native_widgets (success)
+Page 4: pymupdf_native_widgets (success)
+Page 5: pymupdf_native_widgets (success)
+Page 6: pymupdf_native_widgets (success)
+Page 7: pymupdf_native_widgets (success)
+Page 8: pymupdf_native_widgets (success)
+Page 9: pymupdf_native_widgets (success)
+Page 10: pymupdf_native_widgets (success)
+Page 11: pymupdf_native_widgets (success)
+Page 12: pymupdf_native_widgets (success)
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_3c_010_1401b33c514f_TP14371F-7

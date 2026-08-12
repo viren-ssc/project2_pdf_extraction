@@ -1,0 +1,18 @@
+Array task:   0
+Sample:       1
+PDF:          007946a254b6_2005-01_1.pdf
+Run name:     cpu_bench_2c_001_007946a254b6_2005-01_1
+Source PDF: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/007946a254b6_2005-01_1.pdf
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_001_007946a254b6_2005-01_1
+PyMuPDF inspection completed.
+Pages: 2
+Native widgets: 0
+Scanned document candidate: False
+Docling extraction completed.
+Pages: 2
+Tables: 0
+Pictures: 2
+Charts queued for Granite: 0
+Structured form processing completed.
+Form pages: 0
+Output folder: /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/cpu_bench_2c_001_007946a254b6_2005-01_1

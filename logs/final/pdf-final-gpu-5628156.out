@@ -1,0 +1,86 @@
+Fri Jul 31 17:06:01 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 580.126.20             Driver Version: 580.126.20     CUDA Version: 13.0     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  Tesla V100-SXM2-16GB           Off |   00000000:1D:00.0 Off |                    0 |
+| N/A   32C    P0             41W /  300W |       0MiB /  16384MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+Chart tasks: 15
+GPU: Tesla V100-SXM2-16GB
+Model snapshot: /gpfs/fs7/ssc/ssc_dsai/.cache/huggingface/hub/models--ibm-granite--granite-vision-4.1-4b/snapshots/37d591f06319e8f1638b5adcf58bdf50e0f84f7a
+Model dtype: torch.float16
+
+Processing chart 1/15: page_012_picture_01.png
+Output language: fr (chart_task)
+Inference: 17.09 seconds
+
+Processing chart 2/15: page_013_picture_01.png
+Output language: fr (chart_task)
+Inference: 10.33 seconds
+
+Processing chart 3/15: page_015_picture_01.png
+Output language: fr (chart_task)
+Inference: 24.43 seconds
+
+Processing chart 4/15: page_016_picture_01.png
+Output language: fr (chart_task)
+Inference: 32.21 seconds
+
+Processing chart 5/15: page_017_picture_01.png
+Output language: fr (chart_task)
+Inference: 20.86 seconds
+
+Processing chart 6/15: page_018_picture_01.png
+Output language: fr (chart_task)
+Inference: 17.21 seconds
+
+Processing chart 7/15: page_019_picture_01.png
+Output language: fr (chart_task)
+Inference: 36.59 seconds
+
+Processing chart 8/15: page_020_picture_01.png
+Output language: fr (chart_task)
+Inference: 23.19 seconds
+
+Processing chart 9/15: page_021_picture_01.png
+Output language: fr (chart_task)
+Inference: 19.79 seconds
+
+Processing chart 10/15: page_021_picture_02.png
+Output language: fr (chart_task)
+Inference: 20.01 seconds
+
+Processing chart 11/15: page_023_picture_01.png
+Output language: fr (chart_task)
+Inference: 22.65 seconds
+
+Processing chart 12/15: page_072_picture_01.png
+Output language: fr (chart_task)
+Inference: 35.36 seconds
+
+Processing chart 13/15: page_073_picture_01.png
+Output language: fr (chart_task)
+Inference: 32.71 seconds
+
+Processing chart 14/15: page_078_picture_01.png
+Output language: fr (chart_task)
+Inference: 34.97 seconds
+
+Processing chart 15/15: page_079_picture_01.png
+Output language: fr (chart_task)
+Inference: 32.51 seconds
+
+Granite chart stage completed.
