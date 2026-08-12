@@ -24,6 +24,26 @@ from validate_benchmark_manifest import manifest_entries
 
 
 class PersistentWorkerTests(unittest.TestCase):
+    def test_submitter_propagates_converter_limits(self) -> None:
+        repository_root = Path(__file__).resolve().parents[4]
+        submitter = repository_root / (
+            "slurm/benchmarks/submit_persistent_docling_benchmark.sh"
+        )
+        worker = repository_root / (
+            "slurm/benchmarks/run_persistent_docling_worker.sh"
+        )
+        submitter_text = submitter.read_text(encoding="utf-8")
+        worker_text = worker.read_text(encoding="utf-8")
+
+        for variable in (
+            "MAX_DOCUMENTS_PER_CONVERTER",
+            "MAX_PAGES_PER_CONVERTER",
+        ):
+            self.assertIn(f"{variable}=${variable}", submitter_text)
+            self.assertIn(f'"${variable}"', worker_text)
+
+        self.assertIn("SHARD_SIZE < 1 || SHARD_SIZE > 50", submitter_text)
+
     def test_batches_respect_document_and_page_limits(self) -> None:
         items = [
             PdfWorkItem(

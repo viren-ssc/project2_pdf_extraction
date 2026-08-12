@@ -7,6 +7,8 @@ PDF_ROOT="$PROJECT_ROOT/samples/warc_pdf_samples/all"
 PDF_LIST="${PDF_LIST:-$PROJECT_ROOT/data/warc_pilot/valid_pdf_list.txt}"
 SHARD_SIZE="${SHARD_SIZE:-20}"
 CPU_CONCURRENCY="${CPU_CONCURRENCY:-12}"
+MAX_DOCUMENTS_PER_CONVERTER="${MAX_DOCUMENTS_PER_CONVERTER:-$SHARD_SIZE}"
+MAX_PAGES_PER_CONVERTER="${MAX_PAGES_PER_CONVERTER:-500}"
 BENCHMARK_RUN_ID="${BENCHMARK_RUN_ID:-}"
 MAX_FILE_SIZE="${MAX_FILE_SIZE:-104857600}"
 MAX_NUM_PAGES="${MAX_NUM_PAGES:-500}"
@@ -32,6 +34,16 @@ if ! [[ "$CPU_CONCURRENCY" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 
+if ! [[ "$MAX_DOCUMENTS_PER_CONVERTER" =~ ^[0-9]+$ ]]; then
+    echo "MAX_DOCUMENTS_PER_CONVERTER must be a decimal integer." >&2
+    exit 2
+fi
+
+if ! [[ "$MAX_PAGES_PER_CONVERTER" =~ ^[0-9]+$ ]]; then
+    echo "MAX_PAGES_PER_CONVERTER must be a decimal integer." >&2
+    exit 2
+fi
+
 if ! [[ "$MAX_FILE_SIZE" =~ ^[0-9]+$ ]]; then
     echo "MAX_FILE_SIZE must be a decimal integer." >&2
     exit 2
@@ -44,16 +56,33 @@ fi
 
 SHARD_SIZE=$((10#$SHARD_SIZE))
 CPU_CONCURRENCY=$((10#$CPU_CONCURRENCY))
+MAX_DOCUMENTS_PER_CONVERTER=$((10#$MAX_DOCUMENTS_PER_CONVERTER))
+MAX_PAGES_PER_CONVERTER=$((10#$MAX_PAGES_PER_CONVERTER))
 MAX_FILE_SIZE=$((10#$MAX_FILE_SIZE))
 MAX_NUM_PAGES=$((10#$MAX_NUM_PAGES))
 
-if (( SHARD_SIZE < 10 || SHARD_SIZE > 50 )); then
-    echo "SHARD_SIZE must be between 10 and 50." >&2
+if (( SHARD_SIZE < 1 || SHARD_SIZE > 50 )); then
+    echo "SHARD_SIZE must be between 1 and 50." >&2
     exit 2
 fi
 
 if (( CPU_CONCURRENCY < 1 )); then
     echo "CPU_CONCURRENCY must be at least one." >&2
+    exit 2
+fi
+
+if (( MAX_DOCUMENTS_PER_CONVERTER < 1 )); then
+    echo "MAX_DOCUMENTS_PER_CONVERTER must be at least one." >&2
+    exit 2
+fi
+
+if (( MAX_DOCUMENTS_PER_CONVERTER > SHARD_SIZE )); then
+    echo "MAX_DOCUMENTS_PER_CONVERTER cannot exceed SHARD_SIZE." >&2
+    exit 2
+fi
+
+if (( MAX_PAGES_PER_CONVERTER < 1 )); then
+    echo "MAX_PAGES_PER_CONVERTER must be at least one." >&2
     exit 2
 fi
 
@@ -143,6 +172,8 @@ echo "PDFs:             $NUM_PDFS"
 echo "Shard size:       $SHARD_SIZE"
 echo "Worker shards:    $NUM_SHARDS"
 echo "CPU concurrency:  $CPU_CONCURRENCY"
+echo "Documents/load:   $MAX_DOCUMENTS_PER_CONVERTER"
+echo "Pages/load:       $MAX_PAGES_PER_CONVERTER"
 echo "Benchmark run ID: $BENCHMARK_RUN_ID"
 
 if (( NUM_SHARDS < CPU_CONCURRENCY )); then
@@ -168,7 +199,7 @@ PERSISTENT_JOB="$(
         --parsable \
         --dependency="afterany:$BASELINE_JOB" \
         --array="0-${LAST_SHARD_INDEX}%${CPU_CONCURRENCY}" \
-        --export="ALL,PROJECT_ROOT=$PROJECT_ROOT,PDF_ROOT=$PDF_ROOT,PDF_LIST=$PDF_LIST,SHARD_SIZE=$SHARD_SIZE,RUN_PREFIX=$PERSISTENT_PREFIX,MAX_FILE_SIZE=$MAX_FILE_SIZE,MAX_NUM_PAGES=$MAX_NUM_PAGES" \
+        --export="ALL,PROJECT_ROOT=$PROJECT_ROOT,PDF_ROOT=$PDF_ROOT,PDF_LIST=$PDF_LIST,SHARD_SIZE=$SHARD_SIZE,RUN_PREFIX=$PERSISTENT_PREFIX,MAX_DOCUMENTS_PER_CONVERTER=$MAX_DOCUMENTS_PER_CONVERTER,MAX_PAGES_PER_CONVERTER=$MAX_PAGES_PER_CONVERTER,MAX_FILE_SIZE=$MAX_FILE_SIZE,MAX_NUM_PAGES=$MAX_NUM_PAGES" \
         "$WORKER"
 )"
 

@@ -51,6 +51,13 @@ do
     fi
 done
 
+echo "Shard index:               $SLURM_ARRAY_TASK_ID"
+echo "Shard size:                $SHARD_SIZE"
+echo "Maximum documents/load:    $MAX_DOCUMENTS_PER_CONVERTER"
+echo "Maximum pages/load:        $MAX_PAGES_PER_CONVERTER"
+echo "Maximum PDF pages:         $MAX_NUM_PAGES"
+echo "Maximum PDF bytes:         $MAX_FILE_SIZE"
+
 "$DOCLING_PYTHON" "$WORKER" \
     --pdf-list "$PDF_LIST" \
     --pdf-root "$PDF_ROOT" \

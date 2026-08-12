@@ -482,6 +482,12 @@ def main() -> None:
     summary = {
         "shard_index": args.shard_index,
         "shard_size": len(shard_entries),
+        "configured_shard_size": args.shard_size,
+        "max_documents_per_converter": args.max_documents_per_converter,
+        "max_pages_per_converter": args.max_pages_per_converter,
+        "max_file_size": args.max_file_size,
+        "max_num_pages": args.max_num_pages,
+        "rss_warning_mb": args.rss_warning_mb,
         "successful_pdfs": success_count,
         "partial_pdfs": partial_count,
         "failed_pdfs": len(worker_results) - success_count - partial_count,

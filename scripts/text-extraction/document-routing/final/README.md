@@ -1841,16 +1841,28 @@ with:
 cd ~/canai_projects/project2_pdf_extraction
 
 PDF_LIST="$PWD/data/warc_pilot/valid_pdf_list.txt" \
-SHARD_SIZE=20 \
-BENCHMARK_RUN_ID=pilot_2026_08_11 \
+SHARD_SIZE=2 \
+CPU_CONCURRENCY=12 \
+MAX_DOCUMENTS_PER_CONVERTER=2 \
+MAX_PAGES_PER_CONVERTER=100 \
+BENCHMARK_RUN_ID=pilot_shard2_2026_08_12 \
 bash slurm/benchmarks/submit_persistent_docling_benchmark.sh
 ```
 
 The submitter runs the current one-process-per-PDF baseline first and the
 persistent-worker array second so they do not compete. A meaningful 24-core
-throughput test needs at least `SHARD_SIZE * 12` PDFs. The 25-PDF WARC pilot is
-still useful as a correctness and model-initialization smoke test, but it cannot
-fill the complete CPU budget with 20-PDF shards.
+throughput test needs at least `SHARD_SIZE * CPU_CONCURRENCY` PDFs. The first
+20-PDF-shard pilot exceeded its 7 GB allocation after saving 13 PDFs. The
+two-PDF configuration above creates 13 shards for the 25-PDF pilot, runs up to
+12 workers concurrently, and limits retained state before converter recycling.
+It is a safer memory and throughput follow-up, though model initialization is
+amortized across only two PDFs.
+
+`SHARD_SIZE` accepts 1 through 50 PDFs. `MAX_DOCUMENTS_PER_CONVERTER` controls
+how many PDFs reuse one converter and cannot exceed the shard size.
+`MAX_PAGES_PER_CONVERTER` starts a fresh converter batch before adding another
+PDF would cross that accumulated-page threshold. A single PDF larger than the
+threshold still runs alone, subject to `MAX_NUM_PAGES`.
 
 `BENCHMARK_RUN_ID` is required and must be unique. It is added to both output
 prefixes. Before submitting either array, the script rejects output collisions,
