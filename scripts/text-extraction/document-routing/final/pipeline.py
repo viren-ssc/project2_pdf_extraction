@@ -452,12 +452,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=20,
         help="Pages below this non-space character count are scan candidates.",
     )
-    inspect_parser.add_argument(
-        "--max-pages",
-        type=int,
-        default=None,
-        help="Optional safety limit checked before inspecting page content.",
-    )
 
     extract_parser = subparsers.add_parser(
         "extract",
@@ -578,11 +572,6 @@ def compact_character_count(text: str) -> int:
 def run_inspection(args: argparse.Namespace) -> None:
     """Inspect native PDF signals before the heavier Docling stage."""
 
-    max_pages = getattr(args, "max_pages", None)
-
-    if max_pages is not None and max_pages < 1:
-        raise ValueError("--max-pages must be at least one.")
-
     # PyMuPDF changed its import name over time. Supporting both names keeps
     # this script compatible with the existing canai-rag environment.
     try:
@@ -604,11 +593,6 @@ def run_inspection(args: argparse.Namespace) -> None:
     start_time = time.perf_counter()
 
     with pymupdf.open(pdf_path) as document:
-        if max_pages is not None and len(document) > max_pages:
-            raise RuntimeError(
-                f"PDF has {len(document)} pages; limit is {max_pages}."
-            )
-
         for page_index, page in enumerate(document):
             page_number = page_index + 1
             native_text = page.get_text("text")
@@ -918,35 +902,6 @@ def run_docling_extraction(
 ) -> None:
     """Run Docling, save extracted assets, and create the routing manifest."""
 
-    require_files(pdf_path, inspection_path)
-    inspection = read_json(inspection_path)
-    document_is_scanned = bool(
-        inspection.get("document_is_scanned_candidate")
-    )
-
-    converter = create_docling_converter(
-        languages=languages,
-        force_full_page_ocr=document_is_scanned,
-    )
-    start_time = time.perf_counter()
-    conversion_result = converter.convert(pdf_path)
-    docling_runtime = time.perf_counter() - start_time
-
-    save_docling_conversion_result(
-        pdf_path=pdf_path,
-        output_folder=output_folder,
-        inspection=inspection,
-        conversion_result=conversion_result,
-        docling_runtime=docling_runtime,
-    )
-
-
-def create_docling_converter(
-    languages: list[str],
-    force_full_page_ocr: bool,
-) -> Any:
-    """Construct a Docling converter for one stable OCR routing mode."""
-
     # These imports are intentionally inside this function. The inspect and
     # chart environments do not contain Docling, but they can still import the
     # same pipeline.py file and run their own stages.
@@ -958,6 +913,8 @@ def create_docling_converter(
     )
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
+    require_files(pdf_path, inspection_path)
+
     artifacts_value = os.environ.get("DOCLING_ARTIFACTS_PATH")
 
     if not artifacts_value:
@@ -966,12 +923,30 @@ def create_docling_converter(
             "Run: source $HOME/shared_cache_env.sh"
         )
 
+    tables_folder = output_folder / "tables"
+    assets_folder = output_folder / "assets"
+    charts_folder = output_folder / "charts"
+    page_text_folder = output_folder / "pages" / "docling-text"
+
+    for folder in (
+        tables_folder,
+        assets_folder,
+        charts_folder,
+        page_text_folder,
+    ):
+        folder.mkdir(parents=True, exist_ok=True)
+
+    inspection = read_json(inspection_path)
+    document_is_scanned = bool(
+        inspection.get("document_is_scanned_candidate")
+    )
+
     pipeline_options = PdfPipelineOptions(
         artifacts_path=Path(artifacts_value),
         do_ocr=True,
         ocr_options=TesseractCliOcrOptions(
             lang=languages,
-            force_full_page_ocr=force_full_page_ocr,
+            force_full_page_ocr=document_is_scanned,
         ),
         do_table_structure=True,
         table_structure_options=TableStructureOptions(
@@ -988,7 +963,7 @@ def create_docling_converter(
         document_timeout=600,
     )
 
-    return DocumentConverter(
+    converter = DocumentConverter(
         format_options={
             InputFormat.PDF: PdfFormatOption(
                 pipeline_options=pipeline_options
@@ -996,36 +971,10 @@ def create_docling_converter(
         }
     )
 
-
-def save_docling_conversion_result(
-    pdf_path: Path,
-    output_folder: Path,
-    inspection: dict[str, Any],
-    conversion_result: Any,
-    docling_runtime: float,
-) -> None:
-    """Save one Docling result using the same format as single-PDF runs."""
-
-    tables_folder = output_folder / "tables"
-    assets_folder = output_folder / "assets"
-    charts_folder = output_folder / "charts"
-    page_text_folder = output_folder / "pages" / "docling-text"
-
-    for folder in (
-        tables_folder,
-        assets_folder,
-        charts_folder,
-        page_text_folder,
-    ):
-        folder.mkdir(parents=True, exist_ok=True)
-
-    document_is_scanned = bool(
-        inspection.get("document_is_scanned_candidate")
-    )
+    start_time = time.perf_counter()
+    conversion_result = converter.convert(pdf_path)
     document = conversion_result.document
-
-    if document is None:
-        raise RuntimeError("Docling did not return a document.")
+    docling_runtime = time.perf_counter() - start_time
 
     document_markdown = document.export_to_markdown()
     (output_folder / "document.md").write_text(

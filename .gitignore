@@ -8,6 +8,9 @@ experiments/**/outputs/
 results/
 
 # SLURM logs
+logs/
+*.out
+*.err
 
 # Local AI and agentic-coding instructions
 # These files configure local assistants and must not be pushed to GitHub.

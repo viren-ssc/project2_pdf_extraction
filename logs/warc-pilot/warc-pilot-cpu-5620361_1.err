@@ -1,14 +1,0 @@
-[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
-Loading weights:   0%|          | 0/360 [00:00<?, ?it/s]Loading weights: 100%|██████████| 360/360 [00:00<00:00, 7389.87it/s]
-Loading weights:   0%|          | 0/770 [00:00<?, ?it/s]Loading weights: 100%|██████████| 770/770 [00:00<00:00, 7697.84it/s]Loading weights: 100%|██████████| 770/770 [00:00<00:00, 7685.51it/s]
-/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/lib/python3.11/site-packages/torch/cuda/__init__.py:1112: UserWarning: Can't initialize NVML
-  raw_cnt = _raw_device_count_nvml()
-Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
-Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
-Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
-Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
-Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
-Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
-Usage of TableItem.export_to_dataframe() without `doc` argument is deprecated.
-/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/scripts/text-extraction/document-routing/final/pipeline.py:411: DeprecationWarning: Field `annotations` is deprecated; use `meta` instead.
-  getattr(picture, "annotations", [])

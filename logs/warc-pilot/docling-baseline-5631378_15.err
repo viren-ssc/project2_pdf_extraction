@@ -1,3 +1,0 @@
-[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
-Loading weights:   0%|          | 0/360 [00:00<?, ?it/s]Loading weights: 100%|██████████| 360/360 [00:00<00:00, 8745.02it/s]
-Loading weights:   0%|          | 0/770 [00:00<?, ?it/s]Loading weights: 100%|██████████| 770/770 [00:00<00:00, 13432.49it/s]

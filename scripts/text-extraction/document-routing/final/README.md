@@ -1342,15 +1342,8 @@ Validate Python:
 ```bash
 DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
 PIPELINE="scripts/text-extraction/document-routing/final/pipeline.py"
-SHARD_WORKER="scripts/text-extraction/document-routing/final/process_pdf_shard.py"
-SHARD_TEST="scripts/text-extraction/document-routing/final/test_process_pdf_shard.py"
-BENCHMARK_VALIDATOR="scripts/text-extraction/document-routing/final/validate_benchmark_manifest.py"
 
-"$DOCLING_PYTHON" -m py_compile \
-    "$PIPELINE" \
-    "$SHARD_WORKER" \
-    "$BENCHMARK_VALIDATOR"
-"$DOCLING_PYTHON" "$SHARD_TEST"
+"$DOCLING_PYTHON" -m py_compile "$PIPELINE"
 ```
 
 A successful compile prints nothing.
@@ -1358,7 +1351,7 @@ A successful compile prints nothing.
 Validate the shell scripts:
 
 ```bash
-for script in slurm/final/*.sh slurm/warc-pilot/*.sh slurm/benchmarks/*.sh
+for script in slurm/final/*.sh slurm/warc-pilot/*.sh
 do
     echo "Checking $script"
     bash -n "$script" || exit 1
@@ -1809,85 +1802,6 @@ into compressed JSONL shards while retaining source provenance:
 During the current pilot, detailed per-PDF folders should remain available for
 manual review because `pipeline_complete: true` means the stages completed; it
 does not prove that every extracted value is accurate.
-
-### 30.1 Persistent Docling worker experiment
-
-The first pipeline optimization experiment measures whether reusing Docling
-models across a bounded PDF shard improves CPU throughput without changing
-extraction quality. It does not replace the current WARC pilot scripts.
-
-The experiment keeps PyMuPDF inspection in `canai-rag`. A worker running in
-`canai-docling` inspects every shard entry through that interpreter, then groups
-PDFs by the existing document-level OCR decision. Fully scanned candidates use
-a converter with forced full-page OCR. Other PDFs use a converter without that
-option. This preserves the current routing behavior while allowing each group
-to use `DocumentConverter.convert_all()`.
-
-Each successfully inspected PDF retains its own output folder and
-`worker_result.json`. Inspection failures are retained in the shard summary and
-also receive a per-PDF result when the output folder was safely created. A
-failed inspection, conversion, or output step does not discard successful
-results from the same shard.
-
-The worker can finalize chartless PDFs inside the persistent process when
-`--finalize-chartless` is supplied. The A/B benchmark deliberately leaves this
-option disabled so both arms stop after extraction and form processing. PDFs
-with chart tasks retain their queue for the existing Granite stage.
-
-After pushing this branch and pulling it on the cluster, submit the comparison
-with:
-
-```bash
-cd ~/canai_projects/project2_pdf_extraction
-
-PDF_LIST="$PWD/data/warc_pilot/valid_pdf_list.txt" \
-SHARD_SIZE=2 \
-CPU_CONCURRENCY=12 \
-MAX_DOCUMENTS_PER_CONVERTER=2 \
-MAX_PAGES_PER_CONVERTER=100 \
-BENCHMARK_RUN_ID=pilot_shard2_2026_08_12 \
-bash slurm/benchmarks/submit_persistent_docling_benchmark.sh
-```
-
-The submitter runs the current one-process-per-PDF baseline first and the
-persistent-worker array second so they do not compete. A meaningful 24-core
-throughput test needs at least `SHARD_SIZE * CPU_CONCURRENCY` PDFs. The first
-20-PDF-shard pilot exceeded its 7 GB allocation after saving 13 PDFs. The
-two-PDF configuration above creates 13 shards for the 25-PDF pilot, runs up to
-12 workers concurrently, and limits retained state before converter recycling.
-It is a safer memory and throughput follow-up, though model initialization is
-amortized across only two PDFs.
-
-`SHARD_SIZE` accepts 1 through 50 PDFs. `MAX_DOCUMENTS_PER_CONVERTER` controls
-how many PDFs reuse one converter and cannot exceed the shard size.
-`MAX_PAGES_PER_CONVERTER` starts a fresh converter batch before adding another
-PDF would cross that accumulated-page threshold. A single PDF larger than the
-threshold still runs alone, subject to `MAX_NUM_PAGES`.
-
-`BENCHMARK_RUN_ID` is required and must be unique. It is added to both output
-prefixes. Before submitting either array, the script rejects output collisions,
-non-LF or whitespace-padded manifest entries, and PDFs outside the shared file
-and page limits. This prevents a repeated command from overwriting only one arm
-of an earlier comparison.
-
-Worker summaries are written under:
-
-```text
-outputs/final/worker-summaries/docling_persistent_<run-id>_shard_*.json
-```
-
-Before accepting the optimization, compare the same PDFs for:
-
-- Routing decisions and page counts
-- Extracted Markdown and structured table, form, and chart metadata
-- Success and empty-output rates
-- Total elapsed time and PDFs per hour at the same CPU budget
-- Docling conversion time per PDF
-- Peak resident memory, RSS warnings, and out-of-memory failures
-
-The optimization is successful only if the persistent run preserves per-PDF
-outputs within expected nondeterminism and improves whole-cluster throughput.
-Local syntax checks alone do not establish a performance benefit.
 
 ---
 

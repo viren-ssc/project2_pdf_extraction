@@ -1,5 +1,0 @@
-[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
-Loading weights:   0%|          | 0/360 [00:00<?, ?it/s]Loading weights: 100%|██████████| 360/360 [00:00<00:00, 12856.98it/s]
-Loading weights:   0%|          | 0/770 [00:00<?, ?it/s]Loading weights: 100%|██████████| 770/770 [00:00<00:00, 12235.06it/s]
-OSD failed (doc /fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/samples/warc_pdf_samples/all/4209a3ccd7b2_TP14371E-6.pdf, page: 3, OCR rectangle: 0, processed image file <tempfile._TemporaryFileWrapper object at 0x7f24d6fd7190>):
- b'Warning: Invalid resolution 0 dpi. Using 70 instead.\nEstimating resolution as 271\nWarning. Invalid resolution 0 dpi. Using 70 instead.\nToo few characters. Skipping this page\nError during processing.\n'

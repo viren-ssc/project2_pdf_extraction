@@ -1,7 +1,0 @@
-PDF count: 29
-CPU array job: 5628293
-GPU array job: 5628294
-Finalize array job: 5628295
-CPU concurrency: 16
-GPU concurrency: 2
-Finalize concurrency: 16
