@@ -48,6 +48,10 @@ the detailed experiment record and cluster operating instructions. READMEs in
 `unified/` and `experiments/` describe retained historical implementations and
 must not be read as the current production workflow.
 
+The [PDF content retention policy](docs/pdf-content-retention-policy.md)
+defines which document elements should be kept, simplified, conditionally
+retained, or discarded for downstream LLM training.
+
 Generated `outputs/`, `logs/`, model caches, and benchmark results are intentionally not source artifacts.
 
 ## Requirements
