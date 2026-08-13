@@ -766,6 +766,7 @@ Runs in `canai-docling` and:
 - Merges all stage outputs
 - Writes `document_result.json`
 - Writes `combined_result.md`
+- Writes `training_text.md`
 - Writes `run_summary.json`
 - Reports completion, routing, and runtime information
 
@@ -1282,15 +1283,20 @@ The primary readable final result. It begins with
 The downstream-cleaned Markdown intended for LLM training preparation. It is
 created after tables, charts, and forms have been placed. It preserves HTML
 tables, extracted chart data and summaries, readable form values, checkbox and
-radio states, and normal document content. It removes internal placement
-comments, unresolved image placeholders, duplicated structured form JSON,
-form extraction method labels, and push-button controls.
+radio states, meaningful button labels, and normal document content. It removes
+internal placement comments, unresolved image placeholders, duplicated
+Docling form reconstructions, structured form JSON, form extraction method
+labels, and known mechanical controls such as Submit, Reset, and Print.
 
 This cleanup is a deterministic in-memory text pass. It does not run another
 model or parse the PDF again. Raw `document.md`, `document.json`, widget data,
 and intermediate rendered Markdown remain available for evaluation and audit.
 Repeated headers and footers are not removed automatically because flattened
 Docling Markdown does not provide reliable page boundaries for that decision.
+Password widget values are always redacted. Extracted Markdown and HTML remain
+untrusted source data and must not be rendered with unrestricted active HTML or
+unsafe URL handling. Finalization rejects training text above 100 million
+characters instead of silently truncating document content.
 
 ### `document.json`
 
@@ -1642,6 +1648,7 @@ This regenerates:
 ```text
 tables/*.html
 document_with_html_tables.md
+training_text.md
 document_result.json
 combined_result.md
 run_summary.json

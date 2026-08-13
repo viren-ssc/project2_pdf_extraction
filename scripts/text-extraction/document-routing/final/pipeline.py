@@ -45,6 +45,30 @@ CHART_CLASSES = {
     "box_plot",
 }
 
+PDF_FIELD_IS_PASSWORD = 1 << 13
+MAX_TRAINING_TEXT_CHARACTERS = 100_000_000
+MECHANICAL_BUTTON_LABELS = {
+    "back",
+    "cancel",
+    "clear",
+    "close",
+    "annuler",
+    "effacer",
+    "fermer",
+    "next",
+    "previous",
+    "print",
+    "reset",
+    "submit",
+    "imprimer",
+    "précédent",
+    "réinitialiser",
+    "retour",
+    "soumettre",
+    "suivant",
+}
+
+
 
 # Language detection is intentionally limited to English and French because
 # those are the two document languages required by this project. The detector
@@ -1560,6 +1584,7 @@ def structure_native_widgets(
             "field_type": widget.get("field_type"),
             "value": widget.get("semantic_value"),
             "raw_value": widget.get("raw_value"),
+            "field_flags": widget.get("field_flags", 0),
             "bbox": widget.get("bbox"),
             "page_number": widget.get("page_number"),
             "source": "pymupdf_widget",
@@ -2312,6 +2337,57 @@ def prepare_forms_for_finalize(
 
     return prepared
 
+
+def backfill_legacy_widget_flags(
+    forms: list[dict[str, Any]],
+    widgets: list[dict[str, Any]],
+) -> None:
+    """Restore PDF field flags missing from older structured form outputs."""
+
+    widget_flags: dict[tuple[int, str], int] = {}
+    widget_flags_by_bbox: dict[tuple[int, tuple[float, ...]], int] = {}
+    unnamed_counts: dict[int, int] = defaultdict(int)
+
+    for widget in widgets:
+        page_number = int(widget.get("page_number", 0) or 0)
+        field_name = str(widget.get("field_name") or "").strip()
+        flags = int(widget.get("field_flags", 0) or 0)
+
+        if not field_name:
+            unnamed_counts[page_number] += 1
+            field_name = f"unnamed_widget_{unnamed_counts[page_number]}"
+
+        widget_flags[(page_number, field_name)] = flags
+        bbox = tuple(float(value) for value in widget.get("bbox", []) or [])
+
+        if len(bbox) == 4:
+            widget_flags_by_bbox[(page_number, bbox)] = flags
+
+    for form in forms:
+        if form.get("method") != "pymupdf_native_widgets":
+            continue
+
+        page_number = int(form.get("page_number", 0) or 0)
+
+        for field_name, field in form.get("fields", {}).items():
+            if "field_flags" in field:
+                continue
+
+            stable_name = str(field.get("field_name") or field_name).strip()
+            flags = widget_flags.get((page_number, stable_name))
+
+            if flags is None:
+                bbox = tuple(
+                    float(value) for value in field.get("bbox", []) or []
+                )
+
+                if len(bbox) == 4:
+                    flags = widget_flags_by_bbox.get((page_number, bbox))
+
+            if flags is not None:
+                field["field_flags"] = flags
+
+
 def localized_form_field_type(field_type: Any, language: str) -> str:
     """Return a readable field type in the form page language."""
 
@@ -2429,23 +2505,57 @@ def inline_form_markdown(form: dict[str, Any]) -> str:
     return "\n".join(lines).strip()
 
 
-def is_action_button_field(field: dict[str, Any]) -> bool:
-    """Return whether a form field is a push button with no training value."""
+def is_password_field(field: dict[str, Any]) -> bool:
+    """Return whether PDF flags identify a password text field."""
+
+    return bool(int(field.get("field_flags", 0) or 0) & PDF_FIELD_IS_PASSWORD)
+
+
+def is_mechanical_button_field(field: dict[str, Any]) -> bool:
+    """Return whether a push button is a known document-viewer control."""
 
     field_type = normalize_text(field.get("field_type")).replace(" ", "")
-    return field_type in {"button", "pushbutton"}
+
+    if field_type not in {"button", "pushbutton"}:
+        return False
+
+    visible_labels = [
+        field.get("field_label"),
+        field.get("value"),
+    ]
+    normalized_labels = {
+        normalize_text(label)
+        for label in visible_labels
+        if str(label or "").strip()
+    }
+
+    if not normalized_labels:
+        field_name = normalize_text(field.get("field_name"))
+
+        if field_name:
+            normalized_labels.add(field_name)
+
+    return bool(normalized_labels & MECHANICAL_BUTTON_LABELS)
 
 
 def training_form_text(form: dict[str, Any]) -> tuple[str, int]:
     """Render semantic form content without action buttons or debug data."""
 
     fields = form.get("fields", {})
-    retained_fields = {
-        name: field
-        for name, field in fields.items()
-        if not is_action_button_field(field)
-    }
-    discarded_buttons = len(fields) - len(retained_fields)
+    retained_fields: dict[str, dict[str, Any]] = {}
+    discarded_buttons = 0
+
+    for name, original_field in fields.items():
+        field = dict(original_field)
+
+        if is_mechanical_button_field(field):
+            discarded_buttons += 1
+            continue
+
+        if is_password_field(field):
+            field["value"] = "[Redacted password field]"
+
+        retained_fields[name] = field
     method = str(form.get("method") or "")
     language = normalized_output_language(form.get("output_language"))
 
@@ -2469,43 +2579,31 @@ def training_form_text(form: dict[str, Any]) -> tuple[str, int]:
 
 def build_training_markdown(
     document_markdown: str,
-    forms: list[dict[str, Any]],
+    forms: list[dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Create a conservative semantic Markdown view for LLM training."""
 
+    if len(document_markdown) > MAX_TRAINING_TEXT_CHARACTERS:
+        raise ValueError(
+            "Training source exceeds the supported size limit: "
+            f"{len(document_markdown)} characters"
+        )
+
     rendered = document_markdown
-    form_blocks_simplified = 0
-    action_buttons_discarded = 0
-    training_forms = {
-        form_identifier(form): training_form_text(form)
-        for form in forms
-    }
-    form_pattern = re.compile(
-        r"<!-- extracted-form:(?P<identifier>[a-zA-Z0-9_-]+) -->.*?"
-        r"<!-- /extracted-form:(?P=identifier) -->",
-        re.DOTALL,
+    forms = forms or []
+    form_blocks_simplified = len(forms)
+    action_buttons_discarded = sum(
+        training_form_text(form)[1] for form in forms
     )
-
-    def replace_form_block(match: re.Match[str]) -> str:
-        nonlocal form_blocks_simplified, action_buttons_discarded
-
-        training_form = training_forms.get(match.group("identifier"))
-
-        if training_form is None:
-            return match.group(0)
-
-        semantic_text, discarded_buttons = training_form
-        form_blocks_simplified += 1
-        action_buttons_discarded += discarded_buttons
-        return semantic_text
-
-    rendered = form_pattern.sub(replace_form_block, rendered)
 
     # Granite chart results have already replaced their image placeholders.
     # Any placeholder left at this point represents an image for which the
     # pipeline has no grounded semantic description.
-    unresolved_images_discarded = len(
-        re.findall(r"<!--\s*image\s*-->", rendered, re.IGNORECASE)
+    unresolved_images_discarded = sum(
+        1
+        for _ in re.finditer(
+            r"<!--\s*image\s*-->", rendered, re.IGNORECASE
+        )
     )
     rendered = re.sub(
         r"<!--\s*image\s*-->",
@@ -2518,10 +2616,18 @@ def build_training_markdown(
         r"<!--\s*/?extracted-chart:[^>]*-->",
         re.IGNORECASE,
     )
-    internal_comments_discarded = len(chart_marker_pattern.findall(rendered))
+    internal_comments_discarded = sum(
+        1 for _ in chart_marker_pattern.finditer(rendered)
+    )
     rendered = chart_marker_pattern.sub("", rendered)
     rendered = re.sub(r"[ \t]+\n", "\n", rendered)
     rendered = re.sub(r"\n{3,}", "\n\n", rendered).strip() + "\n"
+
+    if len(rendered) > MAX_TRAINING_TEXT_CHARACTERS:
+        raise ValueError(
+            "Training text exceeds the supported size limit: "
+            f"{len(rendered)} characters"
+        )
 
     metadata = {
         "representation": "downstream_cleaned_markdown",
@@ -2535,6 +2641,49 @@ def build_training_markdown(
         "html_tables_preserved": True,
     }
     return rendered, metadata
+
+
+def training_native_widget_forms(
+    forms: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return native forms with at least one semantic training field."""
+
+    selected: list[dict[str, Any]] = []
+
+    for form in forms:
+        if form.get("method") != "pymupdf_native_widgets":
+            continue
+
+        semantic_text, _ = training_form_text(form)
+
+        if semantic_text:
+            selected.append(form)
+
+    return selected
+
+
+def cache_training_form_blocks(
+    forms: list[dict[str, Any]],
+    source_length: int,
+) -> dict[int, str]:
+    """Render native form blocks once while enforcing the output budget."""
+
+    blocks: dict[int, str] = {}
+    projected_size = source_length
+
+    for form in forms:
+        block = training_form_text(form)[0]
+        projected_size += len(block) + 2
+
+        if projected_size > MAX_TRAINING_TEXT_CHARACTERS:
+            raise ValueError(
+                "Training text exceeds the supported size limit after "
+                "native form insertion"
+            )
+
+        blocks[id(form)] = block
+
+    return blocks
 
 
 def markdown_anchor_text(value: str) -> str:
@@ -2863,6 +3012,7 @@ def place_form_results_in_document(
     forms: list[dict[str, Any]],
     manifest: dict[str, Any],
     output_folder: Path,
+    block_builder: Any = inline_form_markdown,
 ) -> tuple[str, dict[str, Any]]:
     """
     Insert readable and structured form results at their source locations.
@@ -2939,9 +3089,13 @@ def place_form_results_in_document(
                 "line_index": insertion_line,
                 "method": method,
                 "matched_anchor_count": match_count,
-                "block": inline_form_markdown(form),
+                "block": block_builder(form),
             }
         )
+
+    placements = [
+        placement for placement in placements if placement["block"].strip()
+    ]
 
     # Insert from the end so earlier line indexes remain stable.
     for placement in sorted(
@@ -2968,8 +3122,8 @@ def place_form_results_in_document(
     )
     metadata = {
         "placement_method": "source_label_and_page_anchor",
-        "forms_available": len(forms),
-        "forms_inserted_inline": len(forms) - document_fallback_count,
+        "forms_available": len(placements),
+        "forms_inserted_inline": len(placements) - document_fallback_count,
         "forms_positioned_by_source_anchor": source_anchor_count,
         "forms_positioned_by_page_fallback": page_fallback_count,
         "forms_appended_as_document_fallback": document_fallback_count,
@@ -3503,10 +3657,56 @@ def run_finalize(args: argparse.Namespace) -> None:
             output_folder,
         )
     )
+    native_widgets_path = output_folder / "forms" / "native_widgets.json"
+    native_widgets = (
+        read_json(native_widgets_path)
+        if native_widgets_path.is_file()
+        else []
+    )
+    backfill_legacy_widget_flags(forms, native_widgets)
     document_result["form_placement"] = form_placement
+    if len(rendered_chart_markdown) > MAX_TRAINING_TEXT_CHARACTERS:
+        raise ValueError(
+            "Training source exceeds the supported size limit: "
+            f"{len(rendered_chart_markdown)} characters"
+        )
+
+    all_native_widget_forms = [
+        form
+        for form in forms
+        if form.get("method") == "pymupdf_native_widgets"
+    ]
+    native_widget_forms = training_native_widget_forms(forms)
+    training_form_blocks = cache_training_form_blocks(
+        native_widget_forms,
+        len(rendered_chart_markdown),
+    )
+
+    def training_form_block(form: dict[str, Any]) -> str:
+        return training_form_blocks[id(form)]
+
+    training_document_markdown, training_form_placement = (
+        place_form_results_in_document(
+            rendered_chart_markdown,
+            native_widget_forms,
+            manifest,
+            output_folder,
+            block_builder=training_form_block,
+        )
+    )
     training_markdown, training_text_metadata = build_training_markdown(
-        rendered_document_markdown,
-        forms,
+        training_document_markdown,
+        native_widget_forms,
+    )
+    training_text_metadata["action_buttons_discarded"] = sum(
+        training_form_text(form)[1] for form in all_native_widget_forms
+    )
+    training_text_metadata["form_placement"] = training_form_placement
+    training_text_metadata["docling_form_blocks_omitted_as_duplicates"] = (
+        sum(
+            form.get("method") != "pymupdf_native_widgets"
+            for form in forms
+        )
     )
     document_result["training_text"] = training_text_metadata
     write_json(output_folder / "document_result.json", document_result)

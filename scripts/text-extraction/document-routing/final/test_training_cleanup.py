@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -43,10 +44,10 @@ class TrainingCleanupTests(unittest.TestCase):
                 },
             },
         }
-        form_block = PIPELINE.inline_form_markdown(form)
+        semantic_form, _ = PIPELINE.training_form_text(form)
 
         cleaned, metadata = PIPELINE.build_training_markdown(
-            f"Introduction\n\n{form_block}\n\nConclusion",
+            f"Introduction\n\n{semantic_form}\n\nConclusion",
             [form],
         )
 
@@ -58,6 +59,251 @@ class TrainingCleanupTests(unittest.TestCase):
         self.assertNotIn("```json", cleaned)
         self.assertEqual(metadata["action_buttons_discarded"], 1)
         self.assertEqual(metadata["form_blocks_simplified"], 1)
+
+    def test_redacts_passwords_and_retains_meaningful_buttons(self) -> None:
+        form = {
+            "page_number": 1,
+            "method": "pymupdf_native_widgets",
+            "output_language": "en",
+            "fields": {
+                "password": {
+                    "field_label": "Password",
+                    "field_type": "Text",
+                    "field_flags": PIPELINE.PDF_FIELD_IS_PASSWORD,
+                    "value": "secret-value",
+                },
+                "accessibility": {
+                    "field_label": "Accessibility information",
+                    "field_type": "Button",
+                    "field_name": "submit",
+                    "value": "",
+                },
+                "reset": {
+                    "field_label": "Reset",
+                    "field_type": "Button",
+                    "value": "",
+                },
+            },
+        }
+
+        text, discarded_buttons = PIPELINE.training_form_text(form)
+
+        self.assertIn("Password: [Redacted password field]", text)
+        self.assertNotIn("secret-value", text)
+        self.assertIn("Accessibility information", text)
+        self.assertNotIn("Reset", text)
+        self.assertEqual(discarded_buttons, 1)
+
+    def test_discards_french_mechanical_buttons(self) -> None:
+        form = {
+            "method": "pymupdf_native_widgets",
+            "output_language": "fr",
+            "fields": {
+                "print": {
+                    "field_label": "Imprimer",
+                    "field_type": "Button",
+                    "value": "",
+                },
+                "cancel": {
+                    "field_label": "Annuler",
+                    "field_type": "Button",
+                    "value": "",
+                },
+                "clear": {
+                    "field_label": "Effacer",
+                    "field_type": "Button",
+                    "value": "",
+                },
+                "close": {
+                    "field_label": "Fermer",
+                    "field_type": "Button",
+                    "value": "",
+                },
+                "back": {
+                    "field_label": "Retour",
+                    "field_type": "Button",
+                    "value": "",
+                },
+            },
+        }
+
+        text, discarded_buttons = PIPELINE.training_form_text(form)
+
+        self.assertEqual(text, "")
+        self.assertEqual(discarded_buttons, 5)
+
+    def test_docling_form_source_is_not_duplicated(self) -> None:
+        source = "# Application\n\nName: Ada\n"
+        docling_form = {
+            "page_number": 1,
+            "method": "docling_generic_form_parser",
+            "output_language": "en",
+            "fields": {
+                "name": {
+                    "field_label": "Name",
+                    "field_type": "Text",
+                    "value": "Ada",
+                },
+            },
+        }
+
+        native_form = {
+            "page_number": 1,
+            "method": "pymupdf_native_widgets",
+            "output_language": "en",
+            "fields": {
+                "approved": {
+                    "field_label": "Approved",
+                    "field_type": "CheckBox",
+                    "value": True,
+                },
+            },
+        }
+        selected = PIPELINE.training_native_widget_forms(
+            [docling_form, native_form]
+        )
+        native_text, _ = PIPELINE.training_form_text(selected[0])
+        cleaned, _ = PIPELINE.build_training_markdown(
+            f"{source}\n{native_text}",
+            selected,
+        )
+
+        self.assertEqual(cleaned.count("Name: Ada"), 1)
+        self.assertNotIn("Possible flattened form", cleaned)
+        self.assertEqual(len(selected), 1)
+        self.assertIn("[x] Approved", cleaned)
+
+    def test_backfills_password_flag_from_legacy_widget_output(self) -> None:
+        forms = [{
+            "page_number": 1,
+            "method": "pymupdf_native_widgets",
+            "output_language": "en",
+            "fields": {
+                "password": {
+                    "field_name": "password",
+                    "field_label": "Password",
+                    "field_type": "Text",
+                    "value": "secret-value",
+                },
+            },
+        }]
+        widgets = [{
+            "page_number": 1,
+            "field_name": "password",
+            "field_flags": PIPELINE.PDF_FIELD_IS_PASSWORD,
+        }]
+
+        PIPELINE.backfill_legacy_widget_flags(forms, widgets)
+        text, _ = PIPELINE.training_form_text(forms[0])
+
+        self.assertNotIn("secret-value", text)
+        self.assertIn("[Redacted password field]", text)
+
+    def test_backfills_unnamed_legacy_password_widget(self) -> None:
+        forms = [{
+            "page_number": 1,
+            "method": "pymupdf_native_widgets",
+            "output_language": "en",
+            "fields": {
+                "unnamed_widget_1": {
+                    "field_name": "unnamed_widget_1",
+                    "field_label": "Password",
+                    "field_type": "Text",
+                    "bbox": [10.0, 20.0, 30.0, 40.0],
+                    "value": "secret-value",
+                },
+            },
+        }]
+        widgets = [{
+            "page_number": 1,
+            "field_name": "",
+            "field_flags": PIPELINE.PDF_FIELD_IS_PASSWORD,
+            "bbox": [10.0, 20.0, 30.0, 40.0],
+        }]
+
+        PIPELINE.backfill_legacy_widget_flags(forms, widgets)
+        text, _ = PIPELINE.training_form_text(forms[0])
+
+        self.assertNotIn("secret-value", text)
+        self.assertIn("[Redacted password field]", text)
+
+    def test_skips_form_with_only_mechanical_buttons(self) -> None:
+        form = {
+            "method": "pymupdf_native_widgets",
+            "output_language": "en",
+            "fields": {
+                "submit": {
+                    "field_label": "Submit",
+                    "field_type": "Button",
+                    "value": "",
+                },
+            },
+        }
+
+        self.assertEqual(PIPELINE.training_native_widget_forms([form]), [])
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            rendered, metadata = PIPELINE.place_form_results_in_document(
+                "Document text\n",
+                [form],
+                {"pages": [{"page_number": 1}]},
+                Path(temporary_folder),
+                block_builder=lambda item: PIPELINE.training_form_text(item)[0],
+            )
+
+        self.assertEqual(rendered, "Document text\n")
+        self.assertEqual(metadata["forms_available"], 0)
+        self.assertEqual(metadata["forms_inserted_inline"], 0)
+
+        all_native_forms = [form]
+        discarded_buttons = sum(
+            PIPELINE.training_form_text(item)[1]
+            for item in all_native_forms
+        )
+        docling_forms = sum(
+            item.get("method") != "pymupdf_native_widgets"
+            for item in all_native_forms
+        )
+        self.assertEqual(discarded_buttons, 1)
+        self.assertEqual(docling_forms, 0)
+
+    def test_training_size_limit_checks_input_boundary(self) -> None:
+        original_limit = PIPELINE.MAX_TRAINING_TEXT_CHARACTERS
+        PIPELINE.MAX_TRAINING_TEXT_CHARACTERS = 10
+
+        try:
+            accepted, _ = PIPELINE.build_training_markdown("123456789")
+            self.assertEqual(accepted, "123456789\n")
+
+            with self.assertRaises(ValueError):
+                PIPELINE.build_training_markdown("12345678901")
+        finally:
+            PIPELINE.MAX_TRAINING_TEXT_CHARACTERS = original_limit
+
+    def test_cumulative_form_size_limit(self) -> None:
+        form = {
+            "method": "pymupdf_native_widgets",
+            "output_language": "en",
+            "fields": {
+                "name": {
+                    "field_label": "Name",
+                    "field_type": "Text",
+                    "value": "Ada",
+                },
+            },
+        }
+        original_limit = PIPELINE.MAX_TRAINING_TEXT_CHARACTERS
+        form_text, _ = PIPELINE.training_form_text(form)
+        PIPELINE.MAX_TRAINING_TEXT_CHARACTERS = len(form_text) + 6
+
+        try:
+            blocks = PIPELINE.cache_training_form_blocks([form], 4)
+            self.assertEqual(blocks[id(form)], form_text)
+
+            with self.assertRaises(ValueError):
+                PIPELINE.cache_training_form_blocks([form], 5)
+        finally:
+            PIPELINE.MAX_TRAINING_TEXT_CHARACTERS = original_limit
 
     def test_removes_unresolved_images_but_preserves_html_tables(self) -> None:
         markdown = """# Report
