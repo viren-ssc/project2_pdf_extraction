@@ -61,3 +61,4 @@ secrets.json
 # Python cache
 __pycache__/
 *.pyc
+data/warc_pilot/invalid_payloads.tsv
