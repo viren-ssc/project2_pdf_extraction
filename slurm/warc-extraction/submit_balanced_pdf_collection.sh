@@ -1,6 +1,7 @@
 #!/bin/bash
 
 set -euo pipefail
+umask 0077
 
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 OUTPUT_ROOT="$PROJECT_ROOT/local-data/warc-pdfs-20k"

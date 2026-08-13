@@ -28,7 +28,12 @@ export OMP_NUM_THREADS=1
 export OMP_THREAD_LIMIT=1
 export OPENBLAS_NUM_THREADS=1
 export MKL_NUM_THREADS=1
-umask 0002
+umask 0077
+
+if [[ ! -x "$RAG_PYTHON" ]]; then
+    echo "Python interpreter is not executable: $RAG_PYTHON" >&2
+    exit 1
+fi
 
 for required_path in \
     "$COLLECTOR" \

@@ -249,3 +249,9 @@ payload size, page count, and hash.
 All source WARC files are opened with read-only mode. The collection scripts do
 not create, edit, move, or delete anything under the three archive roots. A
 rerun resumes from the existing manifest and never overwrites an extracted PDF.
+The collector rejects output paths that overlap an archive root, holds an
+exclusive collection lock, verifies saved hashes during resume, and limits one
+payload to 512 MiB by default. The WARC order is deterministically shuffled for
+broader coverage across archive names and crawl periods. Corpus files and full
+provenance manifests use owner-only permissions because source URLs can contain
+sensitive query parameters.
