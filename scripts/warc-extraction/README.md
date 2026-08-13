@@ -230,3 +230,22 @@ collect_pdf_samples.py
 This gives us a small real-world PDF sample set from the WARC data. These samples can now be used to test PDF extraction tools like PyMuPDF, OCR tools, and future cleaning pipelines.
 
 The important concept is that WARC files do not need to be converted into PDFs. The PDF already exists inside the WARC record as raw bytes. We just need to find records that are actually PDFs and save their content bytes as `.pdf` files.
+
+## 6. Balanced 20,000-PDF concurrency corpus
+
+The large concurrency corpus is collected separately from the curated samples:
+
+```bash
+bash slurm/warc-extraction/submit_balanced_pdf_collection.sh
+```
+
+The collector targets 6,667 unique PDFs from archives 10408 and 7084 and
+6,666 from archive 3935. It limits the number accepted from each WARC file so
+the corpus covers many source files. PDFs are deduplicated globally by full
+SHA-256 and stored under `local-data/warc-pdfs-20k/pdfs/`. The append-only JSONL
+manifest preserves the source WARC path, WARC record ID, URL, MIME headers,
+payload size, page count, and hash.
+
+All source WARC files are opened with read-only mode. The collection scripts do
+not create, edit, move, or delete anything under the three archive roots. A
+rerun resumes from the existing manifest and never overwrites an extracted PDF.
