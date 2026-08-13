@@ -33,7 +33,7 @@ from typing import Any
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-1.5"
+PIPELINE_VERSION = "final-1.6"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 
 # Docling's picture classifier uses these labels for chart-like pictures.
@@ -2429,6 +2429,114 @@ def inline_form_markdown(form: dict[str, Any]) -> str:
     return "\n".join(lines).strip()
 
 
+def is_action_button_field(field: dict[str, Any]) -> bool:
+    """Return whether a form field is a push button with no training value."""
+
+    field_type = normalize_text(field.get("field_type")).replace(" ", "")
+    return field_type in {"button", "pushbutton"}
+
+
+def training_form_text(form: dict[str, Any]) -> tuple[str, int]:
+    """Render semantic form content without action buttons or debug data."""
+
+    fields = form.get("fields", {})
+    retained_fields = {
+        name: field
+        for name, field in fields.items()
+        if not is_action_button_field(field)
+    }
+    discarded_buttons = len(fields) - len(retained_fields)
+    method = str(form.get("method") or "")
+    language = normalized_output_language(form.get("output_language"))
+
+    if method in {
+        "pymupdf_native_widgets",
+        "docling_generic_form_parser",
+    }:
+        if not retained_fields:
+            return "", discarded_buttons
+
+        text = render_generic_form(
+            retained_fields,
+            method,
+            language,
+        )
+    else:
+        text = str(form.get("readable_text") or "")
+
+    return text.strip(), discarded_buttons
+
+
+def build_training_markdown(
+    document_markdown: str,
+    forms: list[dict[str, Any]],
+) -> tuple[str, dict[str, Any]]:
+    """Create a conservative semantic Markdown view for LLM training."""
+
+    rendered = document_markdown
+    form_blocks_simplified = 0
+    action_buttons_discarded = 0
+    training_forms = {
+        form_identifier(form): training_form_text(form)
+        for form in forms
+    }
+    form_pattern = re.compile(
+        r"<!-- extracted-form:(?P<identifier>[a-zA-Z0-9_-]+) -->.*?"
+        r"<!-- /extracted-form:(?P=identifier) -->",
+        re.DOTALL,
+    )
+
+    def replace_form_block(match: re.Match[str]) -> str:
+        nonlocal form_blocks_simplified, action_buttons_discarded
+
+        training_form = training_forms.get(match.group("identifier"))
+
+        if training_form is None:
+            return match.group(0)
+
+        semantic_text, discarded_buttons = training_form
+        form_blocks_simplified += 1
+        action_buttons_discarded += discarded_buttons
+        return semantic_text
+
+    rendered = form_pattern.sub(replace_form_block, rendered)
+
+    # Granite chart results have already replaced their image placeholders.
+    # Any placeholder left at this point represents an image for which the
+    # pipeline has no grounded semantic description.
+    unresolved_images_discarded = len(
+        re.findall(r"<!--\s*image\s*-->", rendered, re.IGNORECASE)
+    )
+    rendered = re.sub(
+        r"<!--\s*image\s*-->",
+        "",
+        rendered,
+        flags=re.IGNORECASE,
+    )
+
+    chart_marker_pattern = re.compile(
+        r"<!--\s*/?extracted-chart:[^>]*-->",
+        re.IGNORECASE,
+    )
+    internal_comments_discarded = len(chart_marker_pattern.findall(rendered))
+    rendered = chart_marker_pattern.sub("", rendered)
+    rendered = re.sub(r"[ \t]+\n", "\n", rendered)
+    rendered = re.sub(r"\n{3,}", "\n\n", rendered).strip() + "\n"
+
+    metadata = {
+        "representation": "downstream_cleaned_markdown",
+        "output_file": "training_text.md",
+        "form_blocks_simplified": form_blocks_simplified,
+        "action_buttons_discarded": action_buttons_discarded,
+        "unresolved_image_placeholders_discarded": (
+            unresolved_images_discarded
+        ),
+        "internal_comments_discarded": internal_comments_discarded,
+        "html_tables_preserved": True,
+    }
+    return rendered, metadata
+
+
 def markdown_anchor_text(value: str) -> str:
     """Normalize Markdown or HTML text for tolerant source-position matching."""
 
@@ -3396,10 +3504,19 @@ def run_finalize(args: argparse.Namespace) -> None:
         )
     )
     document_result["form_placement"] = form_placement
+    training_markdown, training_text_metadata = build_training_markdown(
+        rendered_document_markdown,
+        forms,
+    )
+    document_result["training_text"] = training_text_metadata
     write_json(output_folder / "document_result.json", document_result)
 
     (output_folder / "document_with_inline_forms.md").write_text(
         rendered_document_markdown,
+        encoding="utf-8",
+    )
+    (output_folder / "training_text.md").write_text(
+        training_markdown,
         encoding="utf-8",
     )
 
@@ -3479,6 +3596,16 @@ def run_finalize(args: argparse.Namespace) -> None:
             )
         ),
         "native_widgets": manifest["widget_count"],
+        "training_text_file": training_text_metadata["output_file"],
+        "training_form_blocks_simplified": training_text_metadata[
+            "form_blocks_simplified"
+        ],
+        "training_action_buttons_discarded": training_text_metadata[
+            "action_buttons_discarded"
+        ],
+        "training_image_placeholders_discarded": training_text_metadata[
+            "unresolved_image_placeholders_discarded"
+        ],
         "document_is_scanned_candidate": manifest[
             "document_is_scanned_candidate"
         ],

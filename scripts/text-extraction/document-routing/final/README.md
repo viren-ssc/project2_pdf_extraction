@@ -46,7 +46,7 @@ scripts/text-extraction/document-routing/final/pipeline.py
 Its current version is:
 
 ```text
-final-1.5
+final-1.6
 ```
 
 ---
@@ -1243,6 +1243,7 @@ outputs/final/<run-name>/
 ├── document.md
 ├── document.json
 ├── document_with_html_tables.md
+├── training_text.md
 ├── routing_manifest.json
 ├── chart_tasks.jsonl
 ├── document_result.json
@@ -1275,6 +1276,21 @@ Docling document by itself.
 
 The primary readable final result. It begins with
 `document_with_html_tables.md` and also includes routed form and chart results.
+
+### `training_text.md`
+
+The downstream-cleaned Markdown intended for LLM training preparation. It is
+created after tables, charts, and forms have been placed. It preserves HTML
+tables, extracted chart data and summaries, readable form values, checkbox and
+radio states, and normal document content. It removes internal placement
+comments, unresolved image placeholders, duplicated structured form JSON,
+form extraction method labels, and push-button controls.
+
+This cleanup is a deterministic in-memory text pass. It does not run another
+model or parse the PDF again. Raw `document.md`, `document.json`, widget data,
+and intermediate rendered Markdown remain available for evaluation and audit.
+Repeated headers and footers are not removed automatically because flattened
+Docling Markdown does not provide reliable page boundaries for that decision.
 
 ### `document.json`
 
@@ -1367,7 +1383,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-1.5"
+PIPELINE_VERSION = "final-1.6"
 ```
 
 ---
