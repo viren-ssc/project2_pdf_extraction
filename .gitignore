@@ -7,6 +7,9 @@ archive/**/outputs/
 experiments/**/outputs/
 results/
 
+# Local bulk WARC PDF corpus
+/local-data/warc-pdfs-20k/
+
 # SLURM logs
 logs/
 *.out
