@@ -30,7 +30,7 @@ PyMuPDF inspection
         ↓
 Docling layout, OCR, table, picture, and form processing
         ↓
-Granite Vision only for chart crops
+Granite Vision for chart and photograph crops
         ↓
 Deterministic finalization
         ↓
@@ -46,7 +46,7 @@ scripts/text-extraction/document-routing/final/pipeline.py
 Its current version is:
 
 ```text
-final-1.6
+final-1.7
 ```
 
 ---
@@ -643,11 +643,12 @@ June      87%
 
 ### 12.3 Conclusion and decision
 
-Granite was selected as a specialized fallback only for Docling-detected chart
-crops.
+Granite was selected for Docling-detected chart and photograph crops. Charts
+produce CSV and factual summaries. Photographs produce grounded descriptions.
+Logos and icons are excluded.
 
-It is not run on every page. When `chart_tasks.jsonl` is empty, the GPU job exits
-immediately.
+It is not run on every page. When `picture_tasks.jsonl` is empty, the GPU job
+exits immediately. `chart_tasks.jsonl` remains for older chart-only workers.
 
 A larger multimodal model such as Qwen could be tested later for especially
 uncertain pages, but it was not added to the production path.
@@ -746,8 +747,8 @@ Runs in `canai-docling` and uses Docling/Tesseract to:
 - Detect page layout
 - Export tables to CSV
 - Detect and crop pictures
-- Classify chart candidates
-- Generate `chart_tasks.jsonl`
+- Classify informative picture candidates
+- Generate typed `picture_tasks.jsonl` and chart-only `chart_tasks.jsonl`
 - Detect generic form candidates
 - Apply an optional known form schema
 
@@ -755,7 +756,7 @@ Runs in `canai-docling` and uses Docling/Tesseract to:
 
 Runs in `canai-granite-v100` and:
 
-- Loads Granite only when chart tasks exist
+- Loads Granite only when informative picture tasks exist
 - Processes chart crops
 - Writes chart data, summary, and runtime metadata
 
@@ -1169,9 +1170,9 @@ Memory: 7 GB
 
 Runs on a V100 node. It:
 
-1. Checks `chart_tasks.jsonl`.
-2. Exits immediately when no charts exist.
-3. Runs `charts` using `canai-granite-v100` when chart tasks exist.
+1. Checks `picture_tasks.jsonl`, with a fallback to `chart_tasks.jsonl`.
+2. Exits immediately when no informative pictures exist.
+3. Runs `charts` using `canai-granite-v100` for charts and photographs.
 
 The expected GPU allocation is:
 
@@ -1214,7 +1215,7 @@ stable run name, and executes the single-PDF CPU worker.
 
 #### `slurm/warc-pilot/run_warc_pilot_gpu_array.sh`
 
-Processes the chart tasks for the corresponding PDF. It should use the same PDF
+Processes the picture tasks for the corresponding PDF. It should use the same PDF
 list and run-name calculation as the CPU array.
 
 #### `slurm/warc-pilot/run_warc_pilot_finalize_array.sh`
@@ -1247,6 +1248,7 @@ outputs/final/<run-name>/
 ├── training_text.md
 ├── routing_manifest.json
 ├── chart_tasks.jsonl
+├── picture_tasks.jsonl
 ├── document_result.json
 ├── combined_result.md
 ├── run_summary.json
@@ -1309,8 +1311,13 @@ charts, forms, and task counts.
 
 ### `chart_tasks.jsonl`
 
-One queued Granite task per chart crop. An empty file means the GPU stage can
-skip inference.
+One queued Granite task per chart crop, retained for compatibility.
+
+### `picture_tasks.jsonl`
+
+The active typed Granite queue. Chart tasks produce canonical CSV and factual
+summaries. Photograph tasks produce grounded descriptions. Logos and icons are
+recorded in the routing manifest but are not queued for Granite.
 
 ### `document_result.json`
 
@@ -1389,7 +1396,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-1.6"
+PIPELINE_VERSION = "final-1.7"
 ```
 
 ---
@@ -1493,11 +1500,11 @@ Run this on a V100 allocation, not directly on the login node:
 
 ```bash
 "$GRANITE_PYTHON" "$PIPELINE" charts \
-  --tasks-jsonl "$OUTPUT_FOLDER/chart_tasks.jsonl"
+  --tasks-jsonl "$OUTPUT_FOLDER/picture_tasks.jsonl"
 ```
 
-When there are no chart tasks, the stage exits successfully without loading
-Granite.
+When there are no informative picture tasks, the stage exits successfully
+without loading Granite.
 
 ### Stage 4: finalize
 
@@ -1837,7 +1844,7 @@ Use PyMuPDF for fast native signals and interactive widgets.
         ↓
 Use Docling for layout, OCR, tables, pictures, and document structure.
         ↓
-Use Granite only where visual semantics are necessary: charts.
+Use Granite only where visual semantics are necessary: charts and photographs.
         ↓
 Keep tables as CSV and render them deterministically as HTML.
         ↓
@@ -1845,3 +1852,39 @@ Use SLURM dependencies and arrays to separate environments and run PDFs in paral
         ↓
 Preserve provenance and uncertainty instead of silently guessing.
 ```
+
+---
+
+## 32. Scale experiment with compact GPU shards
+
+The scale workflow under `slurm/scale-experiment/` is intended for the staged
+100, 1,000, and 20,000-PDF experiments. It does not schedule one GPU task per
+PDF. CPU extraction finishes first, then
+`build_picture_task_shards.py` collects only chart and photograph tasks into a
+configurable number of persistent GPU-worker shards. Each GPU worker loads
+Granite once and processes many images.
+
+```bash
+PDF_ROOT=/path/to/pdfs \
+SOURCE_PDF_LIST=/path/to/pdf_list.txt \
+RUN_PREFIX=scale_100 \
+CPU_CONCURRENCY=16 \
+GPU_WORKERS=8 \
+GPU_CONCURRENCY=2 \
+FINAL_CONCURRENCY=16 \
+bash slurm/scale-experiment/submit_scale_experiment.sh
+```
+
+Use a new `RUN_PREFIX` for every submission. The shard builder refuses to
+overwrite a nonempty shard folder so tasks from different experiments cannot
+be mixed silently.
+
+`GPU_WORKERS` determines how many task shards and model loads are created.
+`GPU_CONCURRENCY` controls the SLURM array throttle and therefore the maximum
+number of simultaneous one-GPU workers requested by this workflow. It does not
+override account, QOS, partition, priority, or availability limits.
+
+The submitter chunks CPU and finalize arrays with `ARRAY_CHUNK_SIZE`, which
+defaults to 1,000. After all CPU chunks succeed, the coordinator builds the
+compact task shards, submits the GPU worker array only when tasks exist, and
+then submits finalize chunks after GPU completion.

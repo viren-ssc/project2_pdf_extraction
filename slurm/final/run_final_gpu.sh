@@ -20,7 +20,11 @@ set -euo pipefail
 
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 OUTPUT_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
-TASKS_FILE="$OUTPUT_FOLDER/chart_tasks.jsonl"
+TASKS_FILE="$OUTPUT_FOLDER/picture_tasks.jsonl"
+
+if [[ ! -f "$TASKS_FILE" ]]; then
+    TASKS_FILE="$OUTPUT_FOLDER/chart_tasks.jsonl"
+fi
 PIPELINE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
 GRANITE_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
 
@@ -42,9 +46,9 @@ do
     fi
 done
 
-# The GPU job exits quickly when Docling did not detect a chart.
+# The GPU job exits quickly when Docling found no informative pictures.
 if [[ ! -s "$TASKS_FILE" ]]; then
-    echo "No chart tasks detected. Granite processing skipped."
+    echo "No informative picture tasks detected. Granite processing skipped."
     exit 0
 fi
 

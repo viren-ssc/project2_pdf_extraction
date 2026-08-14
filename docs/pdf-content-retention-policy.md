@@ -116,10 +116,12 @@ instructions, sections, and allowed choices express domain knowledge.
 | Photograph or illustration                    | `KEEP`    | Caption, nearby explanation, available alt text, and a grounded description |
 | Decorative image                              | `DISCARD` | No downstream-cleaned representation                                        |
 
-Chart images must continue to come from Docling's detected picture crop at
-`images_scale=2.0`. Only chart-classified crops should enter the Granite queue.
-Descriptions must not invent obscured labels, unprinted values, identities, or
-causal claims.
+Chart and photograph images must continue to come from Docling's detected
+picture crop at `images_scale=2.0`. Chart-classified and photograph-classified
+crops may enter the typed Granite queue. Logos and icons must remain excluded.
+Descriptions must not invent obscured labels, unprinted values, identities,
+locations, dates, relationships, demographic details, or causal claims. Any
+uncertainty must be stated explicitly.
 
 ### Links, annotations, and embedded content
 

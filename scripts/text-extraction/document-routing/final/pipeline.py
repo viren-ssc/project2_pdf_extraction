@@ -6,7 +6,7 @@ separate stages instead of importing every library at the same time:
 
 1. inspect  -> PyMuPDF checks native text and interactive form widgets.
 2. extract  -> Docling extracts text, tables, picture crops, and form content.
-3. charts   -> Granite Vision processes only the pictures classified as charts.
+3. charts   -> Granite Vision processes charts and informative photographs.
 4. finalize -> All results are merged into JSON, Markdown, and a run summary.
 
 Keeping the stages in one file makes the complete flow easier to follow while
@@ -33,7 +33,7 @@ from typing import Any
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-1.6"
+PIPELINE_VERSION = "final-1.7"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 
 # Docling's picture classifier uses these labels for chart-like pictures.
@@ -44,6 +44,8 @@ CHART_CLASSES = {
     "scatter_plot",
     "box_plot",
 }
+PHOTOGRAPH_CLASSES = {"photograph"}
+EXCLUDED_PICTURE_CLASSES = {"icon", "logo"}
 
 PDF_FIELD_IS_PASSWORD = 1 << 13
 MAX_TRAINING_TEXT_CHARACTERS = 100_000_000
@@ -121,6 +123,21 @@ CHART_MARKDOWN_LABELS = {
     },
 }
 
+PICTURE_MARKDOWN_LABELS = {
+    "en": {
+        "title": "Extracted photograph",
+        "picture_number": "picture",
+        "detected_type": "Detected type",
+        "summary": "Photograph summary",
+    },
+    "fr": {
+        "title": "Photographie extraite",
+        "picture_number": "image",
+        "detected_type": "Type détecté",
+        "summary": "Résumé de la photographie",
+    },
+}
+
 FRENCH_GENERIC_CSV_HEADERS = {
     "category": "Catégorie",
     "label": "Libellé",
@@ -179,6 +196,7 @@ DOCUMENT_MARKDOWN_LABELS = {
         "tables_not_positioned": "Tables not positioned in document",
         "extracted_table": "Extracted table",
         "charts_not_positioned": "Charts not positioned in document",
+        "pictures_not_positioned": "Pictures not positioned in document",
     },
     "fr": {
         "final_title": "Résultat final de l’extraction PDF",
@@ -187,6 +205,7 @@ DOCUMENT_MARKDOWN_LABELS = {
         "tables_not_positioned": "Tableaux non positionnés dans le document",
         "extracted_table": "Tableau extrait",
         "charts_not_positioned": "Graphiques non positionnés dans le document",
+        "pictures_not_positioned": "Images non positionnées dans le document",
     },
 }
 
@@ -502,7 +521,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     chart_parser = subparsers.add_parser(
         "charts",
-        help="Process queued chart crops with Granite Vision.",
+        help="Process queued chart and photograph crops with Granite Vision.",
     )
     chart_parser.add_argument("--tasks-jsonl", type=Path, required=True)
     chart_parser.add_argument(
@@ -514,7 +533,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("auto", "en", "fr"),
         default="auto",
         help=(
-            "Language for chart CSV headers, summaries, and Markdown labels. "
+            "Language for picture outputs, summaries, and Markdown labels. "
             "The default detects English or French from the saved page text."
         ),
     )
@@ -758,10 +777,21 @@ def picture_classification(picture: Any) -> dict[str, Any]:
         else None
     )
 
+    normalized_class = str(top_class or "").strip().lower()
+    task_type = None
+
+    if normalized_class in CHART_CLASSES:
+        task_type = "chart"
+    elif normalized_class in PHOTOGRAPH_CLASSES:
+        task_type = "photograph"
+
     return {
         "top_class": top_class,
         "top_confidence": top_confidence,
-        "is_chart": top_class in CHART_CLASSES,
+        "is_chart": task_type == "chart",
+        "is_photograph": task_type == "photograph",
+        "is_excluded": normalized_class in EXCLUDED_PICTURE_CLASSES,
+        "granite_task_type": task_type,
         "predicted_classes": predicted_classes,
     }
 
@@ -1047,10 +1077,11 @@ def run_docling_extraction(
             }
         )
 
-    # Save picture crops and queue only chart-classified pictures for Granite.
+    # Save Docling crops and queue only informative picture types. Logos and
+    # icons remain recorded in the manifest but do not consume GPU time.
     picture_counters: dict[int, int] = defaultdict(int)
     pictures_by_page: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    chart_tasks: list[dict[str, Any]] = []
+    picture_tasks: list[dict[str, Any]] = []
 
     for global_index, picture in enumerate(document.pictures, start=1):
         page_number = docling_item_page_number(picture) or 1
@@ -1083,15 +1114,20 @@ def run_docling_extraction(
             "classification": classification,
         }
 
-        if classification["is_chart"] and image_saved:
-            chart_output_folder = charts_folder / (
-                f"page_{page_number:03d}_chart_{page_picture_number:02d}"
+        task_type = classification.get("granite_task_type")
+
+        if task_type and image_saved:
+            granite_output_folder = charts_folder / (
+                f"page_{page_number:03d}_{task_type}_"
+                f"{page_picture_number:02d}"
             )
             picture_record["granite_output_folder"] = str(
-                chart_output_folder
+                granite_output_folder
             )
-            chart_tasks.append(
+            picture_record["granite_task_type"] = task_type
+            picture_tasks.append(
                 {
+                    "task_type": task_type,
                     "page_number": page_number,
                     "picture_number": page_picture_number,
                     "classification": classification["top_class"],
@@ -1099,7 +1135,7 @@ def run_docling_extraction(
                         "top_confidence"
                     ],
                     "image": str(image_path),
-                    "output_folder": str(chart_output_folder),
+                    "output_folder": str(granite_output_folder),
                 }
             )
 
@@ -1169,6 +1205,12 @@ def run_docling_extraction(
         ):
             routes.append("granite_chart_pending")
 
+        if any(
+            picture["classification"]["is_photograph"]
+            for picture in pictures
+        ):
+            routes.append("granite_photograph_pending")
+
         pages.append(
             {
                 "page_number": page_number,
@@ -1193,7 +1235,7 @@ def run_docling_extraction(
         for page in pages
     }
 
-    for task in chart_tasks:
+    for task in picture_tasks:
         language_info = page_language_by_number.get(
             int(task["page_number"]),
             document_language,
@@ -1214,24 +1256,41 @@ def run_docling_extraction(
         "page_count": document.num_pages(),
         "table_count": len(document.tables),
         "picture_count": len(document.pictures),
-        "chart_task_count": len(chart_tasks),
+        "chart_task_count": sum(
+            task["task_type"] == "chart" for task in picture_tasks
+        ),
+        "photograph_task_count": sum(
+            task["task_type"] == "photograph" for task in picture_tasks
+        ),
+        "informative_picture_task_count": len(picture_tasks),
         "widget_count": len(inspection.get("widgets", [])),
         "pages": pages,
     }
 
     write_json(output_folder / "routing_manifest.json", manifest)
 
+    picture_tasks_path = output_folder / "picture_tasks.jsonl"
+
+    with picture_tasks_path.open("w", encoding="utf-8") as task_file:
+        for task in picture_tasks:
+            task_file.write(json.dumps(task, ensure_ascii=False) + "\n")
+
+    # Keep the established chart-only task file for older workers and tools.
     chart_tasks_path = output_folder / "chart_tasks.jsonl"
 
     with chart_tasks_path.open("w", encoding="utf-8") as task_file:
-        for task in chart_tasks:
-            task_file.write(json.dumps(task, ensure_ascii=False) + "\n")
+        for task in picture_tasks:
+            if task["task_type"] == "chart":
+                task_file.write(json.dumps(task, ensure_ascii=False) + "\n")
 
     print("Docling extraction completed.")
     print(f"Pages: {document.num_pages()}")
     print(f"Tables: {len(document.tables)}")
     print(f"Pictures: {len(document.pictures)}")
-    print(f"Charts queued for Granite: {len(chart_tasks)}")
+    print(
+        "Informative pictures queued for Granite: "
+        f"{len(picture_tasks)}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2073,7 +2132,7 @@ def run_granite_task(
 
 
 def run_charts(args: argparse.Namespace) -> None:
-    """Load Granite once and process all chart tasks queued by Docling."""
+    """Load Granite once and process informative picture tasks."""
 
     # Lazy imports keep the CPU environments independent of the GPU packages.
     import torch
@@ -2091,7 +2150,7 @@ def run_charts(args: argparse.Namespace) -> None:
     ]
 
     if not tasks:
-        print("No chart tasks were detected. GPU stage skipped.")
+        print("No informative picture tasks were detected. GPU stage skipped.")
         return
 
     if not torch.cuda.is_available():
@@ -2116,7 +2175,7 @@ def run_charts(args: argparse.Namespace) -> None:
         local_files_only=True,
     )
 
-    print(f"Chart tasks: {len(tasks)}")
+    print(f"Informative picture tasks: {len(tasks)}")
     print(f"GPU: {torch.cuda.get_device_name(0)}")
     print(f"Model snapshot: {model_path}")
     print("Model dtype: torch.float16")
@@ -2140,6 +2199,7 @@ def run_charts(args: argparse.Namespace) -> None:
     document_markdown = read_optional_text(tasks_path.parent / "document.md") or ""
     document_detection = detect_english_french_language(document_markdown)
     language_counts: dict[str, int] = defaultdict(int)
+    task_type_counts: dict[str, int] = defaultdict(int)
 
     for task_number, task in enumerate(tasks, start=1):
         image_path = Path(task["image"])
@@ -2148,8 +2208,14 @@ def run_charts(args: argparse.Namespace) -> None:
         output_folder.mkdir(parents=True, exist_ok=True)
 
         print()
+        task_type = str(task.get("task_type") or "chart").lower()
+
+        if task_type not in {"chart", "photograph"}:
+            raise ValueError(f"Unsupported Granite task type: {task_type}")
+
+        task_type_counts[task_type] += 1
         print(
-            f"Processing chart {task_number}/{len(tasks)}: "
+            f"Processing {task_type} {task_number}/{len(tasks)}: "
             f"{image_path.name}"
         )
 
@@ -2160,9 +2226,6 @@ def run_charts(args: argparse.Namespace) -> None:
             document_detection,
         )
         language_counts[output_language] += 1
-        chart_data_prompt, chart_summary_prompt = chart_prompts(
-            output_language
-        )
         print(
             f"Output language: {output_language} "
             f"({language_source})"
@@ -2171,40 +2234,57 @@ def run_charts(args: argparse.Namespace) -> None:
 
         with Image.open(image_path) as source_image:
             image = source_image.convert("RGB")
-            raw_chart_data = run_granite_task(
-                model,
-                processor,
-                image,
-                chart_data_prompt,
-                torch,
-            )
-            chart_summary = run_granite_task(
-                model,
-                processor,
-                image,
-                chart_summary_prompt,
-                torch,
-            )
-
-        chart_data = strip_markdown_code_fence(raw_chart_data) or ""
-        chart_data = localize_generic_csv_headers(
-            chart_data,
-            output_language,
-        )
+            if task_type == "chart":
+                chart_data_prompt, chart_summary_prompt = chart_prompts(
+                    output_language
+                )
+                raw_chart_data = run_granite_task(
+                    model,
+                    processor,
+                    image,
+                    chart_data_prompt,
+                    torch,
+                )
+                picture_summary = run_granite_task(
+                    model,
+                    processor,
+                    image,
+                    chart_summary_prompt,
+                    torch,
+                )
+                chart_data = strip_markdown_code_fence(raw_chart_data) or ""
+                chart_data = localize_generic_csv_headers(
+                    chart_data,
+                    output_language,
+                )
+            else:
+                picture_summary = run_granite_task(
+                    model,
+                    processor,
+                    image,
+                    photograph_prompt(output_language),
+                    torch,
+                )
+                chart_data = ""
         inference_seconds = time.perf_counter() - start_time
         total_inference_seconds += inference_seconds
 
-        # Save a true CSV file and the older TXT filename for compatibility.
-        (output_folder / "chart_data.csv").write_text(
-            chart_data + "\n",
-            encoding="utf-8",
-        )
-        (output_folder / "chart_data.txt").write_text(
-            chart_data + "\n",
-            encoding="utf-8",
-        )
-        (output_folder / "chart_summary.txt").write_text(
-            chart_summary,
+        if task_type == "chart":
+            # Save a true CSV and the older TXT filename for compatibility.
+            (output_folder / "chart_data.csv").write_text(
+                chart_data + "\n",
+                encoding="utf-8",
+            )
+            (output_folder / "chart_data.txt").write_text(
+                chart_data + "\n",
+                encoding="utf-8",
+            )
+            summary_filename = "chart_summary.txt"
+        else:
+            summary_filename = "picture_summary.txt"
+
+        (output_folder / summary_filename).write_text(
+            picture_summary.strip() + "\n",
             encoding="utf-8",
         )
         write_json(
@@ -2216,6 +2296,7 @@ def run_charts(args: argparse.Namespace) -> None:
                 "image": str(image_path),
                 "page_number": task["page_number"],
                 "picture_number": task["picture_number"],
+                "task_type": task_type,
                 "classification": task["classification"],
                 "classification_confidence": task[
                     "classification_confidence"
@@ -2241,11 +2322,12 @@ def run_charts(args: argparse.Namespace) -> None:
             "model_load_seconds": round(model_load_seconds, 4),
             "total_inference_seconds": round(total_inference_seconds, 4),
             "output_language_counts": dict(language_counts),
+            "task_type_counts": dict(task_type_counts),
         },
     )
 
     print()
-    print("Granite chart stage completed.")
+    print("Granite informative-picture stage completed.")
 
 
 # ---------------------------------------------------------------------------
@@ -2613,7 +2695,7 @@ def build_training_markdown(
     )
 
     chart_marker_pattern = re.compile(
-        r"<!--\s*/?extracted-chart:[^>]*-->",
+        r"<!--\s*/?extracted-(?:chart|picture):[^>]*-->",
         re.IGNORECASE,
     )
     internal_comments_discarded = sum(
@@ -3438,6 +3520,81 @@ def inline_chart_markdown(
     return "\n".join(lines).strip()
 
 
+def inline_photograph_markdown(
+    page: dict[str, Any],
+    picture: dict[str, Any],
+) -> str | None:
+    """Build a grounded inline summary for one photograph."""
+
+    granite = picture.get("granite_result")
+
+    if (
+        not granite
+        or granite.get("status") != "success"
+        or granite.get("task_type") != "photograph"
+    ):
+        return None
+
+    summary = str(granite.get("picture_summary") or "").strip()
+
+    if not summary:
+        return None
+
+    page_number = int(page["page_number"])
+    picture_number = int(picture["page_picture_number"])
+    classification = picture.get("classification", {}).get("top_class")
+    language = normalized_output_language(
+        granite.get("output_language")
+        or picture.get("output_language")
+        or page.get("detected_language", {}).get("language")
+    )
+    labels = PICTURE_MARKDOWN_LABELS[language]
+    identifier = chart_identifier(page, picture)
+    lines = [
+        f"<!-- extracted-picture:{identifier} -->",
+        "",
+        f"**{labels['title']} - page {page_number}, "
+        f"{labels['picture_number']} {picture_number}**",
+        "",
+    ]
+
+    if classification:
+        lines.extend(
+            [
+                f"**{labels['detected_type']}:** `{classification}`",
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
+            f"**{labels['summary']}:**",
+            "",
+            summary,
+            "",
+            f"<!-- /extracted-picture:{identifier} -->",
+        ]
+    )
+    return "\n".join(lines).strip()
+
+
+def inline_granite_picture_markdown(
+    page: dict[str, Any],
+    picture: dict[str, Any],
+    output_folder: Path,
+) -> str | None:
+    """Dispatch chart and photograph results to their Markdown renderer."""
+
+    task_type = str(
+        (picture.get("granite_result") or {}).get("task_type") or "chart"
+    )
+
+    if task_type == "photograph":
+        return inline_photograph_markdown(page, picture)
+
+    return inline_chart_markdown(page, picture, output_folder)
+
+
 def place_chart_results_in_document(
     document_markdown: str,
     document_result: dict[str, Any],
@@ -3472,7 +3629,7 @@ def place_chart_results_in_document(
     matches = list(placeholder_pattern.finditer(document_markdown))
     output_parts: list[str] = []
     cursor = 0
-    inline_chart_ids: set[str] = set()
+    inline_picture_types: dict[str, str] = {}
     non_chart_placeholders_preserved = 0
 
     for placeholder_index, match in enumerate(matches):
@@ -3484,11 +3641,17 @@ def place_chart_results_in_document(
             continue
 
         _, page, picture = picture_entries[placeholder_index]
-        chart_block = inline_chart_markdown(page, picture, output_folder)
+        chart_block = inline_granite_picture_markdown(
+            page, picture, output_folder
+        )
 
         if chart_block:
             output_parts.append(chart_block)
-            inline_chart_ids.add(chart_identifier(page, picture))
+            identifier = chart_identifier(page, picture)
+            inline_picture_types[identifier] = str(
+                (picture.get("granite_result") or {}).get("task_type")
+                or "chart"
+            )
         else:
             output_parts.append(match.group(0))
             non_chart_placeholders_preserved += 1
@@ -3498,35 +3661,57 @@ def place_chart_results_in_document(
     output_parts.append(document_markdown[cursor:])
     rendered = "".join(output_parts).strip()
     fallback_blocks: list[str] = []
+    fallback_types: list[str] = []
 
     for _, page, picture in picture_entries:
-        chart_block = inline_chart_markdown(page, picture, output_folder)
+        chart_block = inline_granite_picture_markdown(
+            page, picture, output_folder
+        )
 
         if not chart_block:
             continue
 
         identifier = chart_identifier(page, picture)
 
-        if identifier not in inline_chart_ids:
+        if identifier not in inline_picture_types:
             fallback_blocks.append(chart_block)
+            fallback_types.append(
+                str(
+                    (picture.get("granite_result") or {}).get("task_type")
+                    or "chart"
+                )
+            )
 
     if fallback_blocks:
         rendered = "\n\n".join(
             [
                 rendered,
-                f"## {document_labels['charts_not_positioned']}",
+                f"## {document_labels['pictures_not_positioned']}",
                 *fallback_blocks,
             ]
         )
 
-    successful_chart_count = len(inline_chart_ids) + len(fallback_blocks)
+    inline_type_counts = Counter(inline_picture_types.values())
+    fallback_type_counts = Counter(fallback_types)
+    successful_chart_count = (
+        inline_type_counts["chart"] + fallback_type_counts["chart"]
+    )
+    successful_photograph_count = (
+        inline_type_counts["photograph"]
+        + fallback_type_counts["photograph"]
+    )
     metadata = {
         "placement_method": "docling_image_placeholder_order",
         "image_placeholders_found": len(matches),
         "pictures_in_manifest": len(picture_entries),
         "charts_available": successful_chart_count,
-        "charts_inserted_inline": len(inline_chart_ids),
-        "charts_appended_as_fallback": len(fallback_blocks),
+        "charts_inserted_inline": inline_type_counts["chart"],
+        "charts_appended_as_fallback": fallback_type_counts["chart"],
+        "photographs_available": successful_photograph_count,
+        "photographs_inserted_inline": inline_type_counts["photograph"],
+        "photographs_appended_as_fallback": fallback_type_counts[
+            "photograph"
+        ],
         "non_chart_placeholders_preserved": non_chart_placeholders_preserved,
         "unmatched_image_placeholders": max(
             len(matches) - len(picture_entries),
@@ -3550,6 +3735,7 @@ def run_finalize(args: argparse.Namespace) -> None:
     manifest: dict[str, Any] = read_json(manifest_path)
 
     completed_charts = 0
+    completed_photographs = 0
 
     for page in manifest["pages"]:
         for picture in page["pictures"]:
@@ -3558,20 +3744,33 @@ def run_finalize(args: argparse.Namespace) -> None:
             if not chart_folder_value:
                 continue
 
-            chart_folder = Path(chart_folder_value)
-            metadata_path = chart_folder / "granite_metadata.json"
+            granite_folder = Path(chart_folder_value)
+            metadata_path = granite_folder / "granite_metadata.json"
             metadata = read_json(metadata_path) if metadata_path.is_file() else None
-            chart_data = read_chart_data(chart_folder)
-            chart_success = bool(
+            task_type = str(
+                (metadata or {}).get("task_type")
+                or picture.get("granite_task_type")
+                or "chart"
+            )
+            chart_data = read_chart_data(granite_folder)
+            picture_summary = read_optional_text(
+                granite_folder / "picture_summary.txt"
+            )
+            summary = read_optional_text(
+                granite_folder / "chart_summary.txt"
+            ) if task_type == "chart" else picture_summary
+            granite_success = bool(
                 metadata
                 and metadata.get("status") == "success"
-                and chart_data
+                and (chart_data if task_type == "chart" else summary)
             )
             granite_result = {
-                "status": "success" if chart_success else "missing",
+                "status": "success" if granite_success else "missing",
+                "task_type": task_type,
                 "chart_data": chart_data,
-                "chart_summary": read_optional_text(
-                    chart_folder / "chart_summary.txt"
+                "chart_summary": summary if task_type == "chart" else None,
+                "picture_summary": (
+                    summary if task_type == "photograph" else None
                 ),
                 "output_language": (
                     metadata.get("output_language")
@@ -3581,11 +3780,15 @@ def run_finalize(args: argparse.Namespace) -> None:
                 "metadata": metadata,
             }
 
-            if chart_success:
-                completed_charts += 1
+            if granite_success:
+                if task_type == "chart":
+                    completed_charts += 1
+                else:
+                    completed_photographs += 1
+
                 page["routes"] = [
-                    "granite_chart_complete"
-                    if route == "granite_chart_pending"
+                    f"granite_{task_type}_complete"
+                    if route == f"granite_{task_type}_pending"
                     else route
                     for route in page["routes"]
                 ]
@@ -3600,7 +3803,10 @@ def run_finalize(args: argparse.Namespace) -> None:
     structured_forms["forms"] = forms
     successful_forms = sum(form.get("status") == "success" for form in forms)
     partial_forms = sum(form.get("status") == "partial" for form in forms)
-    charts_complete = completed_charts == manifest["chart_task_count"]
+    charts_complete = completed_charts == manifest.get("chart_task_count", 0)
+    photographs_complete = completed_photographs == manifest.get(
+        "photograph_task_count", 0
+    )
     forms_complete = all(form.get("status") == "success" for form in forms)
     document_language_info = manifest.get("document_language", {})
     document_output_language = normalized_output_language(
@@ -3631,7 +3837,9 @@ def run_finalize(args: argparse.Namespace) -> None:
         "completed_chart_count": completed_charts,
         "structured_forms": structured_forms,
         "table_rendering": table_rendering,
-        "pipeline_complete": charts_complete and forms_complete,
+        "pipeline_complete": (
+            charts_complete and photographs_complete and forms_complete
+        ),
     }
 
     rendered_chart_markdown, chart_placement = (
@@ -3680,6 +3888,30 @@ def run_finalize(args: argparse.Namespace) -> None:
     training_form_blocks = cache_training_form_blocks(
         native_widget_forms,
         len(rendered_chart_markdown),
+    )
+
+
+def photograph_prompt(language: str) -> str:
+    """Return a grounded photograph-description prompt."""
+
+    if language == "fr":
+        return (
+            "Décrivez cette photographie en français de façon factuelle et "
+            "concise. Mentionnez uniquement les personnes, objets, actions, "
+            "lieux et textes clairement visibles qui sont utiles pour "
+            "comprendre le document. Conservez le texte source dans sa langue "
+            "et ne traduisez pas les noms propres. Ne devinez pas les "
+            "identités, le lieu, la date, l'intention, les relations ou les "
+            "détails démographiques. Indiquez clairement toute incertitude."
+        )
+
+    return (
+        "Describe this photograph in concise, factual English. Mention only "
+        "clearly visible people, objects, actions, settings, and text that "
+        "help explain the document. Preserve source text in its original "
+        "language and do not translate proper names. Do not guess identities, "
+        "location, date, intent, relationships, or demographic details. "
+        "State uncertainty explicitly."
     )
 
     def training_form_block(form: dict[str, Any]) -> str:
@@ -3763,11 +3995,23 @@ def run_finalize(args: argparse.Namespace) -> None:
         "pictures": manifest["picture_count"],
         "charts_detected": manifest["chart_task_count"],
         "charts_completed": completed_charts,
+        "photographs_detected": manifest.get("photograph_task_count", 0),
+        "photographs_completed": completed_photographs,
+        "informative_pictures_queued": manifest.get(
+            "informative_picture_task_count",
+            manifest.get("chart_task_count", 0),
+        ),
         "charts_inserted_inline": chart_placement[
             "charts_inserted_inline"
         ],
         "chart_inline_fallbacks": chart_placement[
             "charts_appended_as_fallback"
+        ],
+        "photographs_inserted_inline": chart_placement[
+            "photographs_inserted_inline"
+        ],
+        "photograph_inline_fallbacks": chart_placement[
+            "photographs_appended_as_fallback"
         ],
         "image_placeholders_found": chart_placement[
             "image_placeholders_found"

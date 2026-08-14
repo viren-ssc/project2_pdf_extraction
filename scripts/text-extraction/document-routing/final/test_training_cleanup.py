@@ -305,6 +305,76 @@ class TrainingCleanupTests(unittest.TestCase):
         finally:
             PIPELINE.MAX_TRAINING_TEXT_CHARACTERS = original_limit
 
+    def test_picture_classification_routes_photos_and_excludes_logos(self) -> None:
+        class Picture:
+            def __init__(self, class_name: str) -> None:
+                self.annotations = [{
+                    "predicted_classes": [{
+                        "class_name": class_name,
+                        "confidence": 0.99,
+                    }],
+                }]
+
+        photograph = PIPELINE.picture_classification(Picture("photograph"))
+        logo = PIPELINE.picture_classification(Picture("logo"))
+        chart = PIPELINE.picture_classification(Picture("bar_chart"))
+
+        self.assertEqual(photograph["granite_task_type"], "photograph")
+        self.assertTrue(photograph["is_photograph"])
+        self.assertTrue(logo["is_excluded"])
+        self.assertIsNone(logo["granite_task_type"])
+        self.assertEqual(chart["granite_task_type"], "chart")
+
+    def test_photograph_summary_is_retained_in_training_text(self) -> None:
+        page = {"page_number": 2, "detected_language": {"language": "en"}}
+        picture = {
+            "page_picture_number": 1,
+            "classification": {"top_class": "photograph"},
+            "granite_result": {
+                "status": "success",
+                "task_type": "photograph",
+                "output_language": "en",
+                "picture_summary": "A scientist examines a water sample.",
+            },
+        }
+        block = PIPELINE.inline_photograph_markdown(page, picture)
+
+        self.assertIsNotNone(block)
+        cleaned, _ = PIPELINE.build_training_markdown(str(block))
+        self.assertIn("Photograph summary", cleaned)
+        self.assertIn("A scientist examines a water sample.", cleaned)
+        self.assertNotIn("extracted-picture", cleaned)
+
+    def test_photograph_replaces_placeholder_without_chart_count(self) -> None:
+        page = {
+            "page_number": 1,
+            "detected_language": {"language": "en"},
+            "pictures": [{
+                "global_picture_number": 1,
+                "page_picture_number": 1,
+                "classification": {"top_class": "photograph"},
+                "granite_result": {
+                    "status": "success",
+                    "task_type": "photograph",
+                    "output_language": "en",
+                    "picture_summary": "A research vessel is visible at sea.",
+                },
+            }],
+        }
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            rendered, metadata = PIPELINE.place_chart_results_in_document(
+                "Before\n\n<!-- image -->\n\nAfter",
+                {"pages": [page]},
+                Path(temporary_folder),
+                "en",
+            )
+
+        self.assertIn("A research vessel is visible at sea.", rendered)
+        self.assertNotIn("<!-- image -->", rendered)
+        self.assertEqual(metadata["photographs_inserted_inline"], 1)
+        self.assertEqual(metadata["charts_inserted_inline"], 0)
+
     def test_removes_unresolved_images_but_preserves_html_tables(self) -> None:
         markdown = """# Report
 
