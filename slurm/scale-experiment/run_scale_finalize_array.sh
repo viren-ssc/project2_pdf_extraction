@@ -16,23 +16,19 @@
 set -euo pipefail
 
 : "${PROJECT_ROOT:?PROJECT_ROOT was not supplied}"
-: "${PDF_LIST:?PDF_LIST was not supplied}"
-: "${RUN_PREFIX:?RUN_PREFIX was not supplied}"
+: "${RUN_FOLDER_LIST:?RUN_FOLDER_LIST was not supplied}"
 : "${ARRAY_OFFSET:?ARRAY_OFFSET was not supplied}"
 
 GLOBAL_INDEX=$((ARRAY_OFFSET + SLURM_ARRAY_TASK_ID))
-SAMPLE_NUMBER=$((GLOBAL_INDEX + 1))
-PDF_NAME="$(sed -n "${SAMPLE_NUMBER}p" "$PDF_LIST")"
+LIST_INDEX=$((GLOBAL_INDEX + 1))
+RUN_FOLDER="$(sed -n "${LIST_INDEX}p" "$RUN_FOLDER_LIST")"
 
-if [[ -z "$PDF_NAME" || "$PDF_NAME" == */* || "$PDF_NAME" == *\\* ]]; then
-    echo "Missing or unsafe PDF entry at line $SAMPLE_NUMBER: $PDF_NAME" >&2
+if [[ -z "$RUN_FOLDER" ]]; then
+    echo "Missing run folder at line $LIST_INDEX" >&2
     exit 1
 fi
 
-PDF_STEM="${PDF_NAME%.*}"
-SAFE_STEM="$(printf '%s' "$PDF_STEM" | tr -cs '[:alnum:]_-' '_' | sed 's/^_*//; s/_*$//')"
-SAFE_STEM="${SAFE_STEM:-pdf}"
-RUN_NAME="$(printf '%s_%06d_%s' "$RUN_PREFIX" "$SAMPLE_NUMBER" "$SAFE_STEM")"
+RUN_NAME="$(basename -- "$RUN_FOLDER")"
 export RUN_NAME
 
 bash "$PROJECT_ROOT/slurm/final/run_final_finalize.sh"

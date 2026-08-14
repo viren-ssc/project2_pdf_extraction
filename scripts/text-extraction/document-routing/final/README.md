@@ -757,8 +757,8 @@ Runs in `canai-docling` and uses Docling/Tesseract to:
 Runs in `canai-granite-v100` and:
 
 - Loads Granite only when informative picture tasks exist
-- Processes chart crops
-- Writes chart data, summary, and runtime metadata
+- Processes chart and informative photograph crops
+- Writes chart data, grounded picture summaries, and runtime metadata
 
 ### 14.4 `finalize`
 
@@ -1252,7 +1252,7 @@ outputs/final/<run-name>/
 ├── document_result.json
 ├── combined_result.md
 ├── run_summary.json
-├── granite_runtime.json
+├── granite_runtime_<task-file-stem>.json
 ├── pages/
 ├── forms/
 ├── tables/
@@ -1278,7 +1278,8 @@ Docling document by itself.
 ### `combined_result.md`
 
 The primary readable final result. It begins with
-`document_with_html_tables.md` and also includes routed form and chart results.
+`document_with_html_tables.md` and also includes routed form, chart, and
+photograph results.
 
 ### `training_text.md`
 
@@ -1876,8 +1877,9 @@ bash slurm/scale-experiment/submit_scale_experiment.sh
 ```
 
 Use a new `RUN_PREFIX` for every submission. The shard builder refuses to
-overwrite a nonempty shard folder so tasks from different experiments cannot
-be mixed silently.
+overwrite a nonempty shard folder. The submitter first claims a unique
+experiment directory, stores immutable input and exact run-folder manifests,
+and refuses to submit if any expected output already exists.
 
 `GPU_WORKERS` determines how many task shards and model loads are created.
 `GPU_CONCURRENCY` controls the SLURM array throttle and therefore the maximum
@@ -1885,6 +1887,15 @@ number of simultaneous one-GPU workers requested by this workflow. It does not
 override account, QOS, partition, priority, or availability limits.
 
 The submitter chunks CPU and finalize arrays with `ARRAY_CHUNK_SIZE`, which
-defaults to 1,000. After all CPU chunks succeed, the coordinator builds the
-compact task shards, submits the GPU worker array only when tasks exist, and
-then submits finalize chunks after GPU completion.
+defaults to 1,000. After every CPU chunk terminates, each PDF has an independent
+status record. The coordinator builds an exact successful-run list, records
+missing or failed CPU runs in `cpu_failures.tsv`, builds compact task shards
+only from successful runs, and finalizes only those runs after GPU completion.
+
+Individual picture failures, including missing crops and malformed task lines,
+are recorded in failure JSONL files. A valid failed task also receives picture
+output metadata. These failures do not stop later tasks in the shard, so
+finalization can mark only affected documents incomplete. Task paths are
+restricted to the experiment's read-only successful-run list and each run's
+`assets/` and `charts/` folders. Task files, task counts, picture bytes, and
+decoded pixels have explicit limits.

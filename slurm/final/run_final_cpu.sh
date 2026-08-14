@@ -20,6 +20,7 @@ set -euo pipefail
 
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 OUTPUT_ROOT="$(realpath -m -- "$PROJECT_ROOT/outputs/final")"
+mkdir -p -- "$OUTPUT_ROOT"
 PIPELINE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
 
 # RUN_NAME crosses the SLURM environment boundary, so validate it again before
@@ -30,7 +31,8 @@ if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
     exit 2
 fi
 
-OUTPUT_FOLDER="$(realpath -m -- "$OUTPUT_ROOT/$RUN_NAME")"
+OUTPUT_CANDIDATE="$OUTPUT_ROOT/$RUN_NAME"
+OUTPUT_FOLDER="$(realpath -m -- "$OUTPUT_CANDIDATE")"
 
 case "$OUTPUT_FOLDER" in
     "$OUTPUT_ROOT"/*) ;;
@@ -57,9 +59,18 @@ do
     fi
 done
 
-# A fresh output folder prevents old files from being mistaken for new results.
-rm -rf -- "$OUTPUT_FOLDER"
-mkdir -p "$OUTPUT_FOLDER"
+# Scale runs atomically claim a new path and never remove an existing entry.
+if [[ "${FAIL_IF_OUTPUT_EXISTS:-0}" == "1" ]]; then
+    if [[ -e "$OUTPUT_CANDIDATE" || -L "$OUTPUT_CANDIDATE" ]] || \
+       ! mkdir -- "$OUTPUT_CANDIDATE"; then
+        echo "Output path already exists: $OUTPUT_CANDIDATE" >&2
+        exit 1
+    fi
+    OUTPUT_FOLDER="$(realpath -e -- "$OUTPUT_CANDIDATE")"
+else
+    rm -rf -- "$OUTPUT_FOLDER"
+    mkdir -p "$OUTPUT_FOLDER"
+fi
 
 echo "Source PDF: $PDF_PATH"
 echo "Output folder: $OUTPUT_FOLDER"

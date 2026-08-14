@@ -18,6 +18,7 @@ set -euo pipefail
 
 : "${PROJECT_ROOT:?PROJECT_ROOT was not supplied}"
 : "${SHARD_FOLDER:?SHARD_FOLDER was not supplied}"
+: "${RUN_FOLDER_LIST:?RUN_FOLDER_LIST was not supplied}"
 
 TASKS_FILE="$(printf '%s/picture_tasks_%03d.jsonl' "$SHARD_FOLDER" "$SLURM_ARRAY_TASK_ID")"
 PIPELINE="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
@@ -38,4 +39,6 @@ if [[ ! -s "$TASKS_FILE" ]]; then
 fi
 
 nvidia-smi
-"$GRANITE_PYTHON" "$PIPELINE" charts --tasks-jsonl "$TASKS_FILE"
+"$GRANITE_PYTHON" "$PIPELINE" charts \
+    --tasks-jsonl "$TASKS_FILE" \
+    --allowed-run-list "$RUN_FOLDER_LIST"

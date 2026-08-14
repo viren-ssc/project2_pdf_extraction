@@ -20,6 +20,7 @@ set -euo pipefail
 : "${PDF_LIST:?PDF_LIST was not supplied}"
 : "${RUN_PREFIX:?RUN_PREFIX was not supplied}"
 : "${ARRAY_OFFSET:?ARRAY_OFFSET was not supplied}"
+: "${EXPERIMENT_ROOT:?EXPERIMENT_ROOT was not supplied}"
 
 THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export OMP_NUM_THREADS="$THREADS"
@@ -50,9 +51,28 @@ SAFE_STEM="${SAFE_STEM:-pdf}"
 RUN_NAME="$(printf '%s_%06d_%s' "$RUN_PREFIX" "$SAMPLE_NUMBER" "$SAFE_STEM")"
 
 export PDF_PATH RUN_NAME
+export FAIL_IF_OUTPUT_EXISTS=1
 unset FORM_SCHEMA_PATH
 
 echo "Global index: $GLOBAL_INDEX"
 echo "PDF:          $PDF_NAME"
 echo "Run name:     $RUN_NAME"
+set +e
 bash "$PROJECT_ROOT/slurm/final/run_final_cpu.sh"
+cpu_status=$?
+set -e
+
+status_value="failed"
+
+if (( cpu_status == 0 )); then
+    status_value="success"
+fi
+
+status_file="$(printf '%s/cpu-status/%06d.status' "$EXPERIMENT_ROOT" "$SAMPLE_NUMBER")"
+temporary_status="${status_file}.tmp.${SLURM_JOB_ID}.${SLURM_ARRAY_TASK_ID}"
+printf '%s\n' "$status_value" > "$temporary_status"
+mv -- "$temporary_status" "$status_file"
+
+if (( cpu_status != 0 )); then
+    echo "CPU extraction failed with status $cpu_status; coordination will continue." >&2
+fi

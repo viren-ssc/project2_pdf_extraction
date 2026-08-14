@@ -23,6 +23,8 @@ set -euo pipefail
 : "${GPU_CONCURRENCY:?GPU_CONCURRENCY was not supplied}"
 : "${FINAL_CONCURRENCY:?FINAL_CONCURRENCY was not supplied}"
 : "${ARRAY_CHUNK_SIZE:?ARRAY_CHUNK_SIZE was not supplied}"
+: "${EXPERIMENT_ROOT:?EXPERIMENT_ROOT was not supplied}"
+: "${RUN_FOLDER_LIST:?RUN_FOLDER_LIST was not supplied}"
 
 if [[ ! "$RUN_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
     echo "Unsafe RUN_PREFIX: $RUN_PREFIX" >&2
@@ -38,33 +40,65 @@ do
     fi
 done
 
-SHARD_FOLDER="$PROJECT_ROOT/outputs/scale-manifests/$RUN_PREFIX"
+SHARD_FOLDER="$EXPERIMENT_ROOT/shards"
+SUCCESSFUL_RUN_LIST="$EXPERIMENT_ROOT/successful_run_folders.txt"
+CPU_FAILURE_REPORT="$EXPERIMENT_ROOT/cpu_failures.tsv"
 BUILDER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/build_picture_task_shards.py"
 GPU_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_gpu_array.sh"
 FINAL_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_finalize_array.sh"
 
+: > "$SUCCESSFUL_RUN_LIST"
+: > "$CPU_FAILURE_REPORT"
+
+line_number=0
+while IFS= read -r run_folder
+do
+    [[ -n "$run_folder" ]] || continue
+    line_number=$((line_number + 1))
+    status_file="$(printf '%s/cpu-status/%06d.status' "$EXPERIMENT_ROOT" "$line_number")"
+    status="missing"
+
+    if [[ -f "$status_file" ]]; then
+        status="$(<"$status_file")"
+    fi
+
+    if [[ "$status" == "success" && \
+          -f "$run_folder/routing_manifest.json" && \
+          -f "$run_folder/document.md" ]]; then
+        printf '%s\n' "$run_folder" >> "$SUCCESSFUL_RUN_LIST"
+    else
+        printf '%06d\t%s\t%s\n' "$line_number" "$status" "$run_folder" \
+            >> "$CPU_FAILURE_REPORT"
+    fi
+done < "$RUN_FOLDER_LIST"
+
+chmod 0444 "$SUCCESSFUL_RUN_LIST" "$CPU_FAILURE_REPORT"
+SUCCESSFUL_RUNS="$(awk 'NF {count += 1} END {print count + 0}' "$SUCCESSFUL_RUN_LIST")"
+echo "CPU runs ready for continuation: $SUCCESSFUL_RUNS of $NUM_PDFS"
+
 python3 "$BUILDER" \
     --output-root "$PROJECT_ROOT/outputs/final" \
     --run-prefix "$RUN_PREFIX" \
+    --run-folder-list "$SUCCESSFUL_RUN_LIST" \
     --shard-folder "$SHARD_FOLDER" \
     --workers "$GPU_WORKERS"
 
 SHARD_COUNT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["shard_count"])' "$SHARD_FOLDER/shard_manifest.json")"
-COMMON_EXPORT="ALL,PROJECT_ROOT=$PROJECT_ROOT,PDF_LIST=$PDF_LIST,RUN_PREFIX=$RUN_PREFIX"
+COMMON_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,RUN_FOLDER_LIST=$SUCCESSFUL_RUN_LIST,HOME=$HOME,PATH=$PATH"
 GPU_JOB=""
 
 if (( SHARD_COUNT > 0 )); then
     GPU_JOB="$(sbatch --parsable \
         --array="0-$((SHARD_COUNT - 1))%${GPU_CONCURRENCY}" \
-        --export="ALL,PROJECT_ROOT=$PROJECT_ROOT,SHARD_FOLDER=$SHARD_FOLDER" \
+        --export="PROJECT_ROOT=$PROJECT_ROOT,SHARD_FOLDER=$SHARD_FOLDER,RUN_FOLDER_LIST=$SUCCESSFUL_RUN_LIST,HOME=$HOME,PATH=$PATH" \
         "$GPU_SCRIPT")"
     echo "GPU worker array: $GPU_JOB"
 else
     echo "No informative pictures were queued. GPU array skipped."
 fi
 
-for ((offset=0; offset<NUM_PDFS; offset+=ARRAY_CHUNK_SIZE)); do
-    remaining=$((NUM_PDFS - offset))
+for ((offset=0; offset<SUCCESSFUL_RUNS; offset+=ARRAY_CHUNK_SIZE)); do
+    remaining=$((SUCCESSFUL_RUNS - offset))
     count=$((remaining < ARRAY_CHUNK_SIZE ? remaining : ARRAY_CHUNK_SIZE))
     dependency=()
 

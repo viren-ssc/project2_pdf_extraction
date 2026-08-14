@@ -8,12 +8,12 @@ Project 2 is the PDF-extraction component of a larger CanAI workflow. General ar
 
 ## How the pipeline works
 
-The pipeline is deliberately split across environments because its dependencies conflict and chart extraction requires a GPU:
+The pipeline is deliberately split across environments because its dependencies conflict and informative-picture processing requires a GPU:
 
 1. **Inspect - PyMuPDF (`canai-rag`)**: saves native page text, detects scan candidates, and reads exact interactive form widgets.
-2. **Extract - Docling (`canai-docling`)**: runs OCR when needed, exports document Markdown/JSON and canonical table CSVs, detects form-like structure, classifies pictures, and queues chart crops.
+2. **Extract - Docling (`canai-docling`)**: runs OCR when needed, exports document Markdown/JSON and canonical table CSVs, detects form-like structure, classifies pictures, and queues informative crops.
 3. **Pictures - Granite Vision (`canai-granite-v100`)**: processes chart-classified crops into source-language CSV and summaries, and photograph-classified crops into grounded factual summaries. Logos and icons are excluded.
-4. **Finalize - standard CPU environment**: merges stage outputs, renders CSV tables as stable embedded HTML, inserts reconstructed forms and chart results near their source positions, and records completion and runtime metadata.
+4. **Finalize - standard CPU environment**: merges stage outputs, renders CSV tables as stable embedded HTML, inserts reconstructed forms, charts, and photograph summaries near their source positions, and records completion and runtime metadata.
 
 ```text
 PDF/WARC payload
@@ -78,7 +78,7 @@ For a known flattened form, supply a schema as the third argument:
 bash slurm/final/submit_final_pipeline.sh input.pdf run_name path/to/schema.json
 ```
 
-The submitter creates an `afterok` chain of CPU extraction, conditional GPU chart processing, and finalization. To inspect the stage interfaces without loading their heavy dependencies:
+The submitter creates an `afterok` chain of CPU extraction, conditional GPU picture processing, and finalization. To inspect the stage interfaces without loading their heavy dependencies:
 
 ```bash
 python scripts/text-extraction/document-routing/final/pipeline.py --help
@@ -102,12 +102,12 @@ Each active run is written to `outputs/final/<run-name>/`. Important files are:
 
 - `pymupdf_inspection.json`: native text, images, scan signals, widgets, and inspection timing.
 - `document.md` / `document.json`: raw Docling exports retained for audit and evaluation.
-- `routing_manifest.json`: per-page routes, languages, tables, pictures, and queued charts.
+- `routing_manifest.json`: per-page routes, languages, tables, pictures, and queued informative images.
 - `tables/*.csv`: authoritative table data; `tables/*.html` is the display representation.
 - `forms/`: structured fields and readable form reconstructions.
-- `charts/`: Granite CSV, summary, and metadata for each detected chart.
+- `charts/`: Granite data, summaries, and metadata for charts and photographs.
 - `picture_tasks.jsonl`: typed chart and photograph tasks for Granite.
-- `combined_result.md`: user-facing document with inline tables, forms, and charts.
+- `combined_result.md`: user-facing document with inline tables, forms, charts, and photograph summaries.
 - `training_text.md`: downstream-cleaned Markdown for LLM training preparation.
 - `document_result.json`: complete machine-readable merged result.
 - `run_summary.json`: counts, runtimes, placement statistics, and `pipeline_complete`.
@@ -162,10 +162,13 @@ bash slurm/scale-experiment/submit_scale_experiment.sh
 controls how many one-GPU workers may run simultaneously and should be set only
 after checking the account and QOS limits. Use a new `RUN_PREFIX` for every
 experiment because shard folders are intentionally not overwritten.
+CPU failures are recorded per PDF. The coordinator continues with the exact
+successful-run list, so one corrupt or unusually expensive PDF does not block
+Granite processing and finalization for the rest of the experiment.
 
 ## Current limitations
 
-The system has controlled-test and small real-pilot evidence, not production-scale validation. Difficult cases remain: degraded or rotated scans, borderless and multi-page tables, handwriting, stamps, unusual bilingual forms, reliable page-selective OCR for mixed digital/scanned documents, plausible but incorrect hidden text, and archives containing multiple or extensionless PDFs. Form and chart placement in Markdown is heuristic because flattened Markdown cannot preserve the PDF’s full two-dimensional geometry.
+The system has controlled-test and small real-pilot evidence, not production-scale validation. Difficult cases remain: degraded or rotated scans, borderless and multi-page tables, handwriting, stamps, unusual bilingual forms, reliable page-selective OCR for mixed digital/scanned documents, plausible but incorrect hidden text, and archives containing multiple or extensionless PDFs. Form, chart, and photograph placement in Markdown is heuristic because flattened Markdown cannot preserve the PDF's full two-dimensional geometry.
 
 The anticipated corpus may approach two million PDFs, so the next optimization work should measure whole-cluster throughput rather than isolated latency. Planned experiments include persistent multi-PDF Docling workers to avoid repeated model initialization, page-level quality routing, deduplication before expensive extraction, compact compressed output shards to reduce filesystem pressure, informative-picture GPU queues with batching, and a higher-memory retry route.
 

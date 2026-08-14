@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import argparse
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -374,6 +376,258 @@ class TrainingCleanupTests(unittest.TestCase):
         self.assertNotIn("<!-- image -->", rendered)
         self.assertEqual(metadata["photographs_inserted_inline"], 1)
         self.assertEqual(metadata["charts_inserted_inline"], 0)
+
+    def test_finalize_writes_all_required_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            output = Path(temporary_folder)
+            (output / "document.md").write_text(
+                "# Test document\n\nUseful source text.\n",
+                encoding="utf-8",
+            )
+            manifest = {
+                "pipeline_version": PIPELINE.PIPELINE_VERSION,
+                "source_pdf": "/public/test.pdf",
+                "output_folder": str(output),
+                "document_language": {"language": "en"},
+                "document_is_scanned_candidate": False,
+                "inspection_runtime_seconds": 0.1,
+                "docling_runtime_seconds": 0.2,
+                "page_count": 1,
+                "table_count": 0,
+                "picture_count": 0,
+                "chart_task_count": 0,
+                "photograph_task_count": 0,
+                "informative_picture_task_count": 0,
+                "picture_crop_failure_count": 0,
+                "widget_count": 0,
+                "pages": [{
+                    "page_number": 1,
+                    "routes": ["docling_native_text"],
+                    "pictures": [],
+                }],
+            }
+            (output / "routing_manifest.json").write_text(
+                json.dumps(manifest),
+                encoding="utf-8",
+            )
+
+            PIPELINE.run_finalize(argparse.Namespace(output_folder=output))
+
+            required = {
+                "document_with_html_tables.md",
+                "document_with_inline_charts.md",
+                "document_with_inline_forms.md",
+                "document_result.json",
+                "training_text.md",
+                "combined_result.md",
+                "run_summary.json",
+            }
+            self.assertTrue(
+                all((output / filename).is_file() for filename in required)
+            )
+            result = json.loads(
+                (output / "document_result.json").read_text(encoding="utf-8")
+            )
+            summary = json.loads(
+                (output / "run_summary.json").read_text(encoding="utf-8")
+            )
+            self.assertTrue(result["pipeline_complete"])
+            self.assertTrue(summary["pipeline_complete"])
+            self.assertIn(
+                "Useful source text.",
+                (output / "training_text.md").read_text(encoding="utf-8"),
+            )
+
+    def test_finalize_aggregates_mixed_picture_outcomes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            output = Path(temporary_folder)
+            (output / "document.md").write_text(
+                "<!-- image -->\n<!-- image -->\n<!-- image -->\n",
+                encoding="utf-8",
+            )
+            pictures = []
+
+            for number, status in enumerate(
+                ("success", "success", "failed"), start=1
+            ):
+                folder = output / "charts" / f"chart_{number}"
+                folder.mkdir(parents=True)
+                (folder / "granite_metadata.json").write_text(
+                    json.dumps({
+                        "status": status,
+                        "task_type": "chart",
+                        "output_language": "en",
+                        "error": "inference failed" if status == "failed" else None,
+                    }),
+                    encoding="utf-8",
+                )
+
+                if number == 1:
+                    (folder / "chart_data.csv").write_text(
+                        "label,value\nA,1\n", encoding="utf-8"
+                    )
+                    (folder / "chart_summary.txt").write_text(
+                        "A has value 1.\n", encoding="utf-8"
+                    )
+
+                pictures.append({
+                    "global_picture_number": number,
+                    "page_picture_number": number,
+                    "classification": {"top_class": "bar_chart"},
+                    "granite_task_type": "chart",
+                    "granite_output_folder": str(folder),
+                })
+
+            manifest = {
+                "pipeline_version": PIPELINE.PIPELINE_VERSION,
+                "source_pdf": "/public/mixed.pdf",
+                "output_folder": str(output),
+                "document_language": {"language": "en"},
+                "document_is_scanned_candidate": False,
+                "inspection_runtime_seconds": 0.0,
+                "docling_runtime_seconds": 0.0,
+                "page_count": 1,
+                "table_count": 0,
+                "picture_count": 3,
+                "chart_task_count": 3,
+                "photograph_task_count": 0,
+                "informative_picture_task_count": 3,
+                "picture_crop_failure_count": 0,
+                "widget_count": 0,
+                "pages": [{
+                    "page_number": 1,
+                    "routes": ["docling_native_text", "granite_chart_pending"],
+                    "pictures": pictures,
+                }],
+            }
+            (output / "routing_manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+
+            PIPELINE.run_finalize(argparse.Namespace(output_folder=output))
+
+            result = json.loads(
+                (output / "document_result.json").read_text(encoding="utf-8")
+            )
+            outcomes = [
+                picture["granite_result"]["status"]
+                for picture in result["pages"][0]["pictures"]
+            ]
+            self.assertEqual(outcomes, ["success", "missing", "failed"])
+            self.assertIn("granite_chart_failed", result["pages"][0]["routes"])
+            self.assertNotIn("granite_chart_complete", result["pages"][0]["routes"])
+            self.assertEqual(result["completed_chart_count"], 1)
+            self.assertEqual(result["completed_photograph_count"], 0)
+            self.assertFalse(result["pipeline_complete"])
+
+    def test_granite_task_rejects_cross_run_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            run = root / "run"
+            (run / "assets").mkdir(parents=True)
+            (run / "charts").mkdir()
+            outside_image = root / "outside.png"
+            outside_image.write_bytes(b"image")
+            task = {
+                "task_type": "photograph",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "photograph",
+                "image": str(outside_image),
+                "output_folder": str(run / "charts" / "photo"),
+            }
+
+            with self.assertRaises(ValueError):
+                PIPELINE.validate_granite_task(task)
+
+    def test_task_failure_does_not_stop_later_picture(self) -> None:
+        tasks = [{"picture_number": 1}, {"picture_number": 2}]
+
+        def process(task: dict[str, int]) -> str:
+            if task["picture_number"] == 1:
+                raise ValueError("corrupt picture")
+
+            return "success"
+
+        results = list(PIPELINE.isolated_task_results(tasks, process))
+
+        self.assertIsInstance(results[0][2], ValueError)
+        self.assertEqual(results[1][1], "success")
+        self.assertIsNone(results[1][2])
+
+    def test_missing_picture_is_validated_then_isolated(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            run = Path(temporary_folder) / "run"
+            (run / "assets").mkdir(parents=True)
+            (run / "charts").mkdir()
+            missing = run / "assets" / "missing.png"
+            task = {
+                "task_type": "photograph",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "photograph",
+                "image": str(missing),
+                "output_folder": str(run / "charts" / "photo"),
+            }
+            validated = PIPELINE.validate_granite_task(task, {run.resolve()})
+            results = list(
+                PIPELINE.isolated_task_results(
+                    [validated],
+                    lambda item: PIPELINE.require_files(Path(item["image"])),
+                )
+            )
+
+            self.assertIsInstance(results[0][2], FileNotFoundError)
+
+    def test_generated_picture_task_matches_gpu_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            run = Path(temporary_folder) / "run"
+            (run / "assets").mkdir(parents=True)
+            (run / "charts").mkdir()
+            image = run / "assets" / "picture.png"
+            image.write_bytes(b"image")
+            generated_task = {
+                "task_type": "photograph",
+                "source_run_folder": str(run),
+                "page_number": 2,
+                "picture_number": 1,
+                "classification": "photograph",
+                "classification_confidence": 0.91,
+                "image": str(image),
+                "output_folder": str(run / "charts" / "photo"),
+                "output_language": "fr",
+                "language_detection": {
+                    "language": "fr",
+                    "source": "page_text",
+                },
+            }
+
+            validated = PIPELINE.validate_granite_task(
+                generated_task, {run.resolve()}
+            )
+
+            self.assertEqual(validated["output_language"], "fr")
+            self.assertIsInstance(validated["language_detection"], dict)
+
+    def test_legacy_chart_task_receives_safe_defaults(self) -> None:
+        run = Path("run").resolve()
+        legacy = {"page_number": 1}
+
+        normalized = PIPELINE.normalize_legacy_granite_task(legacy, run)
+
+        self.assertEqual(normalized["task_type"], "chart")
+        self.assertEqual(normalized["source_run_folder"], str(run))
+
+    def test_unavailable_informative_crop_is_a_failure(self) -> None:
+        picture = {
+            "image_file": None,
+            "image_error": "picture_crop_unavailable",
+            "classification": {"granite_task_type": "photograph"},
+        }
+
+        self.assertTrue(PIPELINE.informative_picture_crop_failed(picture))
 
     def test_removes_unresolved_images_but_preserves_html_tables(self) -> None:
         markdown = """# Report
