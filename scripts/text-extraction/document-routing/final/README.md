@@ -46,7 +46,7 @@ scripts/text-extraction/document-routing/final/pipeline.py
 Its current version is:
 
 ```text
-final-1.7
+final-1.8
 ```
 
 ---
@@ -82,8 +82,12 @@ chart
   → Docling detection and crop
   → Granite Vision chart extraction
 
+explicit logo or icon
+  → retain classification provenance
+  → do not persist the crop or final Markdown placeholder
+
 uncertain or unsupported content
-  → preserve available text and provenance
+  → preserve the crop, placeholder, available text, and provenance
   → mark the result for review rather than inventing content
 ```
 
@@ -1260,6 +1264,13 @@ outputs/final/<run-name>/
 └── charts/
 ```
 
+The `assets/` folder contains retained Docling crops. Explicitly classified
+logos and icons are recorded in the routing manifest but are not persisted as
+assets. Their matched `<!-- image -->` placeholders are removed during
+finalization. Unknown and unsupported pictures are retained conservatively.
+Use a fresh output folder for each extraction run so assets from an older
+pipeline version cannot remain in a rerun.
+
 ### `pymupdf_inspection.json`
 
 Native text signals, scan candidates, page information, and widget counts.
@@ -1397,7 +1408,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-1.7"
+PIPELINE_VERSION = "final-1.8"
 ```
 
 ---

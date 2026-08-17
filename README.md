@@ -2,7 +2,7 @@
 
 This repository develops and evaluates a bilingual English/French pipeline for extracting useful content from heterogeneous Government of Canada PDFs recovered from WARC archives. It handles born-digital text, image-only scans, tables, interactive and flattened forms, charts, mixed-layout pages, and files incorrectly labelled as PDFs. Misleading text layers are included in evaluation but are not yet detected reliably in every document.
 
-The active implementation is `scripts/text-extraction/document-routing/final/pipeline.py` (pipeline version `final-1.7`). The longer experiment record and operational notes are in `scripts/text-extraction/document-routing/final/README.md`.
+The active implementation is `scripts/text-extraction/document-routing/final/pipeline.py` (pipeline version `final-1.8`). The longer experiment record and operational notes are in `scripts/text-extraction/document-routing/final/README.md`.
 
 Project 2 is the PDF-extraction component of a larger CanAI workflow. General archive cataloguing, deduplication, and corpus-wide WARC curation belong to Project 1. This repository performs only the targeted WARC retrieval and payload validation needed to develop and evaluate PDF extraction. Its cleaned, provenance-preserving documents are intended to feed Project 3, which compares RAG with long-context question answering. Do not modify shared curation outputs in place.
 
@@ -11,8 +11,8 @@ Project 2 is the PDF-extraction component of a larger CanAI workflow. General ar
 The pipeline is deliberately split across environments because its dependencies conflict and informative-picture processing requires a GPU:
 
 1. **Inspect - PyMuPDF (`canai-rag`)**: saves native page text, detects scan candidates, and reads exact interactive form widgets.
-2. **Extract - Docling (`canai-docling`)**: runs OCR when needed, exports document Markdown/JSON and canonical table CSVs, detects form-like structure, classifies pictures, and queues informative crops.
-3. **Pictures - Granite Vision (`canai-granite-v100`)**: processes chart-classified crops into source-language CSV and summaries, and photograph-classified crops into grounded factual summaries. Logos and icons are excluded.
+2. **Extract - Docling (`canai-docling`)**: runs OCR when needed, exports document Markdown/JSON and canonical table CSVs, detects form-like structure, classifies pictures, and queues informative crops. Explicit logo and icon crops are not persisted.
+3. **Pictures - Granite Vision (`canai-granite-v100`)**: processes chart-classified crops into source-language CSV and summaries, and photograph-classified crops into grounded factual summaries. Explicit logo and icon placeholders are removed, while unknown or unsupported pictures are retained for review.
 4. **Finalize - standard CPU environment**: merges stage outputs, renders CSV tables as stable embedded HTML, inserts reconstructed forms, charts, and photograph summaries near their source positions, and records completion and runtime metadata.
 
 ```text

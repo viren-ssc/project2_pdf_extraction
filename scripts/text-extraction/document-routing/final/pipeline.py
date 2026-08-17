@@ -33,7 +33,7 @@ from typing import Any
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-1.7"
+PIPELINE_VERSION = "final-1.8"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 
 # Docling's picture classifier uses these labels for chart-like pictures.
@@ -1267,8 +1267,9 @@ def run_docling_extraction(
             }
         )
 
-    # Save Docling crops and queue only informative picture types. Logos and
-    # icons remain recorded in the manifest but do not consume GPU time.
+    # Classify Docling pictures before creating crops. Explicitly excluded
+    # logos and icons need neither durable assets nor Granite processing.
+    # Unknown and unsupported content is retained conservatively.
     picture_counters: dict[int, int] = defaultdict(int)
     pictures_by_page: dict[int, list[dict[str, Any]]] = defaultdict(list)
     picture_tasks: list[dict[str, Any]] = []
@@ -1281,21 +1282,24 @@ def run_docling_extraction(
             f"page_{page_number:03d}_picture_{page_picture_number:02d}.png"
         )
 
+        classification = picture_classification(picture)
+        task_type = classification.get("granite_task_type")
+        should_save_crop = task_type or not classification.get("is_excluded")
         image_saved = False
         image_error = None
 
-        try:
-            image = picture.get_image(document)
+        if should_save_crop:
+            try:
+                image = picture.get_image(document)
 
-            if image is not None:
-                image.save(image_path)
-                image_saved = True
-        except Exception as error:
-            # A failed crop is recorded in the manifest. Other page content can
-            # still be returned instead of losing the entire document.
-            image_error = str(error)
+                if image is not None:
+                    image.save(image_path)
+                    image_saved = True
+            except Exception as error:
+                # A failed informative crop remains recorded so finalization
+                # can preserve its placeholder instead of losing content.
+                image_error = str(error)
 
-        classification = picture_classification(picture)
         picture_record: dict[str, Any] = {
             "global_picture_number": global_index,
             "page_picture_number": page_picture_number,
@@ -1303,8 +1307,6 @@ def run_docling_extraction(
             "image_error": image_error,
             "classification": classification,
         }
-
-        task_type = classification.get("granite_task_type")
 
         if task_type and not image_saved and not image_error:
             image_error = "picture_crop_unavailable"
@@ -3954,6 +3956,51 @@ def inline_granite_picture_markdown(
     return inline_chart_markdown(page, picture, output_folder)
 
 
+def granite_task_type_for_picture(picture: dict[str, Any]) -> str | None:
+    """Resolve current and legacy Granite task-type fields."""
+
+    classification = picture.get("classification") or {}
+    candidates = (
+        (picture.get("granite_result") or {}).get("task_type"),
+        picture.get("granite_task_type"),
+        classification.get("granite_task_type"),
+    )
+
+    for candidate in candidates:
+        normalized = str(candidate or "").strip().lower()
+
+        if normalized in {"chart", "photograph"}:
+            return normalized
+
+    if classification.get("is_chart") or picture.get("is_chart"):
+        return "chart"
+
+    if classification.get("is_photograph") or picture.get("is_photograph"):
+        return "photograph"
+
+    top_class = str(classification.get("top_class") or "").strip().lower()
+
+    if top_class in CHART_CLASSES:
+        return "chart"
+
+    if top_class in PHOTOGRAPH_CLASSES:
+        return "photograph"
+
+    return None
+
+
+def picture_is_explicitly_excluded(picture: dict[str, Any]) -> bool:
+    """Return whether a picture is an explicitly disposable logo or icon."""
+
+    classification = picture.get("classification") or {}
+
+    if classification.get("is_excluded") is True:
+        return True
+
+    top_class = str(classification.get("top_class") or "").strip().lower()
+    return top_class in EXCLUDED_PICTURE_CLASSES
+
+
 def place_chart_results_in_document(
     document_markdown: str,
     document_result: dict[str, Any],
@@ -3967,9 +4014,11 @@ def place_chart_results_in_document(
     Pictures are mapped to those markers in their original document order. A
     successful chart receives its extracted CSV and summary in place, while a
     successful photograph receives its grounded summary. Crops are used only
-    for Granite inference and are not embedded in Markdown. Excluded images keep
-    their placeholders. Results that cannot be matched safely are appended as
-    explicit fallbacks instead of being lost.
+    for Granite inference and are not embedded in Markdown. Placeholders for
+    explicitly excluded logos and icons are removed. Informative pictures with
+    failed processing and unsupported picture types keep their placeholders.
+    Results that cannot be matched safely are appended as explicit fallbacks
+    instead of being lost.
     """
 
     document_language = normalized_output_language(document_language)
@@ -3990,7 +4039,9 @@ def place_chart_results_in_document(
     output_parts: list[str] = []
     cursor = 0
     inline_picture_types: dict[str, str] = {}
-    non_chart_placeholders_preserved = 0
+    ignored_picture_placeholders_removed = 0
+    informative_picture_placeholders_preserved = 0
+    unsupported_picture_placeholders_preserved = 0
 
     for placeholder_index, match in enumerate(matches):
         output_parts.append(document_markdown[cursor:match.start()])
@@ -4012,9 +4063,16 @@ def place_chart_results_in_document(
                 (picture.get("granite_result") or {}).get("task_type")
                 or "chart"
             )
+        elif granite_task_type_for_picture(picture):
+            output_parts.append(match.group(0))
+            informative_picture_placeholders_preserved += 1
+        elif picture_is_explicitly_excluded(picture):
+            # Consume decorative placeholders while retaining their
+            # classification records in the routing manifest.
+            ignored_picture_placeholders_removed += 1
         else:
             output_parts.append(match.group(0))
-            non_chart_placeholders_preserved += 1
+            unsupported_picture_placeholders_preserved += 1
 
         cursor = match.end()
 
@@ -4072,7 +4130,19 @@ def place_chart_results_in_document(
         "photographs_appended_as_fallback": fallback_type_counts[
             "photograph"
         ],
-        "non_chart_placeholders_preserved": non_chart_placeholders_preserved,
+        "ignored_picture_placeholders_removed": (
+            ignored_picture_placeholders_removed
+        ),
+        "informative_picture_placeholders_preserved": (
+            informative_picture_placeholders_preserved
+        ),
+        "unsupported_picture_placeholders_preserved": (
+            unsupported_picture_placeholders_preserved
+        ),
+        "non_chart_placeholders_preserved": (
+            informative_picture_placeholders_preserved
+            + unsupported_picture_placeholders_preserved
+        ),
         "unmatched_image_placeholders": max(
             len(matches) - len(picture_entries),
             0,

@@ -519,6 +519,56 @@ class TrainingCleanupTests(unittest.TestCase):
             self.assertEqual(result["completed_chart_count"], 1)
             self.assertEqual(result["completed_photograph_count"], 0)
             self.assertFalse(result["pipeline_complete"])
+            rendered = (output / "combined_result.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertEqual(rendered.count("<!-- image -->"), 2)
+
+    def test_picture_placeholders_preserve_unknown_and_legacy_content(
+        self,
+    ) -> None:
+        document_result = {
+            "pages": [{
+                "page_number": 1,
+                "pictures": [
+                    {
+                        "global_picture_number": 1,
+                        "classification": {
+                            "top_class": "logo",
+                            "is_excluded": True,
+                        },
+                    },
+                    {
+                        "global_picture_number": 2,
+                        "classification": {"top_class": "map"},
+                    },
+                    {
+                        "global_picture_number": 3,
+                        "classification": {
+                            "top_class": "bar_chart",
+                            "is_chart": True,
+                        },
+                    },
+                ],
+            }],
+        }
+        markdown = "\n".join(["<!-- image -->"] * 3)
+
+        rendered, metadata = PIPELINE.place_chart_results_in_document(
+            markdown,
+            document_result,
+            Path("."),
+            "en",
+        )
+
+        self.assertEqual(rendered.count("<!-- image -->"), 2)
+        self.assertEqual(metadata["ignored_picture_placeholders_removed"], 1)
+        self.assertEqual(
+            metadata["unsupported_picture_placeholders_preserved"], 1
+        )
+        self.assertEqual(
+            metadata["informative_picture_placeholders_preserved"], 1
+        )
 
     def test_granite_task_rejects_cross_run_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_folder:
