@@ -1,6 +1,7 @@
 #!/bin/bash
 
 set -euo pipefail
+umask 0077
 
 if [[ $# -lt 1 || $# -gt 3 ]]; then
     echo "Usage: $0 PDF_PATH [RUN_NAME] [FORM_SCHEMA_PATH]" >&2
@@ -33,7 +34,8 @@ if [[ -n "$FORM_SCHEMA_PATH" && ! -f "$FORM_SCHEMA_PATH" ]]; then
     exit 1
 fi
 
-mkdir -p "$PROJECT_ROOT/logs/final"
+mkdir -m 700 -p "$PROJECT_ROOT/logs/final"
+chmod 700 "$PROJECT_ROOT/logs/final"
 
 CPU_EXPORTS="ALL,PDF_PATH=$PDF_PATH,RUN_NAME=$RUN_NAME"
 

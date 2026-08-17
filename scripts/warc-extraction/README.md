@@ -230,3 +230,40 @@ collect_pdf_samples.py
 This gives us a small real-world PDF sample set from the WARC data. These samples can now be used to test PDF extraction tools like PyMuPDF, OCR tools, and future cleaning pipelines.
 
 The important concept is that WARC files do not need to be converted into PDFs. The PDF already exists inside the WARC record as raw bytes. We just need to find records that are actually PDFs and save their content bytes as `.pdf` files.
+
+## 6. Balanced 20,000-PDF concurrency corpus
+
+The large concurrency corpus is collected separately from the curated samples:
+
+```bash
+bash slurm/warc-extraction/submit_balanced_pdf_collection.sh
+```
+
+The collector targets 6,667 unique PDFs from archives 10408 and 7084 and
+6,666 from archive 3935. It limits the number accepted from each WARC file so
+the corpus covers many source files. PDFs are deduplicated globally by full
+SHA-256 and stored under `local-data/warc-pdfs-20k/pdfs/`. The append-only JSONL
+manifest preserves the source WARC path, WARC record ID, URL, MIME headers,
+payload size, observable page count, and hash. The page count is `null` when
+page objects are stored in compressed object streams.
+
+All source WARC files are opened with read-only mode. The collection scripts do
+not create, edit, move, or delete anything under the three archive roots. A
+rerun resumes from the existing manifest and never overwrites an extracted PDF.
+The collector rejects output paths that overlap an archive root, holds an
+exclusive collection lock, verifies saved hashes during resume, and limits one
+payload to 512 MiB by default. The WARC order is deterministically shuffled for
+broader coverage across archive names and crawl periods. Corpus files and full
+provenance manifests use owner-only permissions because source URLs can contain
+sensitive query parameters.
+
+The 512 MiB payload limit is also a non-overridable ceiling. The collector uses
+bounded byte-level checks for the PDF header, EOF marker, startxref target,
+encryption marker, and observable page count. It does not invoke a native PDF
+parser on WARC-derived bytes. Exact page counts for compressed object streams
+are deferred to the one-PDF extraction job. One WARC file also has fixed record
+and hard elapsed-time budgets, and archive enumeration has a fixed file-count
+ceiling. Malformed, encrypted, and over-limit documents are rejected without
+being added to the corpus. The collector creates corpus
+directories as mode `0700` and files as mode `0600`, rejects symlinked state
+paths, and uses exclusive or no-follow file creation for persistent state.

@@ -19,8 +19,29 @@ set -euo pipefail
 : "${RUN_NAME:?RUN_NAME was not supplied}"
 
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
-OUTPUT_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
-TASKS_FILE="$OUTPUT_FOLDER/chart_tasks.jsonl"
+OUTPUT_ROOT="$(realpath -m -- "$PROJECT_ROOT/outputs/final")"
+
+if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
+      ! "$RUN_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "Invalid run name: $RUN_NAME" >&2
+    exit 2
+fi
+
+OUTPUT_FOLDER="$(realpath -m -- "$OUTPUT_ROOT/$RUN_NAME")"
+
+case "$OUTPUT_FOLDER" in
+    "$OUTPUT_ROOT"/*) ;;
+    *)
+        echo "Output folder escapes the expected root: $OUTPUT_FOLDER" >&2
+        exit 2
+        ;;
+esac
+
+TASKS_FILE="$OUTPUT_FOLDER/picture_tasks.jsonl"
+
+if [[ ! -f "$TASKS_FILE" ]]; then
+    TASKS_FILE="$OUTPUT_FOLDER/chart_tasks.jsonl"
+fi
 PIPELINE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
 GRANITE_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
 
@@ -31,8 +52,8 @@ export TRANSFORMERS_OFFLINE=1
 export TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK"
 export TMPDIR="/fs/vnas_Hssc/dsai/vib000/.tmp/granite-runtime"
-mkdir -p "$TMPDIR"
-umask 0002
+umask 0077
+mkdir -m 700 -p "$TMPDIR"
 
 for required_file in "$TASKS_FILE" "$PIPELINE_SCRIPT"
 do
@@ -42,13 +63,14 @@ do
     fi
 done
 
-# The GPU job exits quickly when Docling did not detect a chart.
+# The GPU job exits quickly when Docling found no informative pictures.
 if [[ ! -s "$TASKS_FILE" ]]; then
-    echo "No chart tasks detected. Granite processing skipped."
+    echo "No informative picture tasks detected. Granite processing skipped."
     exit 0
 fi
 
 nvidia-smi
 
 "$GRANITE_PYTHON" "$PIPELINE_SCRIPT" charts \
-    --tasks-jsonl "$TASKS_FILE"
+    --tasks-jsonl "$TASKS_FILE" \
+    --trusted-output-root "$OUTPUT_ROOT"

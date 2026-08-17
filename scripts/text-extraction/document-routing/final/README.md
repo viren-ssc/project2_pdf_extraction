@@ -30,7 +30,7 @@ PyMuPDF inspection
         ↓
 Docling layout, OCR, table, picture, and form processing
         ↓
-Granite Vision only for chart crops
+Granite Vision for chart and photograph crops
         ↓
 Deterministic finalization
         ↓
@@ -46,7 +46,7 @@ scripts/text-extraction/document-routing/final/pipeline.py
 Its current version is:
 
 ```text
-final-1.5
+final-1.8
 ```
 
 ---
@@ -82,8 +82,12 @@ chart
   → Docling detection and crop
   → Granite Vision chart extraction
 
+explicit logo or icon
+  → retain classification provenance
+  → do not persist the crop or final Markdown placeholder
+
 uncertain or unsupported content
-  → preserve available text and provenance
+  → preserve the crop, placeholder, available text, and provenance
   → mark the result for review rather than inventing content
 ```
 
@@ -643,11 +647,12 @@ June      87%
 
 ### 12.3 Conclusion and decision
 
-Granite was selected as a specialized fallback only for Docling-detected chart
-crops.
+Granite was selected for Docling-detected chart and photograph crops. Charts
+produce CSV and factual summaries. Photographs produce grounded descriptions.
+Logos and icons are excluded.
 
-It is not run on every page. When `chart_tasks.jsonl` is empty, the GPU job exits
-immediately.
+It is not run on every page. When `picture_tasks.jsonl` is empty, the GPU job
+exits immediately. `chart_tasks.jsonl` remains for older chart-only workers.
 
 A larger multimodal model such as Qwen could be tested later for especially
 uncertain pages, but it was not added to the production path.
@@ -746,8 +751,8 @@ Runs in `canai-docling` and uses Docling/Tesseract to:
 - Detect page layout
 - Export tables to CSV
 - Detect and crop pictures
-- Classify chart candidates
-- Generate `chart_tasks.jsonl`
+- Classify informative picture candidates
+- Generate typed `picture_tasks.jsonl` and chart-only `chart_tasks.jsonl`
 - Detect generic form candidates
 - Apply an optional known form schema
 
@@ -755,9 +760,9 @@ Runs in `canai-docling` and uses Docling/Tesseract to:
 
 Runs in `canai-granite-v100` and:
 
-- Loads Granite only when chart tasks exist
-- Processes chart crops
-- Writes chart data, summary, and runtime metadata
+- Loads Granite only when informative picture tasks exist
+- Processes chart and informative photograph crops
+- Writes chart data, grounded picture summaries, and runtime metadata
 
 ### 14.4 `finalize`
 
@@ -766,6 +771,7 @@ Runs in `canai-docling` and:
 - Merges all stage outputs
 - Writes `document_result.json`
 - Writes `combined_result.md`
+- Writes `training_text.md`
 - Writes `run_summary.json`
 - Reports completion, routing, and runtime information
 
@@ -1168,9 +1174,9 @@ Memory: 7 GB
 
 Runs on a V100 node. It:
 
-1. Checks `chart_tasks.jsonl`.
-2. Exits immediately when no charts exist.
-3. Runs `charts` using `canai-granite-v100` when chart tasks exist.
+1. Checks `picture_tasks.jsonl`, with a fallback to `chart_tasks.jsonl`.
+2. Exits immediately when no informative pictures exist.
+3. Runs `charts` using `canai-granite-v100` for charts and photographs.
 
 The expected GPU allocation is:
 
@@ -1213,7 +1219,7 @@ stable run name, and executes the single-PDF CPU worker.
 
 #### `slurm/warc-pilot/run_warc_pilot_gpu_array.sh`
 
-Processes the chart tasks for the corresponding PDF. It should use the same PDF
+Processes the picture tasks for the corresponding PDF. It should use the same PDF
 list and run-name calculation as the CPU array.
 
 #### `slurm/warc-pilot/run_warc_pilot_finalize_array.sh`
@@ -1243,18 +1249,36 @@ outputs/final/<run-name>/
 ├── document.md
 ├── document.json
 ├── document_with_html_tables.md
+├── training_text.md
 ├── routing_manifest.json
 ├── chart_tasks.jsonl
+├── picture_tasks.jsonl
 ├── document_result.json
 ├── combined_result.md
 ├── run_summary.json
-├── granite_runtime.json
+├── granite_runtime_<task-file-stem>.json
 ├── pages/
 ├── forms/
 ├── tables/
 ├── assets/
 └── charts/
 ```
+
+The `assets/` folder contains retained Docling crops. Explicitly classified
+logos and icons are recorded in the routing manifest but are not persisted as
+assets. Their matched `<!-- image -->` placeholders are removed during
+finalization. Unknown and unsupported pictures are retained conservatively.
+Use a fresh output folder for each extraction run so assets from an older
+pipeline version cannot remain in a rerun.
+
+Active SLURM jobs create run and runtime directories with `umask 0077`. Every
+pipeline stage validates its run beneath an explicit trusted root, requires
+owner-only permissions, rejects symlinks within the selected run, and atomically
+writes maintained outputs without following a target symlink. One submitted CPU task processes one PDF
+inside the job's SLURM time and memory allocation. GPU stages reopen the same
+owner-only run tree. If results must be shared with a group, copy the completed
+artifacts into a separate controlled publication location instead of weakening
+the live run directory permissions.
 
 ### `pymupdf_inspection.json`
 
@@ -1274,7 +1298,28 @@ Docling document by itself.
 ### `combined_result.md`
 
 The primary readable final result. It begins with
-`document_with_html_tables.md` and also includes routed form and chart results.
+`document_with_html_tables.md` and also includes routed form, chart, and
+photograph results.
+
+### `training_text.md`
+
+The downstream-cleaned Markdown intended for LLM training preparation. It is
+created after tables, charts, and forms have been placed. It preserves HTML
+tables, extracted chart data and summaries, readable form values, checkbox and
+radio states, meaningful button labels, and normal document content. It removes
+internal placement comments, unresolved image placeholders, duplicated
+Docling form reconstructions, structured form JSON, form extraction method
+labels, and known mechanical controls such as Submit, Reset, and Print.
+
+This cleanup is a deterministic in-memory text pass. It does not run another
+model or parse the PDF again. Raw `document.md`, `document.json`, widget data,
+and intermediate rendered Markdown remain available for evaluation and audit.
+Repeated headers and footers are not removed automatically because flattened
+Docling Markdown does not provide reliable page boundaries for that decision.
+Password widget values are always redacted. Extracted Markdown and HTML remain
+untrusted source data and must not be rendered with unrestricted active HTML or
+unsafe URL handling. Finalization rejects training text above 100 million
+characters instead of silently truncating document content.
 
 ### `document.json`
 
@@ -1287,8 +1332,13 @@ charts, forms, and task counts.
 
 ### `chart_tasks.jsonl`
 
-One queued Granite task per chart crop. An empty file means the GPU stage can
-skip inference.
+One queued Granite task per chart crop, retained for compatibility.
+
+### `picture_tasks.jsonl`
+
+The active typed Granite queue. Chart tasks produce canonical CSV and factual
+summaries. Photograph tasks produce grounded descriptions. Logos and icons are
+recorded in the routing manifest but are not queued for Granite.
 
 ### `document_result.json`
 
@@ -1367,7 +1417,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-1.5"
+PIPELINE_VERSION = "final-1.8"
 ```
 
 ---
@@ -1442,6 +1492,7 @@ OUTPUT_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
 RAG_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-rag/bin/python"
 DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
 GRANITE_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
+OUTPUT_ROOT="$PROJECT_ROOT/outputs/final"
 
 rm -rf "$OUTPUT_FOLDER"
 mkdir -p "$OUTPUT_FOLDER"
@@ -1452,7 +1503,8 @@ mkdir -p "$OUTPUT_FOLDER"
 ```bash
 "$RAG_PYTHON" "$PIPELINE" inspect \
   --pdf "$PDF" \
-  --output-folder "$OUTPUT_FOLDER"
+  --output-folder "$OUTPUT_FOLDER" \
+  --trusted-output-root "$OUTPUT_ROOT"
 ```
 
 ### Stage 2: extract
@@ -1461,6 +1513,7 @@ mkdir -p "$OUTPUT_FOLDER"
 "$DOCLING_PYTHON" "$PIPELINE" extract \
   --pdf "$PDF" \
   --output-folder "$OUTPUT_FOLDER" \
+  --trusted-output-root "$OUTPUT_ROOT" \
   --inspection-json "$OUTPUT_FOLDER/pymupdf_inspection.json" \
   --languages eng fra
 ```
@@ -1471,17 +1524,19 @@ Run this on a V100 allocation, not directly on the login node:
 
 ```bash
 "$GRANITE_PYTHON" "$PIPELINE" charts \
-  --tasks-jsonl "$OUTPUT_FOLDER/chart_tasks.jsonl"
+  --tasks-jsonl "$OUTPUT_FOLDER/picture_tasks.jsonl" \
+  --trusted-output-root "$OUTPUT_ROOT"
 ```
 
-When there are no chart tasks, the stage exits successfully without loading
-Granite.
+When there are no informative picture tasks, the stage exits successfully
+without loading Granite.
 
 ### Stage 4: finalize
 
 ```bash
 "$DOCLING_PYTHON" "$PIPELINE" finalize \
-  --output-folder "$OUTPUT_FOLDER"
+  --output-folder "$OUTPUT_FOLDER" \
+  --trusted-output-root "$OUTPUT_ROOT"
 ```
 
 The HTML table conversion occurs automatically during this final stage.
@@ -1626,6 +1681,7 @@ This regenerates:
 ```text
 tables/*.html
 document_with_html_tables.md
+training_text.md
 document_result.json
 combined_result.md
 run_summary.json
@@ -1814,7 +1870,7 @@ Use PyMuPDF for fast native signals and interactive widgets.
         ↓
 Use Docling for layout, OCR, tables, pictures, and document structure.
         ↓
-Use Granite only where visual semantics are necessary: charts.
+Use Granite only where visual semantics are necessary: charts and photographs.
         ↓
 Keep tables as CSV and render them deterministically as HTML.
         ↓
@@ -1822,3 +1878,49 @@ Use SLURM dependencies and arrays to separate environments and run PDFs in paral
         ↓
 Preserve provenance and uncertainty instead of silently guessing.
 ```
+
+---
+
+## 32. Scale experiment with compact GPU shards
+
+The scale workflow under `slurm/scale-experiment/` is intended for the staged
+100, 1,000, and 20,000-PDF experiments. It does not schedule one GPU task per
+PDF. CPU extraction finishes first, then
+`build_picture_task_shards.py` collects only chart and photograph tasks into a
+configurable number of persistent GPU-worker shards. Each GPU worker loads
+Granite once and processes many images.
+
+```bash
+PDF_ROOT=/path/to/pdfs \
+SOURCE_PDF_LIST=/path/to/pdf_list.txt \
+RUN_PREFIX=scale_100 \
+CPU_CONCURRENCY=16 \
+GPU_WORKERS=8 \
+GPU_CONCURRENCY=2 \
+FINAL_CONCURRENCY=16 \
+bash slurm/scale-experiment/submit_scale_experiment.sh
+```
+
+Use a new `RUN_PREFIX` for every submission. The shard builder refuses to
+overwrite a nonempty shard folder. The submitter first claims a unique
+experiment directory, stores immutable input and exact run-folder manifests,
+and refuses to submit if any expected output already exists.
+
+`GPU_WORKERS` determines how many task shards and model loads are created.
+`GPU_CONCURRENCY` controls the SLURM array throttle and therefore the maximum
+number of simultaneous one-GPU workers requested by this workflow. It does not
+override account, QOS, partition, priority, or availability limits.
+
+The submitter chunks CPU and finalize arrays with `ARRAY_CHUNK_SIZE`, which
+defaults to 1,000. After every CPU chunk terminates, each PDF has an independent
+status record. The coordinator builds an exact successful-run list, records
+missing or failed CPU runs in `cpu_failures.tsv`, builds compact task shards
+only from successful runs, and finalizes only those runs after GPU completion.
+
+Individual picture failures, including missing crops and malformed task lines,
+are recorded in failure JSONL files. A valid failed task also receives picture
+output metadata. These failures do not stop later tasks in the shard, so
+finalization can mark only affected documents incomplete. Task paths are
+restricted to the experiment's read-only successful-run list and each run's
+`assets/` and `charts/` folders. Task files, task counts, picture bytes, and
+decoded pixels have explicit limits.
