@@ -98,6 +98,7 @@ class PictureTaskShardTests(unittest.TestCase):
                 output_root,
                 "scale",
                 run_list,
+                root,
                 shard_folder,
                 workers=3,
             )
@@ -129,6 +130,7 @@ class PictureTaskShardTests(unittest.TestCase):
                     output_root,
                     "scale",
                     run_list,
+                    root,
                     shard_folder,
                     workers=2,
                 )
@@ -157,7 +159,7 @@ class PictureTaskShardTests(unittest.TestCase):
             shard_folder = root / "shards"
 
             metadata = SHARDS.build_shards(
-                output_root, "scale", run_list, shard_folder, workers=2
+                output_root, "scale", run_list, root, shard_folder, workers=2
             )
 
             self.assertEqual(metadata["task_count"], 1)
@@ -192,7 +194,7 @@ class PictureTaskShardTests(unittest.TestCase):
         self.assertIn("cpu-status", cpu_script)
         self.assertIn("successful_run_folders.txt", coordinator_script)
         self.assertIn("cpu_failures.tsv", coordinator_script)
-        self.assertIn('mkdir -p -- "$OUTPUT_ROOT"', final_cpu_script)
+        self.assertIn('mkdir -m 700 -p "$OUTPUT_FOLDER"', final_cpu_script)
 
     def test_exact_aggregate_limit_reports_unprocessed_runs(self) -> None:
         original_limit = SHARDS.MAX_TASKS
@@ -234,6 +236,7 @@ class PictureTaskShardTests(unittest.TestCase):
                     output_root,
                     "scale",
                     run_list,
+                    root,
                     root / "shards",
                     workers=1,
                 )

@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import random
 import re
+import signal
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
@@ -25,6 +27,11 @@ DEFAULT_ARCHIVES = (
     ("3935", Path("/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_3935"), 6666),
 )
 DEFAULT_MAX_PAYLOAD_MB = 512
+ABSOLUTE_MAX_PAYLOAD_MB = 512
+MAX_PDF_PAGES = 10_000
+MAX_WARC_RECORDS = 100_000
+MAX_WARC_PROCESSING_SECONDS = 600
+MAX_ARCHIVE_WARC_FILES = 1_000_000
 PDF_SIGNATURE_BYTES = 1024
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
@@ -93,6 +100,18 @@ def archive_configuration(args: argparse.Namespace) -> list[tuple[str, Path, int
     return archives
 
 
+def maximum_payload_bytes(maximum_megabytes: int) -> int:
+    """Return a positive payload limit within the non-overridable ceiling."""
+
+    if maximum_megabytes <= 0:
+        raise ValueError("--max-payload-mb must be positive")
+    if maximum_megabytes > ABSOLUTE_MAX_PAYLOAD_MB:
+        raise ValueError(
+            f"--max-payload-mb cannot exceed {ABSOLUTE_MAX_PAYLOAD_MB}"
+        )
+    return maximum_megabytes * 1024 * 1024
+
+
 def paths_overlap(first: Path, second: Path) -> bool:
     """Return whether either resolved path contains the other."""
 
@@ -121,17 +140,20 @@ def prepare_output_root(output_value: Path, archive_roots: list[Path]) -> Path:
                 f"Output root must be separate from WARC archives: {resolved_output}"
             )
 
-    output_candidate.mkdir(parents=True, exist_ok=True)
+    output_candidate.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     if output_candidate.is_symlink():
         raise ValueError(f"Output root cannot be a symlink: {output_candidate}")
 
     for folder_name in ("pdfs", "manifests"):
         folder = output_candidate / folder_name
-        folder.mkdir(exist_ok=True)
+        folder.mkdir(exist_ok=True, mode=0o700)
         if folder.is_symlink() or not folder.is_dir():
             raise ValueError(f"Output folder must be a real directory: {folder}")
 
+    os.chmod(output_candidate, 0o700)
+    os.chmod(output_candidate / "pdfs", 0o700)
+    os.chmod(output_candidate / "manifests", 0o700)
     return output_candidate
 
 
@@ -228,19 +250,67 @@ def iter_warc_records(
         ) from error
 
 
-def valid_pdf(payload: bytes) -> tuple[bool, int, str]:
-    """Validate a payload with PyMuPDF and return validity, pages, and error."""
+def valid_pdf(payload: bytes) -> tuple[bool, int | None, str]:
+    """Perform bounded structural checks without invoking a native PDF parser."""
 
-    try:
-        import pymupdf as fitz
-    except ImportError:
-        import fitz
+    header = re.search(br"%PDF-[0-9]+\.[0-9]+", payload[:PDF_SIGNATURE_BYTES])
+    if header is None:
+        return False, None, "missing_pdf_signature"
 
+    eof_offset = payload.rfind(b"%%EOF")
+    if eof_offset < 0 or len(payload) - eof_offset > PDF_SIGNATURE_BYTES:
+        return False, None, "missing_pdf_eof"
+    if b"/Encrypt" in payload:
+        return False, None, "encrypted_pdf"
+
+    startxref_offset = payload.rfind(b"startxref", 0, eof_offset)
+    if startxref_offset < 0:
+        return False, None, "missing_startxref"
+    offset_match = re.match(
+        br"\s*([0-9]+)",
+        payload[startxref_offset + len(b"startxref"):eof_offset],
+    )
+    if offset_match is None:
+        return False, None, "invalid_startxref"
+
+    xref_offset = int(offset_match.group(1))
+    if xref_offset >= len(payload):
+        return False, None, "startxref_out_of_bounds"
+    xref_prefix = payload[xref_offset:xref_offset + 64].lstrip()
+    if not xref_prefix.startswith(b"xref") and re.match(
+        br"[0-9]+\s+[0-9]+\s+obj\b", xref_prefix
+    ) is None:
+        return False, None, "invalid_xref_target"
+
+    page_count = len(re.findall(br"/Type\s*/Page(?!s\b)", payload))
+    if page_count > MAX_PDF_PAGES:
+        return False, page_count, "pdf_page_limit_exceeded"
+
+    # Page objects can live in compressed object streams, so zero observable
+    # page markers means the exact count is deferred to the extraction job.
+    return True, page_count or None, ""
+
+
+@contextmanager
+def warc_deadline(maximum_seconds: int) -> Iterator[None]:
+    """Interrupt WARC iteration and decompression at a hard Linux deadline."""
+
+    if maximum_seconds <= 0:
+        raise ValueError("WARC processing deadline must be positive")
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def deadline_reached(signum: int, frame: Any) -> None:
+        raise WarcReadError("WARC processing deadline reached")
+
+    previous_handler = signal.signal(signal.SIGALRM, deadline_reached)
+    signal.setitimer(signal.ITIMER_REAL, maximum_seconds)
     try:
-        with fitz.open(stream=payload, filetype="pdf") as document:
-            return True, document.page_count, ""
-    except Exception as error:
-        return False, 0, str(error)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_handler)
 
 
 def hash_file(path: Path) -> str:
@@ -324,7 +394,11 @@ def save_pdf_atomically(pdf_path: Path, payload: bytes, digest: str) -> None:
         return
 
     temporary_path = pdf_path.with_name(f".{digest}.{os.getpid()}.partial")
-    with temporary_path.open("xb") as output_file:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(temporary_path, flags, 0o600)
+    with os.fdopen(descriptor, "wb") as output_file:
         output_file.write(payload)
         output_file.flush()
         os.fsync(output_file.fileno())
@@ -337,7 +411,7 @@ def provenance_entry(
     warc_path: Path,
     digest: str,
     payload_size: int,
-    page_count: int,
+    page_count: int | None,
     pdf_path: Path,
 ) -> dict[str, Any]:
     """Build the manifest entry for one accepted payload."""
@@ -372,6 +446,8 @@ def collect_from_warc(
     hashes: set[str],
     archive_counts: dict[str, int],
     warc_counts: dict[str, int],
+    max_records: int = MAX_WARC_RECORDS,
+    maximum_seconds: int = MAX_WARC_PROCESSING_SECONDS,
 ) -> int:
     """Collect within the persistent per-file cap from one read-only WARC."""
 
@@ -379,8 +455,11 @@ def collect_from_warc(
     if accepted >= max_per_warc:
         return 0
     accepted_this_run = 0
-
-    for record in iter_warc_records(warc_path):
+    records_seen = 0
+    with warc_deadline(maximum_seconds):
+        records = itertools.islice(iter_warc_records(warc_path), max_records)
+        for record in records:
+            records_seen += 1
             if archive_counts.get(archive_label, 0) >= quota:
                 break
             if accepted >= max_per_warc:
@@ -435,7 +514,12 @@ def collect_from_warc(
 def ordered_warc_files(archive_root: Path, archive_label: str) -> list[Path]:
     """Return a deterministic shuffled order that spans archive name ranges."""
 
-    warc_files = sorted(archive_root.rglob("*.warc.gz"))
+    warc_files: list[Path] = []
+    for warc_path in archive_root.rglob("*.warc.gz"):
+        warc_files.append(warc_path)
+        if len(warc_files) > MAX_ARCHIVE_WARC_FILES:
+            raise ValueError("Archive WARC file count exceeds safety limit")
+    warc_files.sort()
     random.Random(f"project2-balanced-{archive_label}").shuffle(warc_files)
     return warc_files
 
@@ -446,8 +530,6 @@ def main() -> None:
     args = build_parser().parse_args()
     if args.max_per_warc <= 0:
         raise ValueError("--max-per-warc must be positive")
-    if args.max_payload_mb <= 0:
-        raise ValueError("--max-payload-mb must be positive")
 
     archives = archive_configuration(args)
     archive_labels = {label for label, _, _ in archives}
@@ -459,7 +541,7 @@ def main() -> None:
     manifest_folder = output_root / "manifests"
     manifest_path = manifest_folder / "pdf_corpus.jsonl"
     error_path = manifest_folder / "warc_errors.jsonl"
-    maximum_bytes = args.max_payload_mb * 1024 * 1024
+    maximum_bytes = maximum_payload_bytes(args.max_payload_mb)
 
     with collection_lock(output_root):
         hashes, archive_counts, warc_counts = load_checkpoint(
@@ -474,7 +556,16 @@ def main() -> None:
         if manifest_path.is_symlink() or error_path.is_symlink():
             raise ValueError("Corpus JSONL files cannot be symlinks")
 
-        with manifest_path.open("ab") as manifest, error_path.open("ab") as errors:
+        append_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):
+            append_flags |= os.O_NOFOLLOW
+        manifest_fd = os.open(manifest_path, append_flags, 0o600)
+        error_fd = os.open(error_path, append_flags, 0o600)
+        os.fchmod(manifest_fd, 0o600)
+        os.fchmod(error_fd, 0o600)
+        with os.fdopen(manifest_fd, "ab") as manifest, os.fdopen(
+            error_fd, "ab"
+        ) as errors:
             for archive_label, archive_root, quota in archives:
                 existing = archive_counts.get(archive_label, 0)
                 if existing >= quota:
@@ -538,10 +629,23 @@ def main() -> None:
         summary_path = manifest_folder / "collection_summary.json"
         if summary_path.is_symlink():
             raise ValueError(f"Summary cannot be a symlink: {summary_path}")
-        summary_path.write_text(
-            json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
+        summary_payload = json.dumps(summary, indent=2, ensure_ascii=False) + "\n"
+        temporary_summary = summary_path.with_name(
+            f".{summary_path.name}.{os.getpid()}.partial"
         )
+        descriptor = os.open(
+            temporary_summary,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+                output.write(summary_payload)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary_summary, summary_path)
+        finally:
+            temporary_summary.unlink(missing_ok=True)
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         if not complete:
             raise SystemExit(2)

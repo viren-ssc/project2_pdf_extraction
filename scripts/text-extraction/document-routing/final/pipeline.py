@@ -259,13 +259,119 @@ def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def validate_output_tree(
+    path: Path,
+    trusted_root: Path,
+    scan_contents: bool = True,
+) -> Path:
+    """Validate an owner-only run beneath an explicit trusted output root."""
+
+    raw_root = trusted_root.expanduser().absolute()
+    if raw_root.is_symlink():
+        raise ValueError(f"Trusted output root cannot be a symlink: {raw_root}")
+    resolved_root = raw_root.resolve(strict=True)
+    if not resolved_root.is_dir():
+        raise ValueError(f"Trusted output root is not a directory: {resolved_root}")
+
+    raw_candidate = path.expanduser().absolute()
+    resolved_candidate = raw_candidate.resolve(strict=True)
+    try:
+        raw_relative = raw_candidate.relative_to(raw_root)
+    except ValueError as error:
+        raise ValueError(
+            f"Output folder escapes trusted root: {raw_candidate}"
+        ) from error
+    try:
+        relative = resolved_candidate.relative_to(resolved_root)
+    except ValueError as error:
+        raise ValueError(
+            f"Output folder escapes trusted root: {resolved_candidate}"
+        ) from error
+    if not relative.parts or not resolved_candidate.is_dir():
+        raise ValueError(f"Output folder must be a child directory: {path}")
+
+    current = raw_root
+    for part in raw_relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"Output path contains a symlink: {current}")
+
+    if os.name != "nt":
+        details = resolved_candidate.stat()
+        if details.st_uid != os.getuid():
+            raise PermissionError(
+                f"Output folder is not owned by this user: {resolved_candidate}"
+            )
+        if details.st_mode & 0o077:
+            raise PermissionError(
+                f"Output folder must be owner-only: {resolved_candidate}"
+            )
+
+    if scan_contents:
+        for folder_name, directory_names, file_names in os.walk(
+            resolved_candidate, followlinks=False
+        ):
+            folder = Path(folder_name)
+            for entry_name in [*directory_names, *file_names]:
+                entry = folder / entry_name
+                if entry.is_symlink():
+                    raise ValueError(f"Output entry cannot be a symlink: {entry}")
+
+    return resolved_candidate
+
+
+def write_text_secure(path: Path, text: str) -> None:
+    """Atomically write owner-only text without following a target symlink."""
+
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.parent.is_symlink() or path.is_symlink():
+        raise ValueError(f"Output path cannot be a symlink: {path}")
+
+    temporary_path = path.with_name(
+        f".{path.name}.{os.getpid()}.{time.time_ns()}.partial"
+    )
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(temporary_path, flags, 0o600)
+
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as output:
+            output.write(text)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary_path, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+
+def replace_output_file(path: Path, writer: Any) -> None:
+    """Write through an owner-only sibling before atomically replacing a file."""
+
+    temporary_path = path.with_name(
+        f".{path.stem}.{os.getpid()}.partial{path.suffix}"
+    )
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(temporary_path, flags, 0o600)
+    os.close(descriptor)
+    try:
+        writer(temporary_path)
+        os.chmod(temporary_path, 0o600)
+        os.replace(temporary_path, path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
 def write_json(path: Path, data: Any) -> None:
     """Write readable UTF-8 JSON and create the parent folder when needed."""
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    write_text_secure(
+        path,
         json.dumps(data, indent=2, ensure_ascii=False, default=str),
-        encoding="utf-8",
     )
 
 
@@ -674,6 +780,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     inspect_parser.add_argument("--pdf", type=Path, required=True)
     inspect_parser.add_argument("--output-folder", type=Path, required=True)
+    inspect_parser.add_argument("--trusted-output-root", type=Path, required=True)
     inspect_parser.add_argument(
         "--native-text-threshold",
         type=int,
@@ -687,6 +794,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     extract_parser.add_argument("--pdf", type=Path, required=True)
     extract_parser.add_argument("--output-folder", type=Path, required=True)
+    extract_parser.add_argument("--trusted-output-root", type=Path, required=True)
     extract_parser.add_argument("--inspection-json", type=Path, required=True)
     extract_parser.add_argument(
         "--form-schema",
@@ -709,6 +817,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Process queued chart and photograph crops with Granite Vision.",
     )
     chart_parser.add_argument("--tasks-jsonl", type=Path, required=True)
+    chart_parser.add_argument("--trusted-output-root", type=Path, required=True)
     chart_parser.add_argument(
         "--allowed-run-list",
         type=Path,
@@ -733,6 +842,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Merge all stage outputs into the final result.",
     )
     finalize_parser.add_argument("--output-folder", type=Path, required=True)
+    finalize_parser.add_argument("--trusted-output-root", type=Path, required=True)
 
     return parser
 
@@ -813,7 +923,9 @@ def run_inspection(args: argparse.Namespace) -> None:
         import fitz as pymupdf
 
     pdf_path = args.pdf.expanduser().resolve()
-    output_folder = args.output_folder.expanduser().resolve()
+    output_folder = validate_output_tree(
+        args.output_folder, args.trusted_output_root
+    )
     require_files(pdf_path)
 
     native_text_folder = output_folder / "pages" / "native-text"
@@ -840,7 +952,7 @@ def run_inspection(args: argparse.Namespace) -> None:
             native_text_path = (
                 native_text_folder / f"page_{page_number:03d}.txt"
             )
-            native_text_path.write_text(native_text, encoding="utf-8")
+            write_text_secure(native_text_path, native_text)
 
             pages.append(
                 {
@@ -1221,10 +1333,7 @@ def run_docling_extraction(
     docling_runtime = time.perf_counter() - start_time
 
     document_markdown = document.export_to_markdown()
-    (output_folder / "document.md").write_text(
-        document_markdown,
-        encoding="utf-8",
-    )
+    write_text_secure(output_folder / "document.md", document_markdown)
     write_json(output_folder / "document.json", document.export_to_dict())
 
     document_language_detection = detect_english_french_language(
@@ -1257,7 +1366,13 @@ def run_docling_extraction(
         csv_path = tables_folder / (
             f"page_{page_number:03d}_table_{page_table_number:02d}.csv"
         )
-        table.export_to_dataframe().to_csv(csv_path, index=False)
+        dataframe = table.export_to_dataframe()
+        replace_output_file(
+            csv_path,
+            lambda temporary_path: dataframe.to_csv(
+                temporary_path, index=False
+            ),
+        )
 
         tables_by_page[page_number].append(
             {
@@ -1293,7 +1408,7 @@ def run_docling_extraction(
                 image = picture.get_image(document)
 
                 if image is not None:
-                    image.save(image_path)
+                    replace_output_file(image_path, image.save)
                     image_saved = True
             except Exception as error:
                 # A failed informative crop remains recorded so finalization
@@ -1377,7 +1492,7 @@ def run_docling_extraction(
         )
 
         page_text_path = page_text_folder / f"page_{page_number:03d}.txt"
-        page_text_path.write_text(text, encoding="utf-8")
+        write_text_secure(page_text_path, text)
 
         routes = [
             "docling_ocr_text" if is_scanned else "docling_native_text"
@@ -1476,17 +1591,25 @@ def run_docling_extraction(
 
     picture_tasks_path = output_folder / "picture_tasks.jsonl"
 
-    with picture_tasks_path.open("w", encoding="utf-8") as task_file:
-        for task in picture_tasks:
-            task_file.write(json.dumps(task, ensure_ascii=False) + "\n")
+    write_text_secure(
+        picture_tasks_path,
+        "".join(
+            json.dumps(task, ensure_ascii=False) + "\n"
+            for task in picture_tasks
+        ),
+    )
 
     # Keep the established chart-only task file for older workers and tools.
     chart_tasks_path = output_folder / "chart_tasks.jsonl"
 
-    with chart_tasks_path.open("w", encoding="utf-8") as task_file:
-        for task in picture_tasks:
-            if task["task_type"] == "chart":
-                task_file.write(json.dumps(task, ensure_ascii=False) + "\n")
+    write_text_secure(
+        chart_tasks_path,
+        "".join(
+            json.dumps(task, ensure_ascii=False) + "\n"
+            for task in picture_tasks
+            if task["task_type"] == "chart"
+        ),
+    )
 
     print("Docling extraction completed.")
     print(f"Pages: {document.num_pages()}")
@@ -2216,7 +2339,7 @@ def run_form_processing(
         readable_path = (
             forms_folder / f"page_{page_number:03d}_form_readable.txt"
         )
-        readable_path.write_text(readable_text, encoding="utf-8")
+        write_text_secure(readable_path, readable_text)
         page_result["readable_text"] = readable_text.rstrip("\n")
         page_result["readable_text_file"] = str(readable_path)
 
@@ -2258,7 +2381,9 @@ def run_extraction(args: argparse.Namespace) -> None:
     """Run Docling first, then structure any detected forms."""
 
     pdf_path = args.pdf.expanduser().resolve()
-    output_folder = args.output_folder.expanduser().resolve()
+    output_folder = validate_output_tree(
+        args.output_folder, args.trusted_output_root
+    )
     inspection_path = args.inspection_json.expanduser().resolve()
 
     run_docling_extraction(
@@ -2407,19 +2532,14 @@ def process_granite_picture_task(
     inference_seconds = time.perf_counter() - start_time
 
     if task_type == "chart":
-        (output_folder / "chart_data.csv").write_text(
-            chart_data + "\n", encoding="utf-8"
-        )
-        (output_folder / "chart_data.txt").write_text(
-            chart_data + "\n", encoding="utf-8"
-        )
+        write_text_secure(output_folder / "chart_data.csv", chart_data + "\n")
+        write_text_secure(output_folder / "chart_data.txt", chart_data + "\n")
         summary_filename = "chart_summary.txt"
     else:
         summary_filename = "picture_summary.txt"
 
-    (output_folder / summary_filename).write_text(
-        picture_summary.strip() + "\n",
-        encoding="utf-8",
+    write_text_secure(
+        output_folder / summary_filename, picture_summary.strip() + "\n"
     )
     metadata = {
         "status": "success",
@@ -2475,12 +2595,18 @@ def run_charts(args: argparse.Namespace) -> None:
     if args.allowed_run_list:
         allowed_list = args.allowed_run_list.expanduser().resolve(strict=True)
         allowed_run_folders = {
-            Path(line.strip()).expanduser().resolve(strict=True)
+            validate_output_tree(
+                Path(line.strip()), args.trusted_output_root, scan_contents=False
+            )
             for line in allowed_list.read_text(encoding="utf-8").splitlines()
             if line.strip()
         }
     else:
-        allowed_run_folders = {tasks_path.parent.resolve()}
+        allowed_run_folders = {
+            validate_output_tree(
+                tasks_path.parent, args.trusted_output_root, scan_contents=False
+            )
+        }
 
     tasks: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
@@ -2520,17 +2646,23 @@ def run_charts(args: argparse.Namespace) -> None:
                 }
             )
 
+    referenced_run_folders = {
+        Path(task["source_run_folder"]) for task in tasks
+    }
+    for run_folder in referenced_run_folders:
+        validate_output_tree(run_folder, args.trusted_output_root)
+
     failure_path = tasks_path.with_name(
         f"{tasks_path.stem}_failures.jsonl"
     )
 
     if not tasks:
-        failure_path.write_text(
+        write_text_secure(
+            failure_path,
             "".join(
                 json.dumps(failure, ensure_ascii=False) + "\n"
                 for failure in failures
             ),
-            encoding="utf-8",
         )
         print("No valid informative picture tasks were available.")
         return
@@ -2669,12 +2801,12 @@ def run_charts(args: argparse.Namespace) -> None:
             "failed_task_count": len(failures),
         },
     )
-    failure_path.write_text(
+    write_text_secure(
+        failure_path,
         "".join(
             json.dumps(failure, ensure_ascii=False) + "\n"
             for failure in failures
         ),
-        encoding="utf-8",
     )
 
     print()
@@ -3731,7 +3863,7 @@ def replace_markdown_tables_with_html(
     for csv_path in table_files:
         html_table = csv_to_embedded_html_table(csv_path)
         html_path = csv_path.with_suffix(".html")
-        html_path.write_text(html_table + "\n", encoding="utf-8")
+        write_text_secure(html_path, html_table + "\n")
         html_tables.append(html_table)
 
     block_ranges = markdown_table_block_ranges(document_markdown)
@@ -4159,7 +4291,9 @@ def place_chart_results_in_document(
 def run_finalize(args: argparse.Namespace) -> None:
     """Merge routing, forms, tables, and charts into final user-facing files."""
 
-    output_folder = args.output_folder.expanduser().resolve()
+    output_folder = validate_output_tree(
+        args.output_folder, args.trusted_output_root
+    )
     manifest_path = output_folder / "routing_manifest.json"
     require_files(manifest_path, output_folder / "document.md")
     manifest: dict[str, Any] = read_json(manifest_path)
@@ -4282,9 +4416,8 @@ def run_finalize(args: argparse.Namespace) -> None:
             document_output_language,
         )
     )
-    (output_folder / "document_with_html_tables.md").write_text(
-        rendered_table_markdown,
-        encoding="utf-8",
+    write_text_secure(
+        output_folder / "document_with_html_tables.md", rendered_table_markdown
     )
 
     document_result = {
@@ -4311,9 +4444,9 @@ def run_finalize(args: argparse.Namespace) -> None:
     )
     document_result["chart_placement"] = chart_placement
 
-    (output_folder / "document_with_inline_charts.md").write_text(
+    write_text_secure(
+        output_folder / "document_with_inline_charts.md",
         rendered_chart_markdown,
-        encoding="utf-8",
     )
 
     rendered_document_markdown, form_placement = (
@@ -4377,14 +4510,11 @@ def run_finalize(args: argparse.Namespace) -> None:
     document_result["training_text"] = training_text_metadata
     write_json(output_folder / "document_result.json", document_result)
 
-    (output_folder / "document_with_inline_forms.md").write_text(
+    write_text_secure(
+        output_folder / "document_with_inline_forms.md",
         rendered_document_markdown,
-        encoding="utf-8",
     )
-    (output_folder / "training_text.md").write_text(
-        training_markdown,
-        encoding="utf-8",
-    )
+    write_text_secure(output_folder / "training_text.md", training_markdown)
 
     markdown_parts = [
         f"# {document_labels['final_title']}",
@@ -4396,9 +4526,9 @@ def run_finalize(args: argparse.Namespace) -> None:
         rendered_document_markdown,
     ]
 
-    (output_folder / "combined_result.md").write_text(
+    write_text_secure(
+        output_folder / "combined_result.md",
         "\n".join(markdown_parts).strip() + "\n",
-        encoding="utf-8",
     )
 
     form_fields_extracted = sum(

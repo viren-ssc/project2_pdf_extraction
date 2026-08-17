@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import argparse
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +23,42 @@ SPEC.loader.exec_module(PIPELINE)
 
 class TrainingCleanupTests(unittest.TestCase):
     """Verify that cleanup removes mechanics but retains source meaning."""
+
+    def test_secure_text_write_replaces_regular_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            target = Path(temporary_folder) / "result.txt"
+            PIPELINE.write_text_secure(target, "first")
+            PIPELINE.write_text_secure(target, "second")
+
+            self.assertEqual(target.read_text(encoding="utf-8"), "second")
+            if os.name != "nt":
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
+    def test_atomic_picture_write_preserves_png_format(self) -> None:
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is not installed")
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            target = Path(temporary_folder) / "picture.png"
+            image = Image.new("RGB", (2, 2), "white")
+            PIPELINE.replace_output_file(target, image.save)
+
+            with Image.open(target) as saved:
+                self.assertEqual(saved.format, "PNG")
+
+    @unittest.skipIf(os.name == "nt", "Reliable symlink tests require POSIX")
+    def test_validate_output_tree_rejects_symlinked_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder) / "run"
+            root.mkdir()
+            outside = Path(temporary_folder) / "outside.txt"
+            outside.write_text("outside", encoding="utf-8")
+            (root / "result.txt").symlink_to(outside)
+
+            with self.assertRaises(ValueError):
+                PIPELINE.validate_output_tree(root, Path(temporary_folder))
 
     def test_simplifies_forms_and_discards_push_buttons(self) -> None:
         form = {
@@ -411,7 +448,10 @@ class TrainingCleanupTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            PIPELINE.run_finalize(argparse.Namespace(output_folder=output))
+            PIPELINE.run_finalize(argparse.Namespace(
+                output_folder=output,
+                trusted_output_root=output.parent,
+            ))
 
             required = {
                 "document_with_html_tables.md",
@@ -504,7 +544,10 @@ class TrainingCleanupTests(unittest.TestCase):
                 json.dumps(manifest), encoding="utf-8"
             )
 
-            PIPELINE.run_finalize(argparse.Namespace(output_folder=output))
+            PIPELINE.run_finalize(argparse.Namespace(
+                output_folder=output,
+                trusted_output_root=output.parent,
+            ))
 
             result = json.loads(
                 (output / "document_result.json").read_text(encoding="utf-8")

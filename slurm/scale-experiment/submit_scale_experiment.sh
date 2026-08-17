@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 set -euo pipefail
+umask 0077
 
 PROJECT_ROOT="${PROJECT_ROOT:-$HOME/canai_projects/project2_pdf_extraction}"
 PDF_ROOT="${PDF_ROOT:?Set PDF_ROOT to the directory containing the PDFs}"
@@ -38,14 +39,16 @@ VALIDATOR="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/validate
 CPU_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_cpu_array.sh"
 COORDINATOR="$PROJECT_ROOT/slurm/scale-experiment/run_scale_coordinator.sh"
 
-mkdir -p "$PROJECT_ROOT/logs/scale-experiment"
-mkdir -p "$(dirname "$EXPERIMENT_ROOT")"
+mkdir -m 700 -p "$PROJECT_ROOT/logs/scale-experiment"
+chmod 700 "$PROJECT_ROOT/logs/scale-experiment"
+mkdir -m 700 -p "$(dirname "$EXPERIMENT_ROOT")"
+chmod 700 "$(dirname "$EXPERIMENT_ROOT")"
 
-if ! mkdir "$EXPERIMENT_ROOT"; then
+if ! mkdir -m 700 "$EXPERIMENT_ROOT"; then
     echo "Experiment exists; choose a new RUN_PREFIX: $EXPERIMENT_ROOT" >&2
     exit 2
 fi
-mkdir "$STATUS_FOLDER"
+mkdir -m 700 "$STATUS_FOLDER"
 
 cp -- "$SOURCE_PDF_LIST" "$IMMUTABLE_SOURCE_LIST"
 
@@ -83,7 +86,7 @@ do
 done < "$VALID_PDF_LIST"
 
 # Queued jobs consume these experiment-scoped snapshots without modifying them.
-chmod 0444 "$IMMUTABLE_SOURCE_LIST" "$VALID_PDF_LIST" \
+chmod 0400 "$IMMUTABLE_SOURCE_LIST" "$VALID_PDF_LIST" \
     "$INVALID_REPORT" "$RUN_FOLDER_LIST"
 
 for export_value in "$PROJECT_ROOT" "$PDF_ROOT" "$VALID_PDF_LIST" \

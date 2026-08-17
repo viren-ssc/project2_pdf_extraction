@@ -244,7 +244,8 @@ The collector targets 6,667 unique PDFs from archives 10408 and 7084 and
 the corpus covers many source files. PDFs are deduplicated globally by full
 SHA-256 and stored under `local-data/warc-pdfs-20k/pdfs/`. The append-only JSONL
 manifest preserves the source WARC path, WARC record ID, URL, MIME headers,
-payload size, page count, and hash.
+payload size, observable page count, and hash. The page count is `null` when
+page objects are stored in compressed object streams.
 
 All source WARC files are opened with read-only mode. The collection scripts do
 not create, edit, move, or delete anything under the three archive roots. A
@@ -255,3 +256,14 @@ payload to 512 MiB by default. The WARC order is deterministically shuffled for
 broader coverage across archive names and crawl periods. Corpus files and full
 provenance manifests use owner-only permissions because source URLs can contain
 sensitive query parameters.
+
+The 512 MiB payload limit is also a non-overridable ceiling. The collector uses
+bounded byte-level checks for the PDF header, EOF marker, startxref target,
+encryption marker, and observable page count. It does not invoke a native PDF
+parser on WARC-derived bytes. Exact page counts for compressed object streams
+are deferred to the one-PDF extraction job. One WARC file also has fixed record
+and hard elapsed-time budgets, and archive enumeration has a fixed file-count
+ceiling. Malformed, encrypted, and over-limit documents are rejected without
+being added to the corpus. The collector creates corpus
+directories as mode `0700` and files as mode `0600`, rejects symlinked state
+paths, and uses exclusive or no-follow file creation for persistent state.

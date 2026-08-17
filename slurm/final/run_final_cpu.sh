@@ -14,13 +14,15 @@
 #SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04"
 
 set -euo pipefail
+umask 0077
 
 : "${PDF_PATH:?PDF_PATH was not supplied}"
 : "${RUN_NAME:?RUN_NAME was not supplied}"
 
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 OUTPUT_ROOT="$(realpath -m -- "$PROJECT_ROOT/outputs/final")"
-mkdir -p -- "$OUTPUT_ROOT"
+mkdir -m 700 -p -- "$OUTPUT_ROOT"
+chmod 700 -- "$OUTPUT_ROOT"
 PIPELINE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
 
 # RUN_NAME crosses the SLURM environment boundary, so validate it again before
@@ -49,7 +51,6 @@ source "$HOME/shared_cache_env.sh"
 
 export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK"
 export OMP_THREAD_LIMIT="$SLURM_CPUS_PER_TASK"
-umask 0002
 
 for required_file in "$PDF_PATH" "$PIPELINE_SCRIPT"
 do
@@ -62,14 +63,14 @@ done
 # Scale runs atomically claim a new path and never remove an existing entry.
 if [[ "${FAIL_IF_OUTPUT_EXISTS:-0}" == "1" ]]; then
     if [[ -e "$OUTPUT_CANDIDATE" || -L "$OUTPUT_CANDIDATE" ]] || \
-       ! mkdir -- "$OUTPUT_CANDIDATE"; then
+       ! mkdir -m 700 -- "$OUTPUT_CANDIDATE"; then
         echo "Output path already exists: $OUTPUT_CANDIDATE" >&2
         exit 1
     fi
     OUTPUT_FOLDER="$(realpath -e -- "$OUTPUT_CANDIDATE")"
 else
     rm -rf -- "$OUTPUT_FOLDER"
-    mkdir -p "$OUTPUT_FOLDER"
+    mkdir -m 700 -p "$OUTPUT_FOLDER"
 fi
 
 echo "Source PDF: $PDF_PATH"
@@ -78,7 +79,8 @@ echo "Output folder: $OUTPUT_FOLDER"
 # PyMuPDF lives in canai-rag.
 "$RAG_PYTHON" "$PIPELINE_SCRIPT" inspect \
     --pdf "$PDF_PATH" \
-    --output-folder "$OUTPUT_FOLDER"
+    --output-folder "$OUTPUT_FOLDER" \
+    --trusted-output-root "$OUTPUT_ROOT"
 
 # Build the Docling command as an array so the optional schema path is handled
 # safely even when a folder name contains spaces.
@@ -88,6 +90,7 @@ EXTRACT_COMMAND=(
     extract
     --pdf "$PDF_PATH"
     --output-folder "$OUTPUT_FOLDER"
+    --trusted-output-root "$OUTPUT_ROOT"
     --inspection-json "$OUTPUT_FOLDER/pymupdf_inspection.json"
     --languages eng fra
 )

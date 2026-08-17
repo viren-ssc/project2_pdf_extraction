@@ -30,8 +30,8 @@ export TRANSFORMERS_OFFLINE=1
 export TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export TMPDIR="/fs/vnas_Hssc/dsai/vib000/.tmp/granite-runtime"
-mkdir -p "$TMPDIR"
-umask 0002
+umask 0077
+mkdir -m 700 -p "$TMPDIR"
 
 if [[ ! -s "$TASKS_FILE" ]]; then
     echo "Task shard is missing or empty: $TASKS_FILE" >&2
@@ -41,4 +41,5 @@ fi
 nvidia-smi
 "$GRANITE_PYTHON" "$PIPELINE" charts \
     --tasks-jsonl "$TASKS_FILE" \
+    --trusted-output-root "$PROJECT_ROOT/outputs/final" \
     --allowed-run-list "$RUN_FOLDER_LIST"

@@ -1271,6 +1271,15 @@ finalization. Unknown and unsupported pictures are retained conservatively.
 Use a fresh output folder for each extraction run so assets from an older
 pipeline version cannot remain in a rerun.
 
+Active SLURM jobs create run and runtime directories with `umask 0077`. Every
+pipeline stage validates its run beneath an explicit trusted root, requires
+owner-only permissions, rejects symlinks within the selected run, and atomically
+writes maintained outputs without following a target symlink. One submitted CPU task processes one PDF
+inside the job's SLURM time and memory allocation. GPU stages reopen the same
+owner-only run tree. If results must be shared with a group, copy the completed
+artifacts into a separate controlled publication location instead of weakening
+the live run directory permissions.
+
 ### `pymupdf_inspection.json`
 
 Native text signals, scan candidates, page information, and widget counts.
@@ -1483,6 +1492,7 @@ OUTPUT_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
 RAG_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-rag/bin/python"
 DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
 GRANITE_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
+OUTPUT_ROOT="$PROJECT_ROOT/outputs/final"
 
 rm -rf "$OUTPUT_FOLDER"
 mkdir -p "$OUTPUT_FOLDER"
@@ -1493,7 +1503,8 @@ mkdir -p "$OUTPUT_FOLDER"
 ```bash
 "$RAG_PYTHON" "$PIPELINE" inspect \
   --pdf "$PDF" \
-  --output-folder "$OUTPUT_FOLDER"
+  --output-folder "$OUTPUT_FOLDER" \
+  --trusted-output-root "$OUTPUT_ROOT"
 ```
 
 ### Stage 2: extract
@@ -1502,6 +1513,7 @@ mkdir -p "$OUTPUT_FOLDER"
 "$DOCLING_PYTHON" "$PIPELINE" extract \
   --pdf "$PDF" \
   --output-folder "$OUTPUT_FOLDER" \
+  --trusted-output-root "$OUTPUT_ROOT" \
   --inspection-json "$OUTPUT_FOLDER/pymupdf_inspection.json" \
   --languages eng fra
 ```
@@ -1512,7 +1524,8 @@ Run this on a V100 allocation, not directly on the login node:
 
 ```bash
 "$GRANITE_PYTHON" "$PIPELINE" charts \
-  --tasks-jsonl "$OUTPUT_FOLDER/picture_tasks.jsonl"
+  --tasks-jsonl "$OUTPUT_FOLDER/picture_tasks.jsonl" \
+  --trusted-output-root "$OUTPUT_ROOT"
 ```
 
 When there are no informative picture tasks, the stage exits successfully
@@ -1522,7 +1535,8 @@ without loading Granite.
 
 ```bash
 "$DOCLING_PYTHON" "$PIPELINE" finalize \
-  --output-folder "$OUTPUT_FOLDER"
+  --output-folder "$OUTPUT_FOLDER" \
+  --trusted-output-root "$OUTPUT_ROOT"
 ```
 
 The HTML table conversion occurs automatically during this final stage.

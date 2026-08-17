@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -33,6 +34,33 @@ class BalancedCollectorTests(unittest.TestCase):
                     archive_root / "generated",
                     [archive_root.resolve()],
                 )
+
+    def test_payload_limit_has_non_overridable_ceiling(self) -> None:
+        self.assertEqual(collector.maximum_payload_bytes(1), 1024 * 1024)
+
+        with self.assertRaises(ValueError):
+            collector.maximum_payload_bytes(0)
+
+        with self.assertRaises(ValueError):
+            collector.maximum_payload_bytes(
+                collector.ABSOLUTE_MAX_PAYLOAD_MB + 1
+            )
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions are required")
+    def test_output_tree_is_owner_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            archive_root = root / "archive"
+            archive_root.mkdir()
+            output = collector.prepare_output_root(
+                root / "output", [archive_root.resolve()]
+            )
+
+            self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((output / "pdfs").stat().st_mode & 0o777, 0o700)
+            self.assertEqual(
+                (output / "manifests").stat().st_mode & 0o777, 0o700
+            )
 
     def test_checkpoint_verifies_hash_and_unique_counts(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -114,6 +142,57 @@ class BalancedCollectorTests(unittest.TestCase):
 
         self.assertIsNone(payload)
         self.assertEqual(status, "payload_too_large")
+
+    def test_pdf_validation_checks_structure_without_native_parser(self) -> None:
+        payload = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<< /Type /Catalog >>\nendobj\n"
+            b"2 0 obj\n<< /Type /Page >>\nendobj\n"
+            b"xref\n0 1\n0000000000 65535 f\n"
+            b"trailer\n<< /Root 1 0 R >>\nstartxref\n"
+        )
+        xref_offset = payload.index(b"xref")
+        payload += str(xref_offset).encode("ascii") + b"\n%%EOF\n"
+
+        self.assertEqual(collector.valid_pdf(payload), (True, 1, ""))
+        self.assertEqual(
+            collector.valid_pdf(b"%PDF-1.4\nnot complete"),
+            (False, None, "missing_pdf_eof"),
+        )
+
+    def test_warc_record_budget_stops_iteration(self) -> None:
+        class Record:
+            rec_type = "response"
+
+        records = [Record(), Record(), Record()]
+
+        with (
+            mock.patch.object(
+                collector, "iter_warc_records", return_value=iter(records)
+            ),
+            mock.patch.object(
+                collector,
+                "read_pdf_candidate",
+                return_value=(None, "not_pdf"),
+            ) as reader,
+        ):
+            accepted = collector.collect_from_warc(
+                warc_path=Path("source.warc.gz"),
+                archive_label="one",
+                quota=1,
+                max_per_warc=1,
+                maximum_bytes=1024,
+                pdf_folder=Path("."),
+                manifest=io.BytesIO(),
+                hashes=set(),
+                archive_counts={},
+                warc_counts={},
+                max_records=1,
+                maximum_seconds=60,
+            )
+
+        self.assertEqual(accepted, 0)
+        reader.assert_called_once()
 
     def test_source_read_error_has_dedicated_type(self) -> None:
         warc_path = Path("missing.warc.gz")

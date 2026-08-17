@@ -14,6 +14,7 @@
 #SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04"
 
 set -euo pipefail
+umask 0077
 
 : "${PROJECT_ROOT:?PROJECT_ROOT was not supplied}"
 : "${PDF_LIST:?PDF_LIST was not supplied}"
@@ -47,8 +48,15 @@ BUILDER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/build_pict
 GPU_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_gpu_array.sh"
 FINAL_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_finalize_array.sh"
 
+EXPECTED_EXPERIMENT_ROOT="$(realpath -e -- "$PROJECT_ROOT/outputs/scale-manifests/$RUN_PREFIX")"
+if [[ "$(realpath -e -- "$EXPERIMENT_ROOT")" != "$EXPECTED_EXPERIMENT_ROOT" ]]; then
+    echo "Experiment root does not match the run prefix" >&2
+    exit 2
+fi
+
 : > "$SUCCESSFUL_RUN_LIST"
 : > "$CPU_FAILURE_REPORT"
+chmod 600 "$SUCCESSFUL_RUN_LIST" "$CPU_FAILURE_REPORT"
 
 line_number=0
 while IFS= read -r run_folder
@@ -72,7 +80,7 @@ do
     fi
 done < "$RUN_FOLDER_LIST"
 
-chmod 0444 "$SUCCESSFUL_RUN_LIST" "$CPU_FAILURE_REPORT"
+chmod 400 "$SUCCESSFUL_RUN_LIST" "$CPU_FAILURE_REPORT"
 SUCCESSFUL_RUNS="$(awk 'NF {count += 1} END {print count + 0}' "$SUCCESSFUL_RUN_LIST")"
 echo "CPU runs ready for continuation: $SUCCESSFUL_RUNS of $NUM_PDFS"
 
@@ -80,6 +88,7 @@ python3 "$BUILDER" \
     --output-root "$PROJECT_ROOT/outputs/final" \
     --run-prefix "$RUN_PREFIX" \
     --run-folder-list "$SUCCESSFUL_RUN_LIST" \
+    --experiment-root "$EXPERIMENT_ROOT" \
     --shard-folder "$SHARD_FOLDER" \
     --workers "$GPU_WORKERS"
 

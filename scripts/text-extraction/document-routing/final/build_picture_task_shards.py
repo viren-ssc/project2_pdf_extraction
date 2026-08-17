@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--run-prefix", required=True)
     parser.add_argument("--run-folder-list", type=Path, required=True)
+    parser.add_argument("--experiment-root", type=Path, required=True)
     parser.add_argument("--shard-folder", type=Path, required=True)
     parser.add_argument("--workers", type=int, required=True)
     return parser.parse_args()
@@ -173,6 +175,7 @@ def build_shards(
     output_root: Path,
     run_prefix: str,
     run_folder_list: Path,
+    experiment_root: Path,
     shard_folder: Path,
     workers: int,
 ) -> dict[str, Any]:
@@ -182,7 +185,19 @@ def build_shards(
         raise ValueError("workers must be at least 1")
 
     output_root = output_root.expanduser().resolve()
-    shard_folder = shard_folder.expanduser().resolve()
+    experiment_root = experiment_root.expanduser().resolve(strict=True)
+    if not experiment_root.is_dir() or experiment_root.is_symlink():
+        raise ValueError("Experiment root must be a real directory")
+    if os.name != "nt":
+        details = experiment_root.stat()
+        if details.st_uid != os.getuid() or details.st_mode & 0o077:
+            raise PermissionError("Experiment root must be owner-only")
+    shard_candidate = shard_folder.expanduser().absolute()
+    if shard_candidate.is_symlink():
+        raise ValueError(f"Shard folder cannot be a symlink: {shard_candidate}")
+    shard_folder = shard_candidate.resolve(strict=False)
+    if shard_folder.parent != experiment_root:
+        raise ValueError("Shard folder must be directly beneath experiment root")
 
     if shard_folder.exists() and any(shard_folder.iterdir()):
         raise FileExistsError(
@@ -285,20 +300,21 @@ def build_shards(
         shards[shard_index].append(task)
         shard_weights[shard_index] += weight
 
-    shard_folder.mkdir(parents=True, exist_ok=True)
-    (shard_folder / "task_failures.jsonl").write_text(
+    shard_folder.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(shard_folder, 0o700)
+    write_text_atomically(
+        shard_folder / "task_failures.jsonl",
         "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in failures),
-        encoding="utf-8",
     )
 
     for index, shard in enumerate(shards):
         path = shard_folder / f"picture_tasks_{index:03d}.jsonl"
-        path.write_text(
+        write_text_atomically(
+            path,
             "".join(
                 json.dumps(task, ensure_ascii=False) + "\n"
                 for task in shard
             ),
-            encoding="utf-8",
         )
 
     task_type_counts: dict[str, int] = {}
@@ -321,11 +337,29 @@ def build_shards(
         "tasks_per_shard": [len(shard) for shard in shards],
         "weights_per_shard": shard_weights,
     }
-    (shard_folder / "shard_manifest.json").write_text(
+    write_text_atomically(
+        shard_folder / "shard_manifest.json",
         json.dumps(metadata, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
     )
     return metadata
+
+
+def write_text_atomically(path: Path, text: str) -> None:
+    """Atomically publish one owner-only shard file."""
+
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.partial")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(temporary, flags, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            output.write(text)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def main() -> None:
@@ -336,6 +370,7 @@ def main() -> None:
         args.output_root,
         args.run_prefix,
         args.run_folder_list,
+        args.experiment_root,
         args.shard_folder,
         args.workers,
     )
