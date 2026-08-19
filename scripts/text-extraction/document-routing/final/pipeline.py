@@ -276,12 +276,6 @@ def validate_output_tree(
     raw_candidate = path.expanduser().absolute()
     resolved_candidate = raw_candidate.resolve(strict=True)
     try:
-        raw_relative = raw_candidate.relative_to(raw_root)
-    except ValueError as error:
-        raise ValueError(
-            f"Output folder escapes trusted root: {raw_candidate}"
-        ) from error
-    try:
         relative = resolved_candidate.relative_to(resolved_root)
     except ValueError as error:
         raise ValueError(
@@ -289,12 +283,6 @@ def validate_output_tree(
         ) from error
     if not relative.parts or not resolved_candidate.is_dir():
         raise ValueError(f"Output folder must be a child directory: {path}")
-
-    current = raw_root
-    for part in raw_relative.parts:
-        current = current / part
-        if current.is_symlink():
-            raise ValueError(f"Output path contains a symlink: {current}")
 
     if os.name != "nt":
         details = resolved_candidate.stat()

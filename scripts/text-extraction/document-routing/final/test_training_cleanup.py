@@ -60,6 +60,22 @@ class TrainingCleanupTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PIPELINE.validate_output_tree(root, Path(temporary_folder))
 
+    @unittest.skipIf(os.name == "nt", "Path aliases require POSIX symlinks")
+    def test_validate_output_tree_accepts_trusted_root_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            physical_root = Path(temporary_folder) / "physical"
+            physical_root.mkdir()
+            alias_parent = Path(temporary_folder) / "alias-parent"
+            alias_parent.symlink_to(physical_root.parent, target_is_directory=True)
+            alias_root = alias_parent / "physical"
+            run = physical_root / "run"
+            run.mkdir()
+
+            self.assertEqual(
+                PIPELINE.validate_output_tree(run, alias_root),
+                run.resolve(),
+            )
+
     def test_simplifies_forms_and_discards_push_buttons(self) -> None:
         form = {
             "page_number": 1,
