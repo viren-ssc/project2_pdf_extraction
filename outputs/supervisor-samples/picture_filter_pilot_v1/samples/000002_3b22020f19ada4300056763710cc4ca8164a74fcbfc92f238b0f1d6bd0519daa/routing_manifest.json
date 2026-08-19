@@ -1,0 +1,755 @@
+{
+  "pipeline_version": "final-1.8",
+  "source_pdf": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/local-data/warc-pdfs-20k/pdfs/3b22020f19ada4300056763710cc4ca8164a74fcbfc92f238b0f1d6bd0519daa.pdf",
+  "output_folder": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/picture_filter_pilot_v1_000002_3b22020f19ada4300056763710cc4ca8164a74fcbfc92f238b0f1d6bd0519daa",
+  "document_language": {
+    "language": "fr",
+    "confidence": 0.1556,
+    "english_score": 38.0,
+    "french_score": 52.0,
+    "token_count": 496,
+    "source": "page_text"
+  },
+  "document_is_scanned_candidate": true,
+  "inspection_runtime_seconds": 0.0821,
+  "docling_runtime_seconds": 90.4291,
+  "page_count": 2,
+  "table_count": 0,
+  "picture_count": 5,
+  "chart_task_count": 1,
+  "photograph_task_count": 0,
+  "informative_picture_task_count": 1,
+  "picture_crop_failure_count": 0,
+  "widget_count": 0,
+  "pages": [
+    {
+      "page_number": 1,
+      "is_scanned_candidate": true,
+      "native_text_characters": 0,
+      "docling_text_file": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/picture_filter_pilot_v1_000002_3b22020f19ada4300056763710cc4ca8164a74fcbfc92f238b0f1d6bd0519daa/pages/docling-text/page_001.txt",
+      "detected_language": {
+        "language": "fr",
+        "confidence": 0.1667,
+        "english_score": 30.0,
+        "french_score": 42.0,
+        "token_count": 349,
+        "source": "page_text"
+      },
+      "widget_count": 0,
+      "widgets": [],
+      "form_candidate": false,
+      "form_analysis": {
+        "is_form_candidate": false,
+        "score": 1,
+        "confidence": "low",
+        "reasons": [
+          "empty_entry_label"
+        ],
+        "signals": {
+          "widget_count": 0,
+          "checkbox_count": 0,
+          "inline_field_count": 0,
+          "empty_field_count": 1,
+          "fill_line_count": 0,
+          "short_line_ratio": 0.908,
+          "long_paragraph_ratio": 0.025
+        }
+      },
+      "tables": [],
+      "pictures": [
+        {
+          "global_picture_number": 1,
+          "page_picture_number": 1,
+          "image_file": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/picture_filter_pilot_v1_000002_3b22020f19ada4300056763710cc4ca8164a74fcbfc92f238b0f1d6bd0519daa/assets/page_001_picture_01.png",
+          "image_error": null,
+          "classification": {
+            "top_class": "line_chart",
+            "top_confidence": 0.41996055841445923,
+            "is_chart": true,
+            "is_photograph": false,
+            "is_excluded": false,
+            "granite_task_type": "chart",
+            "predicted_classes": [
+              {
+                "class_name": "line_chart",
+                "confidence": 0.41996055841445923
+              },
+              {
+                "class_name": "music",
+                "confidence": 0.2481759935617447
+              },
+              {
+                "class_name": "engineering_drawing",
+                "confidence": 0.14946162700653076
+              },
+              {
+                "class_name": "chemistry_structure",
+                "confidence": 0.03289181366562843
+              },
+              {
+                "class_name": "icon",
+                "confidence": 0.025013569742441177
+              },
+              {
+                "class_name": "other",
+                "confidence": 0.021638687700033188
+              },
+              {
+                "class_name": "table",
+                "confidence": 0.020192161202430725
+              },
+              {
+                "class_name": "photograph",
+                "confidence": 0.0199882909655571
+              },
+              {
+                "class_name": "signature",
+                "confidence": 0.011540435254573822
+              },
+              {
+                "class_name": "bar_chart",
+                "confidence": 0.011047052219510078
+              },
+              {
+                "class_name": "flow_chart",
+                "confidence": 0.009778649546205997
+              },
+              {
+                "class_name": "screenshot_from_computer",
+                "confidence": 0.007176586892455816
+              },
+              {
+                "class_name": "stamp",
+                "confidence": 0.003432629397138953
+              },
+              {
+                "class_name": "page_thumbnail",
+                "confidence": 0.0033684491645544767
+              },
+              {
+                "class_name": "logo",
+                "confidence": 0.003087038407102227
+              },
+              {
+                "class_name": "screenshot_from_manual",
+                "confidence": 0.0024412297643721104
+              },
+              {
+                "class_name": "full_page_image",
+                "confidence": 0.0023584659211337566
+              },
+              {
+                "class_name": "scatter_plot",
+                "confidence": 0.002206007018685341
+              },
+              {
+                "class_name": "box_plot",
+                "confidence": 0.0019968030974268913
+              },
+              {
+                "class_name": "calendar",
+                "confidence": 0.001852808753028512
+              },
+              {
+                "class_name": "bar_code",
+                "confidence": 0.0013371702516451478
+              },
+              {
+                "class_name": "crossword_puzzle",
+                "confidence": 0.00046025324263609946
+              },
+              {
+                "class_name": "pie_chart",
+                "confidence": 0.00021853158250451088
+              },
+              {
+                "class_name": "geographical_map",
+                "confidence": 0.00016146503912750632
+              },
+              {
+                "class_name": "qr_code",
+                "confidence": 0.0001206914967042394
+              },
+              {
+                "class_name": "topographical_map",
+                "confidence": 9.295486233895645e-05
+              }
+            ]
+          },
+          "granite_output_folder": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/picture_filter_pilot_v1_000002_3b22020f19ada4300056763710cc4ca8164a74fcbfc92f238b0f1d6bd0519daa/charts/page_001_chart_01",
+          "granite_task_type": "chart",
+          "output_language": "fr",
+          "language_detection": {
+            "language": "fr",
+            "confidence": 0.1667,
+            "english_score": 30.0,
+            "french_score": 42.0,
+            "token_count": 349,
+            "source": "page_text"
+          }
+        },
+        {
+          "global_picture_number": 2,
+          "page_picture_number": 2,
+          "image_file": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/picture_filter_pilot_v1_000002_3b22020f19ada4300056763710cc4ca8164a74fcbfc92f238b0f1d6bd0519daa/assets/page_001_picture_02.png",
+          "image_error": null,
+          "classification": {
+            "top_class": "signature",
+            "top_confidence": 0.6172345280647278,
+            "is_chart": false,
+            "is_photograph": false,
+            "is_excluded": false,
+            "granite_task_type": null,
+            "predicted_classes": [
+              {
+                "class_name": "signature",
+                "confidence": 0.6172345280647278
+              },
+              {
+                "class_name": "line_chart",
+                "confidence": 0.1440788060426712
+              },
+              {
+                "class_name": "other",
+                "confidence": 0.04886177182197571
+              },
+              {
+                "class_name": "table",
+                "confidence": 0.048041388392448425
+              },
+              {
+                "class_name": "engineering_drawing",
+                "confidence": 0.034928519278764725
+              },
+              {
+                "class_name": "stamp",
+                "confidence": 0.027057895436882973
+              },
+              {
+                "class_name": "logo",
+                "confidence": 0.01613151840865612
+              },
+              {
+                "class_name": "calendar",
+                "confidence": 0.011965973302721977
+              },
+              {
+                "class_name": "chemistry_structure",
+                "confidence": 0.0076333400793373585
+              },
+              {
+                "class_name": "music",
+                "confidence": 0.007587767206132412
+              },
+              {
+                "class_name": "page_thumbnail",
+                "confidence": 0.007288977969437838
+              },
+              {
+                "class_name": "screenshot_from_computer",
+                "confidence": 0.00629722373560071
+              },
+              {
+                "class_name": "flow_chart",
+                "confidence": 0.005149535369127989
+              },
+              {
+                "class_name": "full_page_image",
+                "confidence": 0.0037558714393526316
+              },
+              {
+                "class_name": "screenshot_from_manual",
+                "confidence": 0.003583064302802086
+              },
+              {
+                "class_name": "icon",
+                "confidence": 0.003484454471617937
+              },
+              {
+                "class_name": "photograph",
+                "confidence": 0.0033973611425608397
+              },
+              {
+                "class_name": "bar_chart",
+                "confidence": 0.0011808561393991113
+              },
+              {
+                "class_name": "crossword_puzzle",
+                "confidence": 0.0006852133083157241
+              },
+              {
+                "class_name": "box_plot",
+                "confidence": 0.0006286182906478643
+              },
+              {
+                "class_name": "scatter_plot",
+                "confidence": 0.00048217791481874883
+              },
+              {
+                "class_name": "geographical_map",
+                "confidence": 0.00025600704248063266
+              },
+              {
+                "class_name": "bar_code",
+                "confidence": 0.00010949566785711795
+              },
+              {
+                "class_name": "topographical_map",
+                "confidence": 6.581212801393121e-05
+              },
+              {
+                "class_name": "pie_chart",
+                "confidence": 5.7626370107755065e-05
+              },
+              {
+                "class_name": "qr_code",
+                "confidence": 5.624685945804231e-05
+              }
+            ]
+          },
+          "output_language": "fr",
+          "language_detection": {
+            "language": "fr",
+            "confidence": 0.1667,
+            "english_score": 30.0,
+            "french_score": 42.0,
+            "token_count": 349,
+            "source": "page_text"
+          }
+        },
+        {
+          "global_picture_number": 3,
+          "page_picture_number": 3,
+          "image_file": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/picture_filter_pilot_v1_000002_3b22020f19ada4300056763710cc4ca8164a74fcbfc92f238b0f1d6bd0519daa/assets/page_001_picture_03.png",
+          "image_error": null,
+          "classification": {
+            "top_class": "signature",
+            "top_confidence": 0.20673902332782745,
+            "is_chart": false,
+            "is_photograph": false,
+            "is_excluded": false,
+            "granite_task_type": null,
+            "predicted_classes": [
+              {
+                "class_name": "signature",
+                "confidence": 0.20673902332782745
+              },
+              {
+                "class_name": "other",
+                "confidence": 0.1727946698665619
+              },
+              {
+                "class_name": "line_chart",
+                "confidence": 0.12846653163433075
+              },
+              {
+                "class_name": "music",
+                "confidence": 0.12496016174554825
+              },
+              {
+                "class_name": "table",
+                "confidence": 0.10021618753671646
+              },
+              {
+                "class_name": "photograph",
+                "confidence": 0.07931295782327652
+              },
+              {
+                "class_name": "engineering_drawing",
+                "confidence": 0.07012833654880524
+              },
+              {
+                "class_name": "chemistry_structure",
+                "confidence": 0.040087323635816574
+              },
+              {
+                "class_name": "full_page_image",
+                "confidence": 0.018566593527793884
+              },
+              {
+                "class_name": "page_thumbnail",
+                "confidence": 0.017088929191231728
+              },
+              {
+                "class_name": "screenshot_from_computer",
+                "confidence": 0.013867711648344994
+              },
+              {
+                "class_name": "icon",
+                "confidence": 0.006341870874166489
+              },
+              {
+                "class_name": "calendar",
+                "confidence": 0.004565774463117123
+              },
+              {
+                "class_name": "screenshot_from_manual",
+                "confidence": 0.003952364437282085
+              },
+              {
+                "class_name": "stamp",
+                "confidence": 0.003697718260809779
+              },
+              {
+                "class_name": "flow_chart",
+                "confidence": 0.0035113636404275894
+              },
+              {
+                "class_name": "logo",
+                "confidence": 0.0016486711101606488
+              },
+              {
+                "class_name": "crossword_puzzle",
+                "confidence": 0.0013227725867182016
+              },
+              {
+                "class_name": "bar_code",
+                "confidence": 0.0010391188552603126
+              },
+              {
+                "class_name": "bar_chart",
+                "confidence": 0.0005142599111422896
+              },
+              {
+                "class_name": "scatter_plot",
+                "confidence": 0.00038054780452512205
+              },
+              {
+                "class_name": "geographical_map",
+                "confidence": 0.0002364482352277264
+              },
+              {
+                "class_name": "qr_code",
+                "confidence": 0.00022156591876409948
+              },
+              {
+                "class_name": "pie_chart",
+                "confidence": 0.00021597044542431831
+              },
+              {
+                "class_name": "box_plot",
+                "confidence": 6.592690624529496e-05
+              },
+              {
+                "class_name": "topographical_map",
+                "confidence": 5.7221015595132485e-05
+              }
+            ]
+          },
+          "output_language": "fr",
+          "language_detection": {
+            "language": "fr",
+            "confidence": 0.1667,
+            "english_score": 30.0,
+            "french_score": 42.0,
+            "token_count": 349,
+            "source": "page_text"
+          }
+        }
+      ],
+      "routes": [
+        "docling_ocr_text",
+        "granite_chart_pending"
+      ]
+    },
+    {
+      "page_number": 2,
+      "is_scanned_candidate": true,
+      "native_text_characters": 0,
+      "docling_text_file": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/picture_filter_pilot_v1_000002_3b22020f19ada4300056763710cc4ca8164a74fcbfc92f238b0f1d6bd0519daa/pages/docling-text/page_002.txt",
+      "detected_language": {
+        "language": "fr",
+        "confidence": 0.3443,
+        "english_score": 10.0,
+        "french_score": 20.5,
+        "token_count": 198,
+        "source": "page_text"
+      },
+      "widget_count": 0,
+      "widgets": [],
+      "form_candidate": false,
+      "form_analysis": {
+        "is_form_candidate": false,
+        "score": 1,
+        "confidence": "low",
+        "reasons": [
+          "one_label_value_line"
+        ],
+        "signals": {
+          "widget_count": 0,
+          "checkbox_count": 0,
+          "inline_field_count": 1,
+          "empty_field_count": 0,
+          "fill_line_count": 0,
+          "short_line_ratio": 0.812,
+          "long_paragraph_ratio": 0.156
+        }
+      },
+      "tables": [],
+      "pictures": [
+        {
+          "global_picture_number": 4,
+          "page_picture_number": 1,
+          "image_file": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/picture_filter_pilot_v1_000002_3b22020f19ada4300056763710cc4ca8164a74fcbfc92f238b0f1d6bd0519daa/assets/page_002_picture_01.png",
+          "image_error": null,
+          "classification": {
+            "top_class": "signature",
+            "top_confidence": 0.434417724609375,
+            "is_chart": false,
+            "is_photograph": false,
+            "is_excluded": false,
+            "granite_task_type": null,
+            "predicted_classes": [
+              {
+                "class_name": "signature",
+                "confidence": 0.434417724609375
+              },
+              {
+                "class_name": "other",
+                "confidence": 0.13879132270812988
+              },
+              {
+                "class_name": "full_page_image",
+                "confidence": 0.1320764422416687
+              },
+              {
+                "class_name": "table",
+                "confidence": 0.08075535297393799
+              },
+              {
+                "class_name": "photograph",
+                "confidence": 0.08068519830703735
+              },
+              {
+                "class_name": "page_thumbnail",
+                "confidence": 0.061871569603681564
+              },
+              {
+                "class_name": "stamp",
+                "confidence": 0.028062498196959496
+              },
+              {
+                "class_name": "music",
+                "confidence": 0.015469232574105263
+              },
+              {
+                "class_name": "engineering_drawing",
+                "confidence": 0.006573943421244621
+              },
+              {
+                "class_name": "logo",
+                "confidence": 0.005235746968537569
+              },
+              {
+                "class_name": "screenshot_from_manual",
+                "confidence": 0.0049390653148293495
+              },
+              {
+                "class_name": "bar_code",
+                "confidence": 0.00329514779150486
+              },
+              {
+                "class_name": "calendar",
+                "confidence": 0.0021642951760441065
+              },
+              {
+                "class_name": "flow_chart",
+                "confidence": 0.0015550561947748065
+              },
+              {
+                "class_name": "chemistry_structure",
+                "confidence": 0.0014411424053832889
+              },
+              {
+                "class_name": "screenshot_from_computer",
+                "confidence": 0.0008538428810425103
+              },
+              {
+                "class_name": "icon",
+                "confidence": 0.0007474947487935424
+              },
+              {
+                "class_name": "geographical_map",
+                "confidence": 0.0003828481421805918
+              },
+              {
+                "class_name": "qr_code",
+                "confidence": 0.00028303678845986724
+              },
+              {
+                "class_name": "line_chart",
+                "confidence": 0.00023208893253467977
+              },
+              {
+                "class_name": "crossword_puzzle",
+                "confidence": 8.380338113056496e-05
+              },
+              {
+                "class_name": "bar_chart",
+                "confidence": 2.6897316274698824e-05
+              },
+              {
+                "class_name": "scatter_plot",
+                "confidence": 2.183955984946806e-05
+              },
+              {
+                "class_name": "pie_chart",
+                "confidence": 2.142648008884862e-05
+              },
+              {
+                "class_name": "topographical_map",
+                "confidence": 8.859537956595886e-06
+              },
+              {
+                "class_name": "box_plot",
+                "confidence": 4.096931206731824e-06
+              }
+            ]
+          },
+          "output_language": "fr",
+          "language_detection": {
+            "language": "fr",
+            "confidence": 0.3443,
+            "english_score": 10.0,
+            "french_score": 20.5,
+            "token_count": 198,
+            "source": "page_text"
+          }
+        },
+        {
+          "global_picture_number": 5,
+          "page_picture_number": 2,
+          "image_file": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/final/picture_filter_pilot_v1_000002_3b22020f19ada4300056763710cc4ca8164a74fcbfc92f238b0f1d6bd0519daa/assets/page_002_picture_02.png",
+          "image_error": null,
+          "classification": {
+            "top_class": "signature",
+            "top_confidence": 0.5131205916404724,
+            "is_chart": false,
+            "is_photograph": false,
+            "is_excluded": false,
+            "granite_task_type": null,
+            "predicted_classes": [
+              {
+                "class_name": "signature",
+                "confidence": 0.5131205916404724
+              },
+              {
+                "class_name": "full_page_image",
+                "confidence": 0.14456938207149506
+              },
+              {
+                "class_name": "other",
+                "confidence": 0.12676768004894257
+              },
+              {
+                "class_name": "photograph",
+                "confidence": 0.06070258468389511
+              },
+              {
+                "class_name": "page_thumbnail",
+                "confidence": 0.059854235500097275
+              },
+              {
+                "class_name": "table",
+                "confidence": 0.044237006455659866
+              },
+              {
+                "class_name": "music",
+                "confidence": 0.021167093887925148
+              },
+              {
+                "class_name": "stamp",
+                "confidence": 0.006663818843662739
+              },
+              {
+                "class_name": "screenshot_from_manual",
+                "confidence": 0.005834642332047224
+              },
+              {
+                "class_name": "engineering_drawing",
+                "confidence": 0.005399495363235474
+              },
+              {
+                "class_name": "calendar",
+                "confidence": 0.0025636020582169294
+              },
+              {
+                "class_name": "line_chart",
+                "confidence": 0.0023677367717027664
+              },
+              {
+                "class_name": "screenshot_from_computer",
+                "confidence": 0.0022816930431872606
+              },
+              {
+                "class_name": "logo",
+                "confidence": 0.001530504785478115
+              },
+              {
+                "class_name": "chemistry_structure",
+                "confidence": 0.0012764999410137534
+              },
+              {
+                "class_name": "flow_chart",
+                "confidence": 0.0006548241362906992
+              },
+              {
+                "class_name": "icon",
+                "confidence": 0.00031545822275802493
+              },
+              {
+                "class_name": "bar_code",
+                "confidence": 0.0003017948765773326
+              },
+              {
+                "class_name": "geographical_map",
+                "confidence": 0.00015477441775146872
+              },
+              {
+                "class_name": "crossword_puzzle",
+                "confidence": 7.424734212690964e-05
+              },
+              {
+                "class_name": "scatter_plot",
+                "confidence": 5.287567910272628e-05
+              },
+              {
+                "class_name": "bar_chart",
+                "confidence": 5.046096703154035e-05
+              },
+              {
+                "class_name": "qr_code",
+                "confidence": 3.678346911328845e-05
+              },
+              {
+                "class_name": "pie_chart",
+                "confidence": 1.0535896763030905e-05
+              },
+              {
+                "class_name": "box_plot",
+                "confidence": 7.160259428928839e-06
+              },
+              {
+                "class_name": "topographical_map",
+                "confidence": 4.47578759121825e-06
+              }
+            ]
+          },
+          "output_language": "fr",
+          "language_detection": {
+            "language": "fr",
+            "confidence": 0.3443,
+            "english_score": 10.0,
+            "french_score": 20.5,
+            "token_count": 198,
+            "source": "page_text"
+          }
+        }
+      ],
+      "routes": [
+        "docling_ocr_text"
+      ]
+    }
+  ],
+  "structured_form_page_count": 0
+}

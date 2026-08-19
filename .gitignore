@@ -1,5 +1,7 @@
 # Generated pipeline outputs
-outputs/*
+outputs/final
+outputs/scale-manifests
+outputs/test-cleanup-test
 !outputs/.gitkeep
 
 # Archived and experimental generated outputs
