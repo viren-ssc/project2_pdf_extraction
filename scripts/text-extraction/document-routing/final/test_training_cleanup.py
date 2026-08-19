@@ -613,6 +613,28 @@ class TrainingCleanupTests(unittest.TestCase):
             metadata["informative_picture_placeholders_preserved"], 1
         )
 
+    def test_excluded_picture_labels_are_removed_only_when_standalone(self) -> None:
+        document_result = {
+            "pages": [{
+                "pictures": [
+                    {"classification": {"top_class": "logo"}},
+                    {"classification": {"top_class": "icon"}},
+                ],
+            }],
+        }
+        markdown = "Logo\n\nCanada Logo project\n\nIcon\n\nIconography\n"
+
+        rendered, removed_count = PIPELINE.remove_excluded_picture_labels(
+            markdown,
+            document_result,
+        )
+
+        self.assertEqual(removed_count, 2)
+        self.assertNotIn("\nLogo\n", f"\n{rendered}\n")
+        self.assertNotIn("\nIcon\n", f"\n{rendered}\n")
+        self.assertIn("Canada Logo project", rendered)
+        self.assertIn("Iconography", rendered)
+
     def test_granite_task_rejects_cross_run_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_folder:
             root = Path(temporary_folder)

@@ -4133,6 +4133,37 @@ def picture_is_explicitly_excluded(picture: dict[str, Any]) -> bool:
     return top_class in EXCLUDED_PICTURE_CLASSES
 
 
+def remove_excluded_picture_labels(
+    document_markdown: str,
+    document_result: dict[str, Any],
+) -> tuple[str, int]:
+    """Remove standalone Docling labels for excluded logo and icon regions."""
+
+    excluded_picture_count = sum(
+        picture_is_explicitly_excluded(picture)
+        for page in document_result.get("pages", [])
+        for picture in page.get("pictures", [])
+    )
+    if excluded_picture_count == 0:
+        return document_markdown, 0
+
+    removed_count = 0
+    cleaned_lines: list[str] = []
+    for line in document_markdown.splitlines():
+        if (
+            removed_count < excluded_picture_count
+            and line.strip().casefold() in EXCLUDED_PICTURE_CLASSES
+        ):
+            removed_count += 1
+            continue
+        cleaned_lines.append(line)
+
+    cleaned_markdown = "\n".join(cleaned_lines)
+    if document_markdown.endswith("\n"):
+        cleaned_markdown += "\n"
+    return cleaned_markdown, removed_count
+
+
 def place_chart_results_in_document(
     document_markdown: str,
     document_result: dict[str, Any],
@@ -4442,6 +4473,13 @@ def run_finalize(args: argparse.Namespace) -> None:
             document_output_language,
         )
     )
+    rendered_chart_markdown, decorative_labels_removed = (
+        remove_excluded_picture_labels(
+            rendered_chart_markdown,
+            document_result,
+        )
+    )
+    chart_placement["decorative_labels_removed"] = decorative_labels_removed
     document_result["chart_placement"] = chart_placement
 
     write_text_secure(
