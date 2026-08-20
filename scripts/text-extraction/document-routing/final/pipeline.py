@@ -978,6 +978,8 @@ def run_inspection(args: argparse.Namespace) -> None:
         "pages": pages,
         "widgets": all_widgets,
     }
+    if (output_folder / "source.pdf").is_file():
+        result["source_pdf_copy"] = "source.pdf"
 
     write_json(output_folder / "pymupdf_inspection.json", result)
     write_json(forms_folder / "native_widgets.json", all_widgets)
@@ -1574,6 +1576,8 @@ def run_docling_extraction(
         "widget_count": len(inspection.get("widgets", [])),
         "pages": pages,
     }
+    if (output_folder / "source.pdf").is_file():
+        manifest["source_pdf_copy"] = "source.pdf"
 
     write_json(output_folder / "routing_manifest.json", manifest)
 
@@ -4659,6 +4663,11 @@ def run_finalize(args: argparse.Namespace) -> None:
         ),
         "pipeline_complete": document_result["pipeline_complete"],
     }
+    source_pdf_copy = manifest.get("source_pdf_copy")
+    if source_pdf_copy == "source.pdf" and (
+        output_folder / source_pdf_copy
+    ).is_file():
+        summary["source_pdf_copy"] = source_pdf_copy
     write_json(output_folder / "run_summary.json", summary)
 
     print("Final pipeline output created.")

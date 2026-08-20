@@ -76,6 +76,10 @@ fi
 echo "Source PDF: $PDF_PATH"
 echo "Output folder: $OUTPUT_FOLDER"
 
+# Keep the exact input beside its extraction outputs so each run remains
+# independently auditable after the source batch is moved or reorganized.
+cp -- "$PDF_PATH" "$OUTPUT_FOLDER/source.pdf"
+
 # PyMuPDF lives in canai-rag.
 "$RAG_PYTHON" "$PIPELINE_SCRIPT" inspect \
     --pdf "$PDF_PATH" \

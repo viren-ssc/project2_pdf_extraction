@@ -2,6 +2,7 @@
 outputs/final
 outputs/scale-manifests
 outputs/test-cleanup-test
+outputs/*
 !outputs/.gitkeep
 
 # Archived and experimental generated outputs
