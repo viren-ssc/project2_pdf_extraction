@@ -19,6 +19,20 @@ Docling or Granite commands; Docling requires `DOCLING_ARTIFACTS_PATH`.
 Use `slurm/final/submit_final_pipeline.sh` for the active single-PDF pipeline
 and `slurm/warc-pilot/submit_warc_pilot_arrays.sh` for the validated pilot.
 
+## GPSC7 A100 environment test
+
+Create the ignored log folder before submitting because SLURM opens the output
+files before the job script starts:
+
+```bash
+mkdir -p logs/final
+sbatch -M gpsc7 slurm/final/test_a100_environment.sh
+```
+
+After the job finishes, inspect the matching output and error files under
+`logs/final/`. A successful run reports the driver, PyTorch, Transformers,
+CUDA runtime, A100 device details, and a passed CUDA tensor calculation.
+
 ## Stage 1 CPU benchmark
 
 Test corpus:       24 PDFs
