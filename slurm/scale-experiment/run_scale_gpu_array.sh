@@ -20,6 +20,31 @@ set -euo pipefail
 : "${SHARD_FOLDER:?SHARD_FOLDER was not supplied}"
 : "${RUN_FOLDER_LIST:?RUN_FOLDER_LIST was not supplied}"
 
+START_EPOCH="$(date +%s)"
+status_value="failed"
+
+write_gpu_status() {
+    if [[ -z "${GPU_STATUS_FOLDER:-}" || -z "${GPU_TIMING_FOLDER:-}" ]]; then
+        return
+    fi
+
+    end_epoch="$(date +%s)"
+    status_file="$(printf '%s/%03d.status' "$GPU_STATUS_FOLDER" "$SLURM_ARRAY_TASK_ID")"
+    timing_file="$(printf '%s/%03d.tsv' "$GPU_TIMING_FOLDER" "$SLURM_ARRAY_TASK_ID")"
+    temporary_status="${status_file}.tmp.${SLURM_JOB_ID}"
+    temporary_timing="${timing_file}.tmp.${SLURM_JOB_ID}"
+    printf '%s\n' "$status_value" > "$temporary_status"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$SLURM_ARRAY_TASK_ID" "${SLURM_CLUSTER_NAME:-unknown}" \
+        "${HOSTNAME:-unknown}" "$SLURM_JOB_ID" "$START_EPOCH" \
+        "$end_epoch" "$status_value" > "$temporary_timing"
+    mv -- "$temporary_timing" "$timing_file"
+    # Publish status last so it means the timing record is complete.
+    mv -- "$temporary_status" "$status_file"
+}
+
+trap write_gpu_status EXIT
+
 TASKS_FILE="$(printf '%s/picture_tasks_%03d.jsonl' "$SHARD_FOLDER" "$SLURM_ARRAY_TASK_ID")"
 PIPELINE="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
 GRANITE_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
@@ -43,3 +68,5 @@ nvidia-smi
     --tasks-jsonl "$TASKS_FILE" \
     --trusted-output-root "$PROJECT_ROOT/outputs/final" \
     --allowed-run-list "$RUN_FOLDER_LIST"
+
+status_value="success"
