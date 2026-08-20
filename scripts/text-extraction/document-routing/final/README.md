@@ -1245,6 +1245,7 @@ For one run:
 
 ```text
 outputs/final/<run-name>/
+├── source.pdf
 ├── pymupdf_inspection.json
 ├── document.md
 ├── document.json
@@ -1268,6 +1269,8 @@ The `assets/` folder contains retained Docling crops. Explicitly classified
 logos and icons are recorded in the routing manifest but are not persisted as
 assets. Their matched `<!-- image -->` placeholders are removed during
 finalization. Unknown and unsupported pictures are retained conservatively.
+The SLURM CPU wrapper copies the input to `source.pdf` for provenance. Direct
+stage invocations record `source_pdf_copy` only when that file exists.
 Use a fresh output folder for each extraction run so assets from an older
 pipeline version cannot remain in a rerun.
 
@@ -1496,6 +1499,7 @@ OUTPUT_ROOT="$PROJECT_ROOT/outputs/final"
 
 rm -rf "$OUTPUT_FOLDER"
 mkdir -p "$OUTPUT_FOLDER"
+cp -- "$PDF" "$OUTPUT_FOLDER/source.pdf"
 ```
 
 ### Stage 1: inspect

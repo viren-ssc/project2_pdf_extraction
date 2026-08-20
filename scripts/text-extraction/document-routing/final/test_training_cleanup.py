@@ -489,6 +489,7 @@ class TrainingCleanupTests(unittest.TestCase):
             )
             self.assertTrue(result["pipeline_complete"])
             self.assertTrue(summary["pipeline_complete"])
+            self.assertNotIn("source_pdf_copy", summary)
             self.assertIn(
                 "Useful source text.",
                 (output / "training_text.md").read_text(encoding="utf-8"),
@@ -537,6 +538,7 @@ class TrainingCleanupTests(unittest.TestCase):
             manifest = {
                 "pipeline_version": PIPELINE.PIPELINE_VERSION,
                 "source_pdf": "/public/mixed.pdf",
+                "source_pdf_copy": "source.pdf",
                 "output_folder": str(output),
                 "document_language": {"language": "en"},
                 "document_is_scanned_candidate": False,
@@ -559,6 +561,7 @@ class TrainingCleanupTests(unittest.TestCase):
             (output / "routing_manifest.json").write_text(
                 json.dumps(manifest), encoding="utf-8"
             )
+            (output / "source.pdf").write_bytes(b"%PDF-1.4\n")
 
             PIPELINE.run_finalize(argparse.Namespace(
                 output_folder=output,
@@ -578,6 +581,10 @@ class TrainingCleanupTests(unittest.TestCase):
             self.assertEqual(result["completed_chart_count"], 1)
             self.assertEqual(result["completed_photograph_count"], 0)
             self.assertFalse(result["pipeline_complete"])
+            summary = json.loads(
+                (output / "run_summary.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(summary["source_pdf_copy"], "source.pdf")
             rendered = (output / "combined_result.md").read_text(
                 encoding="utf-8"
             )

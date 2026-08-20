@@ -17,6 +17,7 @@ set -euo pipefail
 
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 PDF_LIST="${PDF_LIST:-$PROJECT_ROOT/data/warc_pilot/pdf_list.txt}"
+RUN_PREFIX="${RUN_PREFIX:-warc_pilot}"
 
 SAMPLE_NUMBER=$((SLURM_ARRAY_TASK_ID + 1))
 
@@ -42,7 +43,8 @@ if [[ -z "$SAFE_STEM" ]]; then
 fi
 
 RUN_NAME="$(
-    printf 'warc_pilot_%03d_%s' \
+    printf '%s_%03d_%s' \
+      "$RUN_PREFIX" \
       "$SAMPLE_NUMBER" \
       "$SAFE_STEM"
 )"
