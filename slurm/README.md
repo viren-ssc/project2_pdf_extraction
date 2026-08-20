@@ -19,6 +19,30 @@ Docling or Granite commands; Docling requires `DOCLING_ARTIFACTS_PATH`.
 Use `slurm/final/submit_final_pipeline.sh` for the active single-PDF pipeline
 and `slurm/warc-pilot/submit_warc_pilot_arrays.sh` for the validated pilot.
 
+## Single-PDF GPU targets
+
+The single-PDF submitter keeps CPU extraction, GPU processing, and finalization
+on one cluster and connects them with `afterok` dependencies. V100 on GPSC5 is
+the default:
+
+```bash
+bash slurm/final/submit_final_pipeline.sh /path/to/document.pdf run_name
+```
+
+Select A100 on GPSC7 explicitly:
+
+```bash
+GPU_TARGET=a100 \
+bash slurm/final/submit_final_pipeline.sh \
+  /path/to/chart-bearing.pdf \
+  a100_chart_test
+```
+
+The submitter prints the three job IDs and an exact `sacct` command for timing.
+A successful final run contains `source.pdf`, `combined_result.md`,
+`document_result.json`, and `run_summary.json` with `pipeline_complete` set to
+true.
+
 ## GPSC7 A100 environment test
 
 Create the ignored log folder before submitting because SLURM opens the output
