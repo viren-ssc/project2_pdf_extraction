@@ -22,13 +22,24 @@ set -euo pipefail
 : "${ARRAY_OFFSET:?ARRAY_OFFSET was not supplied}"
 : "${EXPERIMENT_ROOT:?EXPERIMENT_ROOT was not supplied}"
 
+START_EPOCH="$(date +%s)"
+
 THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export OMP_NUM_THREADS="$THREADS"
 export MKL_NUM_THREADS="$THREADS"
 export OPENBLAS_NUM_THREADS="$THREADS"
 export NUMEXPR_NUM_THREADS="$THREADS"
 
-GLOBAL_INDEX=$((ARRAY_OFFSET + SLURM_ARRAY_TASK_ID))
+if [[ -n "${INDEX_LIST:-}" ]]; then
+    GLOBAL_INDEX="$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$INDEX_LIST")"
+
+    if [[ ! "$GLOBAL_INDEX" =~ ^[0-9]+$ ]]; then
+        echo "Missing global index for array task $SLURM_ARRAY_TASK_ID" >&2
+        exit 1
+    fi
+else
+    GLOBAL_INDEX=$((ARRAY_OFFSET + SLURM_ARRAY_TASK_ID))
+fi
 SAMPLE_NUMBER=$((GLOBAL_INDEX + 1))
 PDF_NAME="$(sed -n "${SAMPLE_NUMBER}p" "$PDF_LIST")"
 
@@ -71,6 +82,19 @@ fi
 status_file="$(printf '%s/cpu-status/%06d.status' "$EXPERIMENT_ROOT" "$SAMPLE_NUMBER")"
 temporary_status="${status_file}.tmp.${SLURM_JOB_ID}.${SLURM_ARRAY_TASK_ID}"
 printf '%s\n' "$status_value" > "$temporary_status"
+
+if [[ -n "${CPU_TIMING_FOLDER:-}" ]]; then
+    END_EPOCH="$(date +%s)"
+    timing_file="$(printf '%s/%06d.tsv' "$CPU_TIMING_FOLDER" "$SAMPLE_NUMBER")"
+    temporary_timing="${timing_file}.tmp.${SLURM_JOB_ID}.${SLURM_ARRAY_TASK_ID}"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$SAMPLE_NUMBER" "${SLURM_CLUSTER_NAME:-unknown}" "${HOSTNAME:-unknown}" \
+        "$SLURM_JOB_ID" "$START_EPOCH" "$END_EPOCH" "$status_value" \
+        > "$temporary_timing"
+    mv -- "$temporary_timing" "$timing_file"
+fi
+
+# Publish status last so it means any requested timing record is complete.
 mv -- "$temporary_status" "$status_file"
 
 if (( cpu_status != 0 )); then
