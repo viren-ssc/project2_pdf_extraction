@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 
 SCRIPT_FOLDER = Path(__file__).resolve().parent
@@ -56,6 +57,7 @@ class GpuTaskQueueTests(unittest.TestCase):
         task_count: int = 1,
         max_attempts: int = 3,
         lease_seconds: int = 30,
+        publish: bool = True,
     ) -> tuple[QUEUE.GpuTaskQueue, Path, list[dict[str, Any]]]:
         """Create one queue and a synthetic completed CPU run."""
 
@@ -109,17 +111,18 @@ class GpuTaskQueueTests(unittest.TestCase):
             max_attempts=max_attempts,
             lease_seconds=lease_seconds,
         )
-        queue.publish_document(
-            1,
-            run_folder,
-            run_list,
-            {
-                "cluster": "local",
-                "slurm_job_id": "cpu-1",
-                "worker_id": "cpu-1",
-            },
-            published_epoch=90,
-        )
+        if publish:
+            queue.publish_document(
+                1,
+                run_folder,
+                run_list,
+                {
+                    "cluster": "local",
+                    "slurm_job_id": "cpu-1",
+                    "worker_id": "cpu-1",
+                },
+                published_epoch=90,
+            )
         return queue, run_folder, tasks
 
     @staticmethod
@@ -220,6 +223,227 @@ class GpuTaskQueueTests(unittest.TestCase):
                 for path in paths.attempts_folder.glob("attempt-*.json")
             ]
             self.assertEqual(attempt_records[0]["outcome"], "stale_recovered")
+
+    def test_uncommitted_document_tasks_are_not_visible(self) -> None:
+        """A failure before the producer commit exposes no usable task."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            queue, run_folder, _ = self.make_queue(
+                root, task_count=3, publish=False
+            )
+            run_list = root / "experiment" / "run_folders.txt"
+            producer = {
+                "cluster": "local",
+                "slurm_job_id": "cpu-1",
+                "worker_id": "cpu-1",
+            }
+            original_writer = QUEUE.write_json_atomically
+
+            def fail_before_producer_commit(
+                path: Path,
+                value: dict[str, Any],
+                **kwargs: Any,
+            ) -> None:
+                if path == queue._producer_path(1):
+                    raise OSError("synthetic producer commit failure")
+
+                original_writer(path, value, **kwargs)
+
+            with mock.patch.object(
+                QUEUE,
+                "write_json_atomically",
+                side_effect=fail_before_producer_commit,
+            ):
+                with self.assertRaisesRegex(OSError, "synthetic producer"):
+                    queue.publish_document(
+                        1,
+                        run_folder,
+                        run_list,
+                        producer,
+                        published_epoch=90,
+                    )
+
+            publication = QUEUE.read_json_object(
+                queue._document_publication_path(1)
+            )
+            manifest = publication["task_manifests"][0]
+            paths = queue.task_paths(1, str(manifest["task_id"]))
+
+            # Simulate an old or interrupted publisher leaving an individual
+            # manifest and ready marker. The missing document commit still
+            # fences claims, reconciliation, and status accounting.
+            queue._publish_task_manifest(paths, manifest)
+            QUEUE.create_marker_directory(
+                queue.root
+                / "ready-batches"
+                / f"{paths.batch_root.name}.ready"
+            )
+            QUEUE.create_marker_directory(paths.pending_marker)
+
+            self.assertIsNone(
+                queue.claim_next_task(
+                    "gpsc7", "a100", "job-1", "worker-1", now_epoch=100
+                )
+            )
+            self.assertEqual(
+                queue.reconcile_orphaned_tasks(producer, now_epoch=100), 0
+            )
+            status = queue.status(now_epoch=100)
+            self.assertEqual(status["task_count"], 0)
+            self.assertEqual(status["pending_tasks"], 0)
+            queue.record_producer_failure(
+                1,
+                run_folder,
+                "synthetic publication failure",
+                producer,
+                failed_epoch=101,
+            )
+            queue.mark_production_complete(completed_epoch=102)
+            self.assertTrue(queue.status(now_epoch=102)["complete"])
+
+    def test_interrupted_activation_recovers_all_committed_tasks(self) -> None:
+        """A committed document can finish activation after a worker error."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            queue, run_folder, _ = self.make_queue(
+                root, task_count=3, publish=False
+            )
+            run_list = root / "experiment" / "run_folders.txt"
+            producer = {
+                "cluster": "local",
+                "slurm_job_id": "cpu-1",
+                "worker_id": "cpu-1",
+            }
+            original_publisher = queue._publish_task_manifest
+            calls = 0
+
+            def interrupt_after_first_task(
+                paths: QUEUE.TaskPaths, manifest: dict[str, Any]
+            ) -> None:
+                nonlocal calls
+                calls += 1
+
+                if calls == 2:
+                    raise OSError("synthetic activation interruption")
+
+                original_publisher(paths, manifest)
+
+            with mock.patch.object(
+                queue,
+                "_publish_task_manifest",
+                side_effect=interrupt_after_first_task,
+            ):
+                record = queue.publish_document(
+                    1,
+                    run_folder,
+                    run_list,
+                    producer,
+                    published_epoch=90,
+                )
+
+            self.assertEqual(record["publication_state"], "committed")
+            self.assertEqual(len(list(queue._iter_task_manifests())), 1)
+            initial_status = queue.status(now_epoch=100)
+            self.assertEqual(initial_status["task_count"], 3)
+            self.assertEqual(initial_status["pending_tasks"], 1)
+
+            reconciled = queue.reconcile_orphaned_tasks(producer, now_epoch=100)
+            self.assertGreaterEqual(reconciled, 2)
+            self.assertEqual(len(list(queue._iter_task_manifests())), 3)
+            self.assertEqual(queue.status(now_epoch=100)["pending_tasks"], 3)
+
+            claimed = {
+                claim.task_id
+                for index in range(3)
+                if (
+                    claim := queue.claim_next_task(
+                        "gpsc7",
+                        "a100",
+                        "job-1",
+                        f"worker-{index}",
+                        now_epoch=101,
+                    )
+                )
+            }
+            self.assertEqual(len(claimed), 3)
+
+    def test_heartbeat_recovers_after_one_transient_refresh_error(self) -> None:
+        """One metadata error does not abandon a healthy inference claim."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            queue, _, _ = self.make_queue(Path(temporary_folder))
+            claim = queue.claim_next_task(
+                "gpsc7", "a100", "job-1", "worker-1", now_epoch=100
+            )
+            assert claim
+            heartbeat = QUEUE.LeaseHeartbeat(queue, claim)
+
+            with mock.patch.object(
+                queue,
+                "refresh_lease",
+                side_effect=[OSError("transient metadata error"), True],
+            ):
+                self.assertFalse(heartbeat._refresh_once(now_epoch=101))
+                self.assertFalse(heartbeat.lost_claim.is_set())
+                self.assertEqual(heartbeat.consecutive_refresh_failures, 1)
+                self.assertTrue(heartbeat._refresh_once(now_epoch=102))
+
+            self.assertFalse(heartbeat.lost_claim.is_set())
+            self.assertEqual(heartbeat.consecutive_refresh_failures, 0)
+            self.assertEqual(heartbeat.confirmed_lease_expires_epoch, 132)
+
+    def test_heartbeat_stops_after_claim_owner_replacement(self) -> None:
+        """A definitive owner mismatch still fences the original worker."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            queue, _, _ = self.make_queue(Path(temporary_folder))
+            claim = queue.claim_next_task(
+                "gpsc7", "a100", "job-1", "worker-1", now_epoch=100
+            )
+            assert claim
+            paths = queue.paths_for_task_id(claim.task_id)
+            replacement = QUEUE.read_json_object(
+                paths.claim_folder / "claim.json"
+            )
+            replacement["owner_token"] = "replacement-owner"
+            QUEUE.write_json_atomically(
+                paths.claim_folder / "claim.json", replacement
+            )
+            heartbeat = QUEUE.LeaseHeartbeat(queue, claim)
+
+            self.assertFalse(heartbeat._refresh_once(now_epoch=101))
+            self.assertTrue(heartbeat.lost_claim.is_set())
+            self.assertEqual(
+                heartbeat.last_refresh_error,
+                "Claim ownership no longer matches",
+            )
+
+    def test_heartbeat_stops_when_transient_errors_reach_lease_expiry(self) -> None:
+        """Transient retries remain bounded by the last confirmed lease."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            queue, _, _ = self.make_queue(
+                Path(temporary_folder), lease_seconds=2
+            )
+            claim = queue.claim_next_task(
+                "gpsc7", "a100", "job-1", "worker-1", now_epoch=100
+            )
+            assert claim
+            heartbeat = QUEUE.LeaseHeartbeat(queue, claim)
+
+            with mock.patch.object(
+                queue,
+                "refresh_lease",
+                side_effect=OSError("persistent metadata error"),
+            ):
+                self.assertFalse(heartbeat._refresh_once(now_epoch=101))
+                self.assertFalse(heartbeat.lost_claim.is_set())
+                self.assertFalse(heartbeat._refresh_once(now_epoch=102))
+
+            self.assertTrue(heartbeat.lost_claim.is_set())
+            self.assertEqual(heartbeat.consecutive_refresh_failures, 2)
 
     def test_repeated_document_publication_is_idempotent(self) -> None:
         """A producer retry does not replace stable task definitions."""
@@ -374,6 +598,63 @@ class GpuTaskQueueTests(unittest.TestCase):
             marker = queue.mark_production_complete(completed_epoch=101)
             self.assertEqual(marker["published_task_count"], 0)
             self.assertTrue(queue.status(now_epoch=101)["complete"])
+
+    def test_cuda_validation_accepts_an_a100_only_pytorch_build(self) -> None:
+        """An A100 worker does not require unused V100 kernels."""
+
+        class FakeCuda:
+            @staticmethod
+            def is_available() -> bool:
+                return True
+
+            @staticmethod
+            def get_device_capability(_device: int) -> tuple[int, int]:
+                return 8, 0
+
+            @staticmethod
+            def get_arch_list() -> list[str]:
+                return ["sm_80", "sm_86"]
+
+            @staticmethod
+            def get_device_name(_device: int) -> str:
+                return "Synthetic A100"
+
+        class FakeTorch:
+            cuda = FakeCuda()
+
+        pipeline = QUEUE.load_pipeline_module()
+        self.assertEqual(
+            pipeline.validate_cuda_architecture(FakeTorch()),
+            "sm_80",
+        )
+
+    def test_cuda_validation_rejects_an_unsupported_allocated_gpu(self) -> None:
+        """Architecture validation remains strict for the current device."""
+
+        class FakeCuda:
+            @staticmethod
+            def is_available() -> bool:
+                return True
+
+            @staticmethod
+            def get_device_capability(_device: int) -> tuple[int, int]:
+                return 7, 0
+
+            @staticmethod
+            def get_arch_list() -> list[str]:
+                return ["sm_80"]
+
+            @staticmethod
+            def get_device_name(_device: int) -> str:
+                return "Synthetic V100"
+
+        class FakeTorch:
+            cuda = FakeCuda()
+
+        pipeline = QUEUE.load_pipeline_module()
+
+        with self.assertRaisesRegex(RuntimeError, "sm_70"):
+            pipeline.validate_cuda_architecture(FakeTorch())
 
     def test_scale_scripts_remove_the_cpu_to_gpu_barrier(self) -> None:
         """Worker pools start early and CPU status follows task publication."""

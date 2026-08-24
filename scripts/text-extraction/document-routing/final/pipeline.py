@@ -2569,6 +2569,34 @@ def isolated_task_results(
             yield task, None, error
 
 
+def validate_cuda_architecture(torch_module: Any) -> str:
+    """Verify that PyTorch supports the GPU allocated to this process."""
+
+    if not torch_module.cuda.is_available():
+        raise RuntimeError("CUDA is unavailable.")
+
+    capability = torch_module.cuda.get_device_capability(0)
+
+    if (
+        not isinstance(capability, (tuple, list))
+        or len(capability) != 2
+    ):
+        raise RuntimeError(f"Invalid CUDA device capability: {capability!r}")
+
+    required_architecture = f"sm_{int(capability[0])}{int(capability[1])}"
+    supported_architectures = set(torch_module.cuda.get_arch_list())
+
+    if required_architecture not in supported_architectures:
+        gpu_name = torch_module.cuda.get_device_name(0)
+        supported = ", ".join(sorted(supported_architectures)) or "none"
+        raise RuntimeError(
+            f"This PyTorch build does not support the allocated GPU {gpu_name} "
+            f"({required_architecture}). Supported architectures: {supported}."
+        )
+
+    return required_architecture
+
+
 def load_granite_model(model_id: str) -> dict[str, Any]:
     """Load one reusable Granite runtime for a chart process or queue worker."""
 
@@ -2579,13 +2607,7 @@ def load_granite_model(model_id: str) -> dict[str, Any]:
     from PIL import Image
     from transformers import AutoModelForImageTextToText, AutoProcessor
 
-    if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is unavailable.")
-
-    if "sm_70" not in torch.cuda.get_arch_list():
-        raise RuntimeError(
-            "This PyTorch build does not support Tesla V100 sm_70."
-        )
+    cuda_architecture = validate_cuda_architecture(torch)
 
     cache_dir = os.environ.get("HF_HUB_CACHE")
 
@@ -2623,6 +2645,7 @@ def load_granite_model(model_id: str) -> dict[str, Any]:
         "model_path": model_path,
         "model_load_seconds": model_load_seconds,
         "gpu": torch.cuda.get_device_name(0),
+        "cuda_architecture": cuda_architecture,
     }
 
 

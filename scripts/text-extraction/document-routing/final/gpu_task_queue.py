@@ -28,7 +28,7 @@ from types import ModuleType
 from typing import Any, Iterator
 
 
-QUEUE_SCHEMA_VERSION = "1.0"
+QUEUE_SCHEMA_VERSION = "1.1"
 DEFAULT_BATCH_DOCUMENTS = 1_000
 MAX_TASK_FILE_BYTES = 100_000_000
 MAX_TASKS_PER_DOCUMENT = 100_000
@@ -307,6 +307,20 @@ class GpuTaskQueue:
 
         return self.root / "stop.json"
 
+    def _producer_path(self, document_index: int) -> Path:
+        """Return one CPU producer's terminal record path."""
+
+        return self.root / "producers" / f"{document_index:06d}.json"
+
+    def _document_publication_path(self, document_index: int) -> Path:
+        """Return one document's atomically written task-definition path."""
+
+        return (
+            self._ensure_batch(document_index)
+            / "document-publications"
+            / f"{document_index:06d}.json"
+        )
+
     def _batch_number(self, document_index: int) -> int:
         if document_index < 1:
             raise ValueError("document_index must be positive")
@@ -326,6 +340,7 @@ class GpuTaskQueue:
 
         for folder_name in (
             "tasks",
+            "document-publications",
             "pending",
             "claims",
             "attempts",
@@ -517,6 +532,192 @@ class GpuTaskQueue:
             f"i{int(task['picture_number']):04d}-{digest}"
         )
 
+    @staticmethod
+    def _publication_digest(task_manifests: list[dict[str, Any]]) -> str:
+        """Hash the immutable task definitions for one document."""
+
+        stable_fields = (
+            "schema_version",
+            "task_id",
+            "document_index",
+            "run_name",
+            "source_run_folder",
+            "source_pdf",
+            "docling_picture_provenance",
+            "task",
+        )
+        definitions = [
+            {field: manifest.get(field) for field in stable_fields}
+            for manifest in sorted(
+                task_manifests,
+                key=lambda item: str(item.get("task_id") or ""),
+            )
+        ]
+        return hashlib.sha256(
+            json.dumps(
+                definitions,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+
+    def _read_committed_producer(
+        self, document_index: int
+    ) -> dict[str, Any] | None:
+        """Read a valid document-level commit marker, if one exists."""
+
+        try:
+            producer = read_json_object(self._producer_path(document_index))
+        except FileNotFoundError:
+            return None
+
+        if (
+            producer.get("status") != "success"
+            or producer.get("publication_state") != "committed"
+            or int(producer.get("document_index", 0) or 0) != document_index
+        ):
+            return None
+
+        task_ids = producer.get("task_ids")
+
+        if not isinstance(task_ids, list) or any(
+            not isinstance(task_id, str)
+            or not SAFE_IDENTIFIER.fullmatch(task_id)
+            for task_id in task_ids
+        ):
+            raise ValueError(
+                f"Producer has invalid task IDs for document {document_index}"
+            )
+
+        if (
+            len(set(task_ids)) != len(task_ids)
+            or int(producer.get("task_count", -1)) != len(task_ids)
+        ):
+            raise ValueError(
+                f"Producer task count is inconsistent for document {document_index}"
+            )
+
+        publication_digest = producer.get("publication_digest")
+
+        if not isinstance(publication_digest, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", publication_digest
+        ):
+            raise ValueError(
+                f"Producer has no valid publication digest for document "
+                f"{document_index}"
+            )
+
+        return producer
+
+    def _read_committed_document_publication(
+        self, document_index: int
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Read and verify a committed document's complete task definition."""
+
+        producer = self._read_committed_producer(document_index)
+
+        if producer is None:
+            return None
+
+        publication = read_json_object(
+            self._document_publication_path(document_index)
+        )
+        manifests = publication.get("task_manifests")
+
+        if (
+            int(publication.get("document_index", 0) or 0) != document_index
+            or not isinstance(manifests, list)
+            or any(not isinstance(manifest, dict) for manifest in manifests)
+        ):
+            raise ValueError(
+                f"Invalid task publication for document {document_index}"
+            )
+
+        for manifest in manifests:
+            if (
+                int(manifest.get("document_index", 0) or 0) != document_index
+                or manifest.get("source_run_folder") != producer.get("run_folder")
+            ):
+                raise ValueError(
+                    f"Task is outside publication for document {document_index}"
+                )
+
+        task_ids = [str(manifest.get("task_id") or "") for manifest in manifests]
+        digest = self._publication_digest(manifests)
+
+        if (
+            task_ids != producer["task_ids"]
+            or digest != producer["publication_digest"]
+            or int(publication.get("task_count", -1)) != len(manifests)
+        ):
+            raise ValueError(
+                f"Task publication does not match producer commit for document "
+                f"{document_index}"
+            )
+
+        return producer, publication
+
+    def _task_manifest_is_committed(self, manifest: dict[str, Any]) -> bool:
+        """Return whether a task belongs to its document's committed task set."""
+
+        try:
+            document_index = int(manifest["document_index"])
+            task_id = str(manifest["task_id"])
+            producer = self._read_committed_producer(document_index)
+        except (KeyError, OSError, json.JSONDecodeError, TypeError, ValueError):
+            return False
+
+        return bool(
+            producer
+            and task_id in producer["task_ids"]
+            and manifest.get("source_run_folder") == producer.get("run_folder")
+        )
+
+    def _committed_task_ids(self) -> set[str]:
+        """Return task IDs from valid document-level commit markers."""
+
+        task_ids: set[str] = set()
+
+        for path in sorted((self.root / "producers").glob("*.json")):
+            try:
+                document_index = int(path.stem)
+                producer = self._read_committed_producer(document_index)
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                continue
+
+            if producer:
+                task_ids.update(producer["task_ids"])
+
+        return task_ids
+
+    def _activate_document_publication(
+        self, publication: dict[str, Any]
+    ) -> int:
+        """Materialize and expose every task in one committed publication."""
+
+        activated = 0
+
+        for manifest in publication["task_manifests"]:
+            document_index = int(manifest["document_index"])
+            paths = self.task_paths(document_index, str(manifest["task_id"]))
+
+            was_materialized = paths.task_manifest.is_file()
+            self._publish_task_manifest(paths, manifest)
+            create_marker_directory(
+                self.root
+                / "ready-batches"
+                / f"{paths.batch_root.name}.ready"
+            )
+
+            if not paths.terminal_marker.exists() and not paths.claim_folder.exists():
+                create_marker_directory(paths.pending_marker)
+
+            if not was_materialized:
+                activated += 1
+
+        return activated
+
     def _publish_task_manifest(
         self,
         paths: TaskPaths,
@@ -584,7 +785,7 @@ class GpuTaskQueue:
         producer: dict[str, str],
         published_epoch: int | None = None,
     ) -> dict[str, Any]:
-        """Atomically expose one completed document's picture tasks."""
+        """Atomically commit, then expose one document's picture tasks."""
 
         if self.production_complete_path.exists():
             raise RuntimeError("CPU production is already marked complete")
@@ -621,11 +822,10 @@ class GpuTaskQueue:
                 picture_provenance[(page_number, picture_number)] = picture
 
         published_epoch = published_epoch or epoch_now()
-        prepared: list[tuple[TaskPaths, dict[str, Any]]] = []
+        task_manifests: list[dict[str, Any]] = []
 
         for task in tasks:
             task_id = self.stable_task_id(document_index, run_folder, task)
-            paths = self.task_paths(document_index, task_id)
             task_manifest = {
                 "schema_version": QUEUE_SCHEMA_VERSION,
                 "task_id": task_id,
@@ -644,18 +844,23 @@ class GpuTaskQueue:
                 "producer": producer,
                 "task": task,
             }
-            prepared.append((paths, task_manifest))
+            task_manifests.append(task_manifest)
 
-        for paths, task_manifest in prepared:
-            self._publish_task_manifest(paths, task_manifest)
-            create_marker_directory(
-                self.root
-                / "ready-batches"
-                / f"{paths.batch_root.name}.ready"
-            )
-
-            if not paths.terminal_marker.exists() and not paths.claim_folder.exists():
-                create_marker_directory(paths.pending_marker)
+        task_ids = [str(manifest["task_id"]) for manifest in task_manifests]
+        publication_digest = self._publication_digest(task_manifests)
+        publication = {
+            "schema_version": QUEUE_SCHEMA_VERSION,
+            "document_index": document_index,
+            "run_name": run_folder.name,
+            "run_folder": str(run_folder),
+            "source_pdf": source_pdf,
+            "task_count": len(task_manifests),
+            "task_ids": task_ids,
+            "publication_digest": publication_digest,
+            "published_epoch": published_epoch,
+            "producer": producer,
+            "task_manifests": task_manifests,
+        }
 
         producer_record = {
             "schema_version": QUEUE_SCHEMA_VERSION,
@@ -664,13 +869,56 @@ class GpuTaskQueue:
             "run_folder": str(run_folder),
             "source_pdf": source_pdf,
             "status": "success",
-            "task_count": len(prepared),
-            "task_ids": [paths.task_id for paths, _ in prepared],
+            "publication_state": "committed",
+            "task_count": len(task_manifests),
+            "task_ids": task_ids,
+            "publication_digest": publication_digest,
             "published_epoch": published_epoch,
             "producer": producer,
         }
-        producer_path = self.root / "producers" / f"{document_index:06d}.json"
-        write_json_atomically(producer_path, producer_record)
+        existing = self._read_committed_producer(document_index)
+
+        if existing is not None:
+            if (
+                existing.get("task_ids") != task_ids
+                or existing.get("publication_digest") != publication_digest
+                or existing.get("run_folder") != str(run_folder)
+            ):
+                raise ValueError(
+                    f"Committed document publication changed: {document_index}"
+                )
+
+            committed = self._read_committed_document_publication(document_index)
+
+            if committed is None:
+                raise RuntimeError(
+                    f"Committed publication disappeared: {document_index}"
+                )
+
+            try:
+                self._activate_document_publication(committed[1])
+            except OSError:
+                # The document commit is durable. A worker will retry task
+                # materialization during orphan reconciliation.
+                pass
+
+            return existing
+
+        # The complete task definition is durable before the producer record
+        # atomically commits it. Workers ignore publication files without that
+        # document-level success marker.
+        write_json_atomically(
+            self._document_publication_path(document_index), publication
+        )
+        write_json_atomically(self._producer_path(document_index), producer_record)
+
+        try:
+            self._activate_document_publication(publication)
+        except OSError:
+            # Activation can be retried from the committed publication without
+            # rerunning CPU extraction or exposing an incomplete task set.
+            pass
+
         return producer_record
 
     def record_producer_failure(
@@ -690,13 +938,14 @@ class GpuTaskQueue:
             "run_name": run_folder.name if run_folder else None,
             "run_folder": str(run_folder.resolve()) if run_folder else None,
             "status": "failed",
+            "publication_state": "aborted",
             "task_count": 0,
             "task_ids": [],
             "failed_epoch": failed_epoch,
             "error": error,
             "producer": producer,
         }
-        path = self.root / "producers" / f"{document_index:06d}.json"
+        path = self._producer_path(document_index)
 
         if path.is_file():
             existing = read_json_object(path)
@@ -720,7 +969,7 @@ class GpuTaskQueue:
         completed_epoch = completed_epoch or epoch_now()
 
         for index in range(1, self.configuration.expected_producers + 1):
-            path = self.root / "producers" / f"{index:06d}.json"
+            path = self._producer_path(index)
 
             if not path.is_file():
                 self.record_producer_failure(
@@ -918,7 +1167,11 @@ class GpuTaskQueue:
 
             try:
                 paths = self._paths_from_batch_entry(pending_marker, task_id)
-            except (FileNotFoundError, ValueError):
+                task_manifest = self._read_task_manifest(paths)
+            except (FileNotFoundError, json.JSONDecodeError, ValueError):
+                continue
+
+            if not self._task_manifest_is_committed(task_manifest):
                 continue
 
             if paths.terminal_marker.exists():
@@ -966,9 +1219,7 @@ class GpuTaskQueue:
             remove_empty_directory(pending_marker)
             return TaskClaim(
                 task_id=task_id,
-                document_index=int(
-                    self._read_task_manifest(paths)["document_index"]
-                ),
+                document_index=int(task_manifest["document_index"]),
                 attempt=attempt,
                 owner_token=owner_token,
                 claimed_epoch=now_epoch,
@@ -996,9 +1247,23 @@ class GpuTaskQueue:
 
         now_epoch = now_epoch or epoch_now()
         paths = self.task_paths(claim.document_index, claim.task_id)
-        current = self._claim_record(paths)
 
-        if current is None or current.get("owner_token") != claim.owner_token:
+        def read_current_owner() -> str | None:
+            try:
+                current = read_json_object(paths.claim_folder / "claim.json")
+            except FileNotFoundError as error:
+                raise OSError(
+                    f"Claim metadata is temporarily unavailable for "
+                    f"{claim.task_id}"
+                ) from error
+            except (OSError, json.JSONDecodeError, ValueError) as error:
+                raise OSError(
+                    f"Could not read claim ownership for {claim.task_id}"
+                ) from error
+
+            return str(current.get("owner_token") or "") or None
+
+        if read_current_owner() != claim.owner_token:
             return False
 
         lease_path = paths.claim_folder / f"lease-{claim.owner_token}.json"
@@ -1016,13 +1281,54 @@ class GpuTaskQueue:
                 },
                 create_parent=False,
             )
-        except FileNotFoundError:
-            return False
+        except FileNotFoundError as error:
+            raise OSError(
+                f"Could not write the lease for {claim.task_id}"
+            ) from error
 
-        current = self._claim_record(paths)
-        return bool(
-            current and current.get("owner_token") == claim.owner_token
-        )
+        return read_current_owner() == claim.owner_token
+
+    def _materialize_committed_publications(self) -> int:
+        """Retry task activation from durable document publications."""
+
+        materialized = 0
+
+        for producer_path in sorted((self.root / "producers").glob("*.json")):
+            try:
+                document_index = int(producer_path.stem)
+                committed = self._read_committed_document_publication(
+                    document_index
+                )
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                continue
+
+            if committed is None:
+                continue
+
+            publication = committed[1]
+            missing_before = sum(
+                not self.task_paths(
+                    int(manifest["document_index"]),
+                    str(manifest["task_id"]),
+                ).task_manifest.is_file()
+                for manifest in publication["task_manifests"]
+            )
+
+            try:
+                self._activate_document_publication(publication)
+            except (OSError, RuntimeError, ValueError):
+                pass
+
+            missing_after = sum(
+                not self.task_paths(
+                    int(manifest["document_index"]),
+                    str(manifest["task_id"]),
+                ).task_manifest.is_file()
+                for manifest in publication["task_manifests"]
+            )
+            materialized += max(0, missing_before - missing_after)
+
+        return materialized
 
     def reconcile_orphaned_tasks(
         self,
@@ -1098,10 +1404,14 @@ class GpuTaskQueue:
         """Recover tasks left between two atomic queue transitions."""
 
         now_epoch = now_epoch or epoch_now()
-        reconciled = 0
+        reconciled = self._materialize_committed_publications()
 
         for manifest_path in list(self._iter_task_manifests()):
             task_manifest = read_json_object(manifest_path)
+
+            if not self._task_manifest_is_committed(task_manifest):
+                continue
+
             paths = self.task_paths(
                 int(task_manifest["document_index"]),
                 str(task_manifest["task_id"]),
@@ -1620,8 +1930,12 @@ class GpuTaskQueue:
 
             try:
                 paths = self._paths_from_batch_entry(claim_folder, task_id)
+                task_manifest = self._read_task_manifest(paths)
                 _, expired = self._claim_expiry(paths, now_epoch)
-            except (FileNotFoundError, ValueError):
+            except (FileNotFoundError, json.JSONDecodeError, ValueError):
+                continue
+
+            if not self._task_manifest_is_committed(task_manifest):
                 continue
 
             if not expired:
@@ -1651,7 +1965,6 @@ class GpuTaskQueue:
                 owner_token = str(
                     claim_record.get("owner_token") or uuid.uuid4().hex
                 )
-                task_manifest = self._read_task_manifest(paths)
                 task = dict(task_manifest["task"])
                 output_folder = Path(str(task["output_folder"])).resolve()
 
@@ -1764,9 +2077,14 @@ class GpuTaskQueue:
             "worker_id": "coordinator",
         }
         failed = 0
+        self._materialize_committed_publications()
 
         for manifest_path in list(self._iter_task_manifests()):
             task_manifest = read_json_object(manifest_path)
+
+            if not self._task_manifest_is_committed(task_manifest):
+                continue
+
             paths = self.task_paths(
                 int(task_manifest["document_index"]),
                 str(task_manifest["task_id"]),
@@ -1868,17 +2186,28 @@ class GpuTaskQueue:
         """Return a consistent-enough read-only snapshot of queue state."""
 
         now_epoch = now_epoch or epoch_now()
-        task_manifests = list(self._iter_task_manifests())
-        pending = list(self._iter_pending_markers())
-        claims = list(self._iter_claim_folders())
+        task_ids = self._committed_task_ids()
+        pending = [
+            path
+            for path in self._iter_pending_markers()
+            if path.name.removesuffix(".pending") in task_ids
+        ]
+        claims = [
+            path
+            for path in self._iter_claim_folders()
+            if path.name.removesuffix(".claim") in task_ids
+        ]
         terminal_paths = list(self._iter_terminal_markers())
         terminals = []
 
         for path in terminal_paths:
             try:
-                terminals.append(read_json_object(path))
+                terminal = read_json_object(path)
             except (json.JSONDecodeError, ValueError):
                 continue
+
+            if str(terminal.get("task_id") or "") in task_ids:
+                terminals.append(terminal)
 
         active_claims = 0
         expired_claims = 0
@@ -1897,7 +2226,6 @@ class GpuTaskQueue:
             else:
                 active_claims += 1
 
-        task_ids = {path.parent.name.removesuffix(".task") for path in task_manifests}
         terminal_ids = {
             str(record.get("task_id")) for record in terminals if record.get("task_id")
         }
@@ -1949,6 +2277,10 @@ class LeaseHeartbeat:
         self.queue = queue
         self.claim = claim
         self.interval = max(1, min(60, queue.configuration.lease_seconds // 3))
+        self.retry_interval = max(1, min(5, self.interval))
+        self.confirmed_lease_expires_epoch = claim.lease_expires_epoch
+        self.consecutive_refresh_failures = 0
+        self.last_refresh_error: str | None = None
         self.stop_event = threading.Event()
         self.lost_claim = threading.Event()
         self.thread = threading.Thread(
@@ -1957,15 +2289,56 @@ class LeaseHeartbeat:
             daemon=True,
         )
 
-    def _run(self) -> None:
-        while not self.stop_event.wait(self.interval):
-            try:
-                if not self.queue.refresh_lease(self.claim):
-                    self.lost_claim.set()
-                    return
-            except Exception:
+    def _refresh_once(self, now_epoch: int | None = None) -> bool:
+        """Refresh once, retaining ownership through transient read errors."""
+
+        now_epoch = now_epoch or epoch_now()
+
+        try:
+            refreshed = self.queue.refresh_lease(self.claim, now_epoch)
+        except OSError as error:
+            self.consecutive_refresh_failures += 1
+            self.last_refresh_error = f"{type(error).__name__}: {error}"
+
+            # The last confirmed lease remains authoritative until it expires.
+            # Retry sooner instead of abandoning healthy long-running inference
+            # after one metadata-server error.
+            if now_epoch >= self.confirmed_lease_expires_epoch:
                 self.lost_claim.set()
+            return False
+        except Exception as error:
+            self.last_refresh_error = f"{type(error).__name__}: {error}"
+            self.lost_claim.set()
+            return False
+
+        if not refreshed:
+            self.last_refresh_error = "Claim ownership no longer matches"
+            self.lost_claim.set()
+            return False
+
+        self.confirmed_lease_expires_epoch = (
+            now_epoch + self.queue.configuration.lease_seconds
+        )
+        self.consecutive_refresh_failures = 0
+        self.last_refresh_error = None
+        return True
+
+    def _run(self) -> None:
+        wait_seconds = self.interval
+
+        while not self.stop_event.wait(wait_seconds):
+            now_epoch = epoch_now()
+            refreshed = self._refresh_once(now_epoch)
+
+            if self.lost_claim.is_set():
                 return
+
+            if refreshed:
+                wait_seconds = self.interval
+                continue
+
+            remaining = max(1, self.confirmed_lease_expires_epoch - now_epoch)
+            wait_seconds = min(self.retry_interval, remaining)
 
     def __enter__(self) -> "LeaseHeartbeat":
         self.thread.start()
