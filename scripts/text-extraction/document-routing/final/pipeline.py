@@ -2569,14 +2569,65 @@ def isolated_task_results(
             yield task, None, error
 
 
-def run_charts(args: argparse.Namespace) -> None:
-    """Load Granite once and process informative picture tasks."""
+def load_granite_model(model_id: str) -> dict[str, Any]:
+    """Load one reusable Granite runtime for a chart process or queue worker."""
 
-    # Lazy imports keep the CPU environments independent of the GPU packages.
+    # Lazy imports keep CPU-only commands independent of GPU packages. Shared
+    # queue workers call this function once and reuse the returned model.
     import torch
     from huggingface_hub import snapshot_download
     from PIL import Image
     from transformers import AutoModelForImageTextToText, AutoProcessor
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is unavailable.")
+
+    if "sm_70" not in torch.cuda.get_arch_list():
+        raise RuntimeError(
+            "This PyTorch build does not support Tesla V100 sm_70."
+        )
+
+    cache_dir = os.environ.get("HF_HUB_CACHE")
+
+    if not cache_dir:
+        raise RuntimeError(
+            "HF_HUB_CACHE is not set. "
+            "Run: source $HOME/shared_cache_env.sh"
+        )
+
+    model_path = snapshot_download(
+        repo_id=model_id,
+        cache_dir=cache_dir,
+        local_files_only=True,
+    )
+    load_start = time.perf_counter()
+    processor = AutoProcessor.from_pretrained(
+        model_path,
+        local_files_only=True,
+    )
+    processor.tokenizer.padding_side = "left"
+    model = AutoModelForImageTextToText.from_pretrained(
+        model_path,
+        dtype=torch.float16,
+        device_map="auto",
+        local_files_only=True,
+        low_cpu_mem_usage=True,
+    ).eval()
+    model_load_seconds = time.perf_counter() - load_start
+    Image.MAX_IMAGE_PIXELS = MAX_PICTURE_PIXELS
+    return {
+        "model": model,
+        "processor": processor,
+        "torch_module": torch,
+        "image_module": Image,
+        "model_path": model_path,
+        "model_load_seconds": model_load_seconds,
+        "gpu": torch.cuda.get_device_name(0),
+    }
+
+
+def run_charts(args: argparse.Namespace) -> None:
+    """Load Granite once and process informative picture tasks."""
 
     tasks_path = args.tasks_jsonl.expanduser().resolve()
     require_files(tasks_path)
@@ -2659,54 +2710,23 @@ def run_charts(args: argparse.Namespace) -> None:
         print("No valid informative picture tasks were available.")
         return
 
-    if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is unavailable.")
-
-    if "sm_70" not in torch.cuda.get_arch_list():
-        raise RuntimeError(
-            "This PyTorch build does not support Tesla V100 sm_70."
-        )
-
-    cache_dir = os.environ.get("HF_HUB_CACHE")
-
-    if not cache_dir:
-        raise RuntimeError(
-            "HF_HUB_CACHE is not set. "
-            "Run: source $HOME/shared_cache_env.sh"
-        )
-
-    model_path = snapshot_download(
-        repo_id=args.model_id,
-        cache_dir=cache_dir,
-        local_files_only=True,
-    )
-
+    runtime = load_granite_model(args.model_id)
+    model = runtime["model"]
+    processor = runtime["processor"]
+    torch = runtime["torch_module"]
+    Image = runtime["image_module"]
+    model_path = str(runtime["model_path"])
+    model_load_seconds = float(runtime["model_load_seconds"])
     print(f"Informative picture tasks: {len(tasks)}")
-    print(f"GPU: {torch.cuda.get_device_name(0)}")
+    print(f"GPU: {runtime['gpu']}")
     print(f"Model snapshot: {model_path}")
     print("Model dtype: torch.float16")
-
-    load_start = time.perf_counter()
-    processor = AutoProcessor.from_pretrained(
-        model_path,
-        local_files_only=True,
-    )
-    processor.tokenizer.padding_side = "left"
-    model = AutoModelForImageTextToText.from_pretrained(
-        model_path,
-        dtype=torch.float16,
-        device_map="auto",
-        local_files_only=True,
-        low_cpu_mem_usage=True,
-    ).eval()
-    model_load_seconds = time.perf_counter() - load_start
 
     total_inference_seconds = 0.0
     document_markdown = read_optional_text(tasks_path.parent / "document.md") or ""
     document_detection = detect_english_french_language(document_markdown)
     language_counts: dict[str, int] = defaultdict(int)
     task_type_counts: dict[str, int] = defaultdict(int)
-    Image.MAX_IMAGE_PIXELS = MAX_PICTURE_PIXELS
     model_load_allocation = model_load_seconds / len(tasks)
 
     def process_task(task: dict[str, Any]) -> dict[str, Any]:

@@ -1,0 +1,2414 @@
+"""Coordinate streaming Granite tasks on a shared filesystem.
+
+The queue is intentionally implemented with ordinary files and directories so
+GPSC5 and GPSC7 can coordinate without cross-cluster Slurm dependencies. Task
+publication, claims, result publication, and terminal markers use atomic
+filesystem operations. Queue directories are split into bounded document
+batches so later experiments can submit and retire batches independently.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import threading
+import time
+import traceback
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Iterator
+
+
+QUEUE_SCHEMA_VERSION = "1.0"
+DEFAULT_BATCH_DOCUMENTS = 1_000
+MAX_TASK_FILE_BYTES = 100_000_000
+MAX_TASKS_PER_DOCUMENT = 100_000
+SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def epoch_now() -> int:
+    """Return the current whole-second Unix time."""
+
+    return int(time.time())
+
+
+def read_json_object(path: Path) -> dict[str, Any]:
+    """Read one JSON object."""
+
+    value = json.loads(path.read_text(encoding="utf-8"))
+
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected a JSON object: {path}")
+
+    return value
+
+
+def write_json_atomically(
+    path: Path,
+    value: dict[str, Any],
+    *,
+    create_parent: bool = True,
+) -> None:
+    """Replace a JSON file atomically after flushing its temporary file."""
+
+    if create_parent:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.with_name(
+        f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.partial"
+    )
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+
+    descriptor = os.open(temporary, flags, 0o600)
+
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            json.dump(value, output, ensure_ascii=False, indent=2)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def create_marker_directory(path: Path) -> bool:
+    """Create an empty marker directory and report whether this call won."""
+
+    try:
+        path.mkdir(mode=0o700)
+        return True
+    except FileExistsError:
+        return False
+
+
+def remove_empty_directory(path: Path) -> None:
+    """Remove an internal marker directory if it is still empty."""
+
+    try:
+        path.rmdir()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        # A concurrent publisher or diagnostic file can make the marker
+        # nonempty. Leaving it in place is safer than recursive removal.
+        pass
+
+
+def path_is_within(path: Path, parent: Path) -> bool:
+    """Return whether one resolved path is beneath another."""
+
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+_PIPELINE_MODULE: ModuleType | None = None
+
+
+def load_pipeline_module() -> ModuleType:
+    """Load pipeline.py without importing GPU or Docling dependencies."""
+
+    global _PIPELINE_MODULE
+
+    if _PIPELINE_MODULE is not None:
+        return _PIPELINE_MODULE
+
+    pipeline_path = Path(__file__).with_name("pipeline.py")
+    spec = importlib.util.spec_from_file_location(
+        "final_pipeline_for_gpu_queue", pipeline_path
+    )
+
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load pipeline module: {pipeline_path}")
+
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _PIPELINE_MODULE = module
+    return module
+
+
+@dataclass(frozen=True)
+class QueueConfiguration:
+    """Immutable settings stored with one queue."""
+
+    queue_root: Path
+    experiment_root: Path
+    trusted_output_root: Path
+    run_prefix: str
+    expected_producers: int
+    max_attempts: int
+    lease_seconds: int
+    batch_documents: int
+    initialized_epoch: int
+
+
+@dataclass(frozen=True)
+class TaskPaths:
+    """Filesystem paths for one stable task identity."""
+
+    task_id: str
+    batch_root: Path
+    task_folder: Path
+    task_manifest: Path
+    pending_marker: Path
+    claim_folder: Path
+    attempts_folder: Path
+    terminal_marker: Path
+    publication_lock: Path
+
+
+@dataclass(frozen=True)
+class TaskClaim:
+    """One worker's lease-protected task claim."""
+
+    task_id: str
+    document_index: int
+    attempt: int
+    owner_token: str
+    claimed_epoch: int
+    lease_expires_epoch: int
+    cluster: str
+    gpu_target: str
+    slurm_job_id: str
+    worker_id: str
+
+
+class GpuTaskQueue:
+    """Publish, claim, recover, and finish shared Granite tasks."""
+
+    def __init__(self, configuration: QueueConfiguration) -> None:
+        self.configuration = configuration
+        self.root = configuration.queue_root
+
+    @classmethod
+    def initialize(
+        cls,
+        queue_root: Path,
+        experiment_root: Path,
+        trusted_output_root: Path,
+        run_prefix: str,
+        expected_producers: int,
+        max_attempts: int,
+        lease_seconds: int,
+        batch_documents: int = DEFAULT_BATCH_DOCUMENTS,
+    ) -> "GpuTaskQueue":
+        """Create a new owner-only queue beneath an experiment directory."""
+
+        if not SAFE_IDENTIFIER.fullmatch(run_prefix):
+            raise ValueError(f"Unsafe run prefix: {run_prefix}")
+
+        for name, value in (
+            ("expected_producers", expected_producers),
+            ("max_attempts", max_attempts),
+            ("lease_seconds", lease_seconds),
+            ("batch_documents", batch_documents),
+        ):
+            if value < 1:
+                raise ValueError(f"{name} must be at least 1")
+
+        experiment_root = experiment_root.expanduser().resolve(strict=True)
+        trusted_output_root = trusted_output_root.expanduser().resolve()
+        queue_candidate = queue_root.expanduser().absolute()
+
+        if queue_candidate.is_symlink():
+            raise ValueError(f"Queue root cannot be a symlink: {queue_candidate}")
+
+        queue_root = queue_candidate.resolve(strict=False)
+
+        if queue_root.parent != experiment_root:
+            raise ValueError("Queue root must be directly beneath experiment root")
+
+        queue_root.mkdir(mode=0o700)
+        os.chmod(queue_root, 0o700)
+
+        for folder_name in (
+            "batches",
+            "producers",
+            "ready-batches",
+            "workers",
+            "worker-shell-status",
+            "stale-publication-locks",
+        ):
+            folder = queue_root / folder_name
+            folder.mkdir(mode=0o700)
+            os.chmod(folder, 0o700)
+
+        initialized_epoch = epoch_now()
+        metadata = {
+            "schema_version": QUEUE_SCHEMA_VERSION,
+            "experiment_root": str(experiment_root),
+            "trusted_output_root": str(trusted_output_root),
+            "run_prefix": run_prefix,
+            "expected_producers": expected_producers,
+            "max_attempts": max_attempts,
+            "lease_seconds": lease_seconds,
+            "batch_documents": batch_documents,
+            "initialized_epoch": initialized_epoch,
+        }
+        write_json_atomically(queue_root / "queue_metadata.json", metadata)
+        return cls.open(queue_root)
+
+    @classmethod
+    def open(cls, queue_root: Path) -> "GpuTaskQueue":
+        """Open and validate an initialized queue."""
+
+        queue_root = queue_root.expanduser().resolve(strict=True)
+
+        if not queue_root.is_dir() or queue_root.is_symlink():
+            raise ValueError(f"Queue root must be a real directory: {queue_root}")
+
+        metadata = read_json_object(queue_root / "queue_metadata.json")
+
+        if metadata.get("schema_version") != QUEUE_SCHEMA_VERSION:
+            raise ValueError("Unsupported GPU queue schema version")
+
+        configuration = QueueConfiguration(
+            queue_root=queue_root,
+            experiment_root=Path(str(metadata["experiment_root"])).resolve(),
+            trusted_output_root=Path(
+                str(metadata["trusted_output_root"])
+            ).resolve(),
+            run_prefix=str(metadata["run_prefix"]),
+            expected_producers=int(metadata["expected_producers"]),
+            max_attempts=int(metadata["max_attempts"]),
+            lease_seconds=int(metadata["lease_seconds"]),
+            batch_documents=int(metadata["batch_documents"]),
+            initialized_epoch=int(metadata["initialized_epoch"]),
+        )
+
+        if configuration.experiment_root != queue_root.parent:
+            raise ValueError("Queue metadata does not match its experiment root")
+
+        return cls(configuration)
+
+    @property
+    def production_complete_path(self) -> Path:
+        """Return the global producer completion marker path."""
+
+        return self.root / "cpu_production_complete.json"
+
+    @property
+    def stop_path(self) -> Path:
+        """Return the worker stop marker path."""
+
+        return self.root / "stop.json"
+
+    def _batch_number(self, document_index: int) -> int:
+        if document_index < 1:
+            raise ValueError("document_index must be positive")
+
+        return (document_index - 1) // self.configuration.batch_documents
+
+    def _batch_root(self, document_index: int) -> Path:
+        return (
+            self.root
+            / "batches"
+            / f"batch-{self._batch_number(document_index):06d}"
+        )
+
+    def _ensure_batch(self, document_index: int) -> Path:
+        batch_root = self._batch_root(document_index)
+        batch_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        for folder_name in (
+            "tasks",
+            "pending",
+            "claims",
+            "attempts",
+            "terminal",
+            "publication-locks",
+        ):
+            (batch_root / folder_name).mkdir(mode=0o700, exist_ok=True)
+
+        return batch_root
+
+    def task_paths(self, document_index: int, task_id: str) -> TaskPaths:
+        """Return all paths for a task, creating its bounded batch folders."""
+
+        if not SAFE_IDENTIFIER.fullmatch(task_id):
+            raise ValueError(f"Unsafe task ID: {task_id}")
+
+        batch_root = self._ensure_batch(document_index)
+        return TaskPaths(
+            task_id=task_id,
+            batch_root=batch_root,
+            task_folder=batch_root / "tasks" / f"{task_id}.task",
+            task_manifest=(
+                batch_root / "tasks" / f"{task_id}.task" / "task.json"
+            ),
+            pending_marker=batch_root / "pending" / f"{task_id}.pending",
+            claim_folder=batch_root / "claims" / f"{task_id}.claim",
+            attempts_folder=batch_root / "attempts" / task_id,
+            terminal_marker=batch_root / "terminal" / f"{task_id}.json",
+            publication_lock=(
+                batch_root / "publication-locks" / f"{task_id}.lock"
+            ),
+        )
+
+    def paths_for_task_id(self, task_id: str) -> TaskPaths:
+        """Find an existing task by its stable ID."""
+
+        matches = list(
+            (self.root / "batches").glob(
+                f"batch-*/tasks/{task_id}.task/task.json"
+            )
+        )
+
+        if len(matches) != 1:
+            raise ValueError(
+                f"Expected one task manifest for {task_id}, found {len(matches)}"
+            )
+
+        manifest = read_json_object(matches[0])
+        return self.task_paths(int(manifest["document_index"]), task_id)
+
+    def _paths_from_batch_entry(self, entry: Path, task_id: str) -> TaskPaths:
+        """Resolve a task directly from a pending or claim batch entry."""
+
+        batch_root = entry.parent.parent
+        manifest_path = batch_root / "tasks" / f"{task_id}.task" / "task.json"
+        manifest = read_json_object(manifest_path)
+        paths = self.task_paths(int(manifest["document_index"]), task_id)
+
+        if paths.batch_root != batch_root:
+            raise ValueError(f"Task is stored in the wrong batch: {task_id}")
+
+        return paths
+
+    def _validate_run_folder(
+        self,
+        run_folder: Path,
+        document_index: int,
+        run_folder_list: Path,
+    ) -> Path:
+        """Validate a producer's exact expected output folder."""
+
+        run_folder_list = run_folder_list.expanduser().resolve(strict=True)
+        run_lines = [
+            line.strip()
+            for line in run_folder_list.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+        if document_index > len(run_lines):
+            raise ValueError(
+                f"Document index {document_index} is absent from the run list"
+            )
+
+        expected = Path(run_lines[document_index - 1]).expanduser().resolve()
+        run_folder = run_folder.expanduser().resolve(strict=True)
+
+        if run_folder != expected:
+            raise ValueError(
+                f"Run folder does not match document {document_index}: {run_folder}"
+            )
+
+        if not path_is_within(
+            run_folder, self.configuration.trusted_output_root
+        ):
+            raise ValueError(f"Run folder escapes trusted output root: {run_folder}")
+
+        if not run_folder.name.startswith(
+            f"{self.configuration.run_prefix}_"
+        ):
+            raise ValueError(f"Run folder has the wrong prefix: {run_folder}")
+
+        return run_folder
+
+    def _read_document_tasks(self, run_folder: Path) -> list[dict[str, Any]]:
+        """Read and validate tasks emitted by one completed CPU extraction."""
+
+        task_file = run_folder / "picture_tasks.jsonl"
+
+        if not task_file.is_file():
+            task_file = run_folder / "chart_tasks.jsonl"
+
+        if not task_file.is_file():
+            raise FileNotFoundError(f"Picture task file is missing: {run_folder}")
+
+        if task_file.stat().st_size > MAX_TASK_FILE_BYTES:
+            raise ValueError(f"Picture task file exceeds byte limit: {task_file}")
+
+        pipeline = load_pipeline_module()
+        tasks: list[dict[str, Any]] = []
+        output_folders: set[str] = set()
+
+        for line_number, line in enumerate(
+            task_file.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if not line.strip():
+                continue
+
+            if len(tasks) >= MAX_TASKS_PER_DOCUMENT:
+                raise ValueError(
+                    f"Task count exceeds {MAX_TASKS_PER_DOCUMENT}: {task_file}"
+                )
+
+            try:
+                raw_task = json.loads(line)
+
+                if task_file.name == "chart_tasks.jsonl":
+                    raw_task = pipeline.normalize_legacy_granite_task(
+                        raw_task, run_folder
+                    )
+
+                task = pipeline.validate_granite_task(
+                    raw_task, {run_folder}
+                )
+            except Exception as error:
+                raise ValueError(
+                    f"Invalid picture task at {task_file}:{line_number}: {error}"
+                ) from error
+
+            output_folder = str(task["output_folder"])
+
+            if output_folder in output_folders:
+                raise ValueError(
+                    f"Duplicate picture output folder in {task_file}: "
+                    f"{output_folder}"
+                )
+
+            output_folders.add(output_folder)
+            tasks.append(task)
+
+        return tasks
+
+    @staticmethod
+    def stable_task_id(
+        document_index: int,
+        run_folder: Path,
+        task: dict[str, Any],
+    ) -> str:
+        """Build a deterministic ID from the existing picture identity."""
+
+        run_folder = run_folder.resolve()
+        image = Path(str(task["image"])).resolve(strict=False)
+        output_folder = Path(str(task["output_folder"])).resolve()
+        identity = {
+            "document_index": document_index,
+            "run_name": run_folder.name,
+            "task_type": task["task_type"],
+            "page_number": task["page_number"],
+            "picture_number": task["picture_number"],
+            "image": str(image.relative_to(run_folder)),
+            "output_folder": str(output_folder.relative_to(run_folder)),
+        }
+        digest = hashlib.sha256(
+            json.dumps(
+                identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+        ).hexdigest()[:24]
+        return (
+            f"d{document_index:06d}-p{int(task['page_number']):04d}-"
+            f"i{int(task['picture_number']):04d}-{digest}"
+        )
+
+    def _publish_task_manifest(
+        self,
+        paths: TaskPaths,
+        manifest: dict[str, Any],
+    ) -> None:
+        """Publish an immutable task directory without replacing an old one."""
+
+        def same_task(existing: dict[str, Any]) -> bool:
+            return all(
+                existing.get(field) == manifest.get(field)
+                for field in (
+                    "schema_version",
+                    "task_id",
+                    "document_index",
+                    "run_name",
+                    "source_run_folder",
+                    "source_pdf",
+                    "docling_picture_provenance",
+                    "task",
+                )
+            )
+
+        if paths.task_folder.exists():
+            existing = read_json_object(paths.task_manifest)
+
+            if not same_task(existing):
+                raise ValueError(
+                    f"Stable task ID has different content: {paths.task_id}"
+                )
+
+            return
+
+        temporary_folder = paths.task_folder.with_name(
+            f".{paths.task_folder.name}.{os.getpid()}."
+            f"{uuid.uuid4().hex}.partial"
+        )
+        temporary_folder.mkdir(mode=0o700)
+
+        try:
+            write_json_atomically(temporary_folder / "task.json", manifest)
+
+            try:
+                os.rename(temporary_folder, paths.task_folder)
+            except OSError:
+                if not paths.task_folder.is_dir():
+                    raise
+
+                existing = read_json_object(paths.task_manifest)
+
+                if not same_task(existing):
+                    raise ValueError(
+                        f"Concurrent task content differs: {paths.task_id}"
+                    )
+        finally:
+            if temporary_folder.is_dir():
+                for child in temporary_folder.iterdir():
+                    child.unlink(missing_ok=True)
+                remove_empty_directory(temporary_folder)
+
+    def publish_document(
+        self,
+        document_index: int,
+        run_folder: Path,
+        run_folder_list: Path,
+        producer: dict[str, str],
+        published_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Atomically expose one completed document's picture tasks."""
+
+        if self.production_complete_path.exists():
+            raise RuntimeError("CPU production is already marked complete")
+
+        run_folder = self._validate_run_folder(
+            run_folder, document_index, run_folder_list
+        )
+        tasks = self._read_document_tasks(run_folder)
+        routing_manifest = read_json_object(
+            run_folder / "routing_manifest.json"
+        )
+        source_pdf = str(routing_manifest.get("source_pdf") or "")
+
+        if not source_pdf:
+            raise ValueError(
+                f"Routing manifest has no source PDF: {run_folder}"
+            )
+
+        picture_provenance: dict[tuple[int, int], dict[str, Any]] = {}
+
+        for page in routing_manifest.get("pages", []):
+            if not isinstance(page, dict):
+                continue
+
+            page_number = int(page.get("page_number", 0) or 0)
+
+            for picture in page.get("pictures", []):
+                if not isinstance(picture, dict):
+                    continue
+
+                picture_number = int(
+                    picture.get("page_picture_number", 0) or 0
+                )
+                picture_provenance[(page_number, picture_number)] = picture
+
+        published_epoch = published_epoch or epoch_now()
+        prepared: list[tuple[TaskPaths, dict[str, Any]]] = []
+
+        for task in tasks:
+            task_id = self.stable_task_id(document_index, run_folder, task)
+            paths = self.task_paths(document_index, task_id)
+            task_manifest = {
+                "schema_version": QUEUE_SCHEMA_VERSION,
+                "task_id": task_id,
+                "document_index": document_index,
+                "run_name": run_folder.name,
+                "source_run_folder": str(run_folder),
+                "source_pdf": source_pdf,
+                "docling_picture_provenance": picture_provenance.get(
+                    (
+                        int(task["page_number"]),
+                        int(task["picture_number"]),
+                    ),
+                    {},
+                ),
+                "published_epoch": published_epoch,
+                "producer": producer,
+                "task": task,
+            }
+            prepared.append((paths, task_manifest))
+
+        for paths, task_manifest in prepared:
+            self._publish_task_manifest(paths, task_manifest)
+            create_marker_directory(
+                self.root
+                / "ready-batches"
+                / f"{paths.batch_root.name}.ready"
+            )
+
+            if not paths.terminal_marker.exists() and not paths.claim_folder.exists():
+                create_marker_directory(paths.pending_marker)
+
+        producer_record = {
+            "schema_version": QUEUE_SCHEMA_VERSION,
+            "document_index": document_index,
+            "run_name": run_folder.name,
+            "run_folder": str(run_folder),
+            "source_pdf": source_pdf,
+            "status": "success",
+            "task_count": len(prepared),
+            "task_ids": [paths.task_id for paths, _ in prepared],
+            "published_epoch": published_epoch,
+            "producer": producer,
+        }
+        producer_path = self.root / "producers" / f"{document_index:06d}.json"
+        write_json_atomically(producer_path, producer_record)
+        return producer_record
+
+    def record_producer_failure(
+        self,
+        document_index: int,
+        run_folder: Path | None,
+        error: str,
+        producer: dict[str, str],
+        failed_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Publish a producer terminal marker when extraction cannot publish."""
+
+        failed_epoch = failed_epoch or epoch_now()
+        record = {
+            "schema_version": QUEUE_SCHEMA_VERSION,
+            "document_index": document_index,
+            "run_name": run_folder.name if run_folder else None,
+            "run_folder": str(run_folder.resolve()) if run_folder else None,
+            "status": "failed",
+            "task_count": 0,
+            "task_ids": [],
+            "failed_epoch": failed_epoch,
+            "error": error,
+            "producer": producer,
+        }
+        path = self.root / "producers" / f"{document_index:06d}.json"
+
+        if path.is_file():
+            existing = read_json_object(path)
+
+            if existing.get("status") == "success":
+                return existing
+
+        write_json_atomically(path, record)
+        return record
+
+    def mark_production_complete(
+        self,
+        reason_for_missing: str = "missing_producer_status",
+        completed_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Close CPU production after filling any missing producer markers."""
+
+        if self.production_complete_path.is_file():
+            return read_json_object(self.production_complete_path)
+
+        completed_epoch = completed_epoch or epoch_now()
+
+        for index in range(1, self.configuration.expected_producers + 1):
+            path = self.root / "producers" / f"{index:06d}.json"
+
+            if not path.is_file():
+                self.record_producer_failure(
+                    index,
+                    None,
+                    reason_for_missing,
+                    {"cluster": "coordinator", "worker_id": "coordinator"},
+                    completed_epoch,
+                )
+
+        producer_records = [
+            read_json_object(path)
+            for path in sorted((self.root / "producers").glob("*.json"))
+        ]
+        record = {
+            "schema_version": QUEUE_SCHEMA_VERSION,
+            "completed_epoch": completed_epoch,
+            "expected_producers": self.configuration.expected_producers,
+            "producer_markers": len(producer_records),
+            "producer_successes": sum(
+                item.get("status") == "success" for item in producer_records
+            ),
+            "producer_failures": sum(
+                item.get("status") != "success" for item in producer_records
+            ),
+            "published_task_count": sum(
+                int(item.get("task_count", 0) or 0) for item in producer_records
+            ),
+        }
+        write_json_atomically(self.production_complete_path, record)
+        return record
+
+    def request_stop(self, reason: str) -> dict[str, Any]:
+        """Publish a shared stop request for allocated workers."""
+
+        record = {
+            "schema_version": QUEUE_SCHEMA_VERSION,
+            "requested_epoch": epoch_now(),
+            "reason": reason,
+        }
+        write_json_atomically(self.stop_path, record)
+        return record
+
+    def _iter_task_manifests(self) -> Iterator[Path]:
+        yield from sorted(
+            (self.root / "batches").glob("batch-*/tasks/*.task/task.json")
+        )
+
+    def _iter_pending_markers(self) -> Iterator[Path]:
+        # Workers scan bounded ready batches, not every task in the queue.
+        # Ready markers remain for the life of this small experiment. A later
+        # production driver can retire whole batches after reporting.
+        ready_folder = self.root / "ready-batches"
+
+        for ready_marker in ready_folder.iterdir():
+            if not ready_marker.name.endswith(".ready"):
+                continue
+
+            batch_name = ready_marker.name.removesuffix(".ready")
+            pending_folder = self.root / "batches" / batch_name / "pending"
+
+            if not pending_folder.is_dir():
+                continue
+
+            for pending_marker in pending_folder.iterdir():
+                if pending_marker.name.endswith(".pending"):
+                    yield pending_marker
+
+    def _iter_claim_folders(self) -> Iterator[Path]:
+        yield from sorted(
+            (self.root / "batches").glob("batch-*/claims/*.claim")
+        )
+
+    def _iter_terminal_markers(self) -> Iterator[Path]:
+        yield from sorted(
+            (self.root / "batches").glob("batch-*/terminal/*.json")
+        )
+
+    def _read_task_manifest(self, paths: TaskPaths) -> dict[str, Any]:
+        return read_json_object(paths.task_manifest)
+
+    def _claim_record(self, paths: TaskPaths) -> dict[str, Any] | None:
+        path = paths.claim_folder / "claim.json"
+
+        try:
+            return read_json_object(path)
+        except (OSError, json.JSONDecodeError, ValueError):
+            return None
+
+    def _lease_record(
+        self, paths: TaskPaths, owner_token: str
+    ) -> dict[str, Any] | None:
+        path = paths.claim_folder / f"lease-{owner_token}.json"
+
+        try:
+            return read_json_object(path)
+        except (OSError, json.JSONDecodeError, ValueError):
+            return None
+
+    def _claim_expiry(self, paths: TaskPaths, now_epoch: int) -> tuple[int, bool]:
+        claim = self._claim_record(paths)
+
+        if claim is None:
+            fallback = int(paths.claim_folder.stat().st_mtime)
+            expiry = fallback + self.configuration.lease_seconds
+            return expiry, now_epoch > expiry
+
+        owner_token = str(claim.get("owner_token") or "")
+        lease = self._lease_record(paths, owner_token)
+        expiry = int(claim.get("lease_expires_epoch", 0) or 0)
+
+        if lease is not None:
+            expiry = max(
+                expiry,
+                int(lease.get("lease_expires_epoch", 0) or 0),
+            )
+        else:
+            # A shared filesystem can briefly deny a read while another
+            # process replaces the lease file. Recent filesystem activity is
+            # conservative evidence that the owner can still be alive.
+            try:
+                lease_mtime = int(
+                    (
+                        paths.claim_folder
+                        / f"lease-{owner_token}.json"
+                    ).stat().st_mtime
+                )
+                expiry = max(
+                    expiry,
+                    lease_mtime + self.configuration.lease_seconds,
+                )
+            except OSError:
+                pass
+
+        return expiry, now_epoch > expiry
+
+    def _next_attempt(self, paths: TaskPaths) -> int:
+        if not paths.attempts_folder.is_dir():
+            return 1
+
+        attempts = []
+
+        for path in paths.attempts_folder.glob("attempt-*.json"):
+            match = re.match(r"attempt-([0-9]+)-", path.name)
+
+            if match:
+                attempts.append(int(match.group(1)))
+
+        return max(attempts, default=0) + 1
+
+    def _worker_details(
+        self,
+        cluster: str,
+        gpu_target: str,
+        slurm_job_id: str,
+        worker_id: str,
+    ) -> dict[str, str]:
+        for name, value in (
+            ("cluster", cluster),
+            ("gpu_target", gpu_target),
+            ("slurm_job_id", slurm_job_id),
+            ("worker_id", worker_id),
+        ):
+            if not value or "\n" in value:
+                raise ValueError(f"Unsafe worker field {name}: {value!r}")
+
+        return {
+            "cluster": cluster,
+            "gpu_target": gpu_target,
+            "slurm_job_id": slurm_job_id,
+            "worker_id": worker_id,
+        }
+
+    def claim_next_task(
+        self,
+        cluster: str,
+        gpu_target: str,
+        slurm_job_id: str,
+        worker_id: str,
+        now_epoch: int | None = None,
+        recover_before_claim: bool = True,
+    ) -> TaskClaim | None:
+        """Atomically claim the first available task."""
+
+        now_epoch = now_epoch or epoch_now()
+        worker = self._worker_details(
+            cluster, gpu_target, slurm_job_id, worker_id
+        )
+
+        if recover_before_claim:
+            self.recover_expired_claims(worker, now_epoch)
+
+        for pending_marker in self._iter_pending_markers():
+            task_id = pending_marker.name.removesuffix(".pending")
+
+            try:
+                paths = self._paths_from_batch_entry(pending_marker, task_id)
+            except (FileNotFoundError, ValueError):
+                continue
+
+            if paths.terminal_marker.exists():
+                remove_empty_directory(pending_marker)
+                continue
+
+            if not create_marker_directory(paths.claim_folder):
+                continue
+
+            attempt = self._next_attempt(paths)
+
+            if attempt > self.configuration.max_attempts:
+                remove_empty_directory(pending_marker)
+                self._terminalize_without_claim(
+                    paths,
+                    "failed",
+                    "Task exceeded its configured maximum attempts",
+                    worker,
+                    now_epoch,
+                )
+                remove_empty_directory(paths.claim_folder)
+                continue
+
+            owner_token = uuid.uuid4().hex
+            lease_expires = now_epoch + self.configuration.lease_seconds
+            claim_record = {
+                "schema_version": QUEUE_SCHEMA_VERSION,
+                "task_id": task_id,
+                **worker,
+                "owner_token": owner_token,
+                "claimed_epoch": now_epoch,
+                "lease_expires_epoch": lease_expires,
+                "attempt": attempt,
+            }
+            write_json_atomically(paths.claim_folder / "claim.json", claim_record)
+            write_json_atomically(
+                paths.claim_folder / f"lease-{owner_token}.json",
+                {
+                    "task_id": task_id,
+                    "owner_token": owner_token,
+                    "refreshed_epoch": now_epoch,
+                    "lease_expires_epoch": lease_expires,
+                },
+            )
+            remove_empty_directory(pending_marker)
+            return TaskClaim(
+                task_id=task_id,
+                document_index=int(
+                    self._read_task_manifest(paths)["document_index"]
+                ),
+                attempt=attempt,
+                owner_token=owner_token,
+                claimed_epoch=now_epoch,
+                lease_expires_epoch=lease_expires,
+                cluster=cluster,
+                gpu_target=gpu_target,
+                slurm_job_id=slurm_job_id,
+                worker_id=worker_id,
+            )
+
+        return None
+
+    def claim_task_manifest(self, claim: TaskClaim) -> dict[str, Any]:
+        """Read the immutable task manifest for a claim."""
+
+        paths = self.task_paths(claim.document_index, claim.task_id)
+        return self._read_task_manifest(paths)
+
+    def refresh_lease(
+        self,
+        claim: TaskClaim,
+        now_epoch: int | None = None,
+    ) -> bool:
+        """Refresh a claim lease only while its owner token still matches."""
+
+        now_epoch = now_epoch or epoch_now()
+        paths = self.task_paths(claim.document_index, claim.task_id)
+        current = self._claim_record(paths)
+
+        if current is None or current.get("owner_token") != claim.owner_token:
+            return False
+
+        lease_path = paths.claim_folder / f"lease-{claim.owner_token}.json"
+
+        try:
+            write_json_atomically(
+                lease_path,
+                {
+                    "task_id": claim.task_id,
+                    "owner_token": claim.owner_token,
+                    "refreshed_epoch": now_epoch,
+                    "lease_expires_epoch": (
+                        now_epoch + self.configuration.lease_seconds
+                    ),
+                },
+                create_parent=False,
+            )
+        except FileNotFoundError:
+            return False
+
+        current = self._claim_record(paths)
+        return bool(
+            current and current.get("owner_token") == claim.owner_token
+        )
+
+    def reconcile_orphaned_tasks(
+        self,
+        reconciler: dict[str, str],
+        now_epoch: int | None = None,
+    ) -> int:
+        """Run bounded orphan maintenance from at most one worker."""
+
+        now_epoch = now_epoch or epoch_now()
+        lock_folder = self.root / "reconcile-maintenance.lock"
+
+        if not create_marker_directory(lock_folder):
+            try:
+                lock_age = now_epoch - int(lock_folder.stat().st_mtime)
+            except FileNotFoundError:
+                return 0
+
+            if lock_age <= self.configuration.lease_seconds:
+                return 0
+
+            stale_folder = (
+                self.root
+                / "stale-publication-locks"
+                / f"reconcile.{uuid.uuid4().hex}.lock"
+            )
+
+            try:
+                os.rename(lock_folder, stale_folder)
+            except (FileNotFoundError, FileExistsError, OSError):
+                return 0
+
+            if not create_marker_directory(lock_folder):
+                return 0
+
+        write_json_atomically(
+            lock_folder / "lock.json",
+            {"acquired_epoch": now_epoch, "reconciler": reconciler},
+        )
+
+        try:
+            state_path = self.root / "reconcile_maintenance.json"
+            state = read_json_object(state_path) if state_path.is_file() else {}
+            last_epoch = int(state.get("completed_epoch", 0) or 0)
+            interval = max(
+                5,
+                min(30, self.configuration.lease_seconds // 3),
+            )
+
+            if now_epoch - last_epoch < interval:
+                return 0
+
+            reconciled = self._reconcile_orphaned_tasks_unlocked(
+                reconciler, now_epoch
+            )
+            write_json_atomically(
+                state_path,
+                {
+                    "completed_epoch": now_epoch,
+                    "reconciled_tasks": reconciled,
+                    "reconciler": reconciler,
+                },
+            )
+            return reconciled
+        finally:
+            (lock_folder / "lock.json").unlink(missing_ok=True)
+            remove_empty_directory(lock_folder)
+
+    def _reconcile_orphaned_tasks_unlocked(
+        self,
+        reconciler: dict[str, str],
+        now_epoch: int | None = None,
+    ) -> int:
+        """Recover tasks left between two atomic queue transitions."""
+
+        now_epoch = now_epoch or epoch_now()
+        reconciled = 0
+
+        for manifest_path in list(self._iter_task_manifests()):
+            task_manifest = read_json_object(manifest_path)
+            paths = self.task_paths(
+                int(task_manifest["document_index"]),
+                str(task_manifest["task_id"]),
+            )
+
+            if (
+                paths.terminal_marker.exists()
+                or paths.pending_marker.exists()
+                or paths.claim_folder.exists()
+            ):
+                continue
+
+            lock_token = f"reconcile-{uuid.uuid4().hex}"
+
+            if not self._acquire_publication_lock(paths, lock_token, now_epoch):
+                continue
+
+            try:
+                if (
+                    paths.terminal_marker.exists()
+                    or paths.pending_marker.exists()
+                    or paths.claim_folder.exists()
+                ):
+                    continue
+
+                task = dict(task_manifest["task"])
+                output_folder = Path(str(task["output_folder"])).resolve()
+
+                if self.result_is_successful(output_folder, task):
+                    self._write_terminal(
+                        paths,
+                        {
+                            "schema_version": QUEUE_SCHEMA_VERSION,
+                            "task_id": paths.task_id,
+                            "document_index": task_manifest["document_index"],
+                            "source_run_folder": task_manifest[
+                                "source_run_folder"
+                            ],
+                            "task_type": task["task_type"],
+                            "page_number": task["page_number"],
+                            "picture_number": task["picture_number"],
+                            "status": "success",
+                            "attempt": 0,
+                            "completed_epoch": now_epoch,
+                            "output_folder": str(output_folder),
+                            "reconciled_orphan": True,
+                            **reconciler,
+                        },
+                    )
+                else:
+                    create_marker_directory(
+                        self.root
+                        / "ready-batches"
+                        / f"{paths.batch_root.name}.ready"
+                    )
+                    create_marker_directory(paths.pending_marker)
+
+                reconciled += 1
+            finally:
+                self._release_publication_lock(paths, lock_token)
+
+        return reconciled
+
+    def _publication_lock_token(self, lock_folder: Path) -> str | None:
+        try:
+            value = read_json_object(lock_folder / "lock.json")
+            return str(value.get("owner_token") or "") or None
+        except (FileNotFoundError, json.JSONDecodeError, ValueError):
+            return None
+
+    def _acquire_publication_lock(
+        self,
+        paths: TaskPaths,
+        owner_token: str,
+        now_epoch: int,
+    ) -> bool:
+        """Fence result publication and stale-claim recovery."""
+
+        for _ in range(2):
+            if create_marker_directory(paths.publication_lock):
+                write_json_atomically(
+                    paths.publication_lock / "lock.json",
+                    {
+                        "task_id": paths.task_id,
+                        "owner_token": owner_token,
+                        "acquired_epoch": now_epoch,
+                    },
+                )
+                return True
+
+            try:
+                lock_age = now_epoch - int(paths.publication_lock.stat().st_mtime)
+            except FileNotFoundError:
+                continue
+
+            if lock_age <= self.configuration.lease_seconds:
+                return False
+
+            stale_folder = (
+                self.root
+                / "stale-publication-locks"
+                / f"{paths.task_id}.{uuid.uuid4().hex}.lock"
+            )
+
+            try:
+                os.rename(paths.publication_lock, stale_folder)
+            except (FileNotFoundError, FileExistsError, OSError):
+                return False
+
+        return False
+
+    def _release_publication_lock(
+        self, paths: TaskPaths, owner_token: str
+    ) -> None:
+        if self._publication_lock_token(paths.publication_lock) != owner_token:
+            return
+
+        (paths.publication_lock / "lock.json").unlink(missing_ok=True)
+        remove_empty_directory(paths.publication_lock)
+
+    def _claim_owned(self, paths: TaskPaths, owner_token: str) -> bool:
+        claim = self._claim_record(paths)
+        return bool(claim and claim.get("owner_token") == owner_token)
+
+    def _attempt_record_path(
+        self, paths: TaskPaths, attempt: int, owner_token: str
+    ) -> Path:
+        paths.attempts_folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return (
+            paths.attempts_folder
+            / f"attempt-{attempt:04d}-{owner_token}.json"
+        )
+
+    def _archive_claim(
+        self,
+        paths: TaskPaths,
+        claim_record: dict[str, Any],
+        attempt_record: dict[str, Any],
+    ) -> None:
+        owner_token = str(claim_record.get("owner_token") or uuid.uuid4().hex)
+        attempt = int(claim_record.get("attempt", 1) or 1)
+        write_json_atomically(
+            self._attempt_record_path(paths, attempt, owner_token),
+            attempt_record,
+        )
+        archived_claim = (
+            paths.attempts_folder
+            / f"claim-{attempt:04d}-{owner_token}"
+        )
+
+        try:
+            os.rename(paths.claim_folder, archived_claim)
+        except FileNotFoundError:
+            pass
+
+    @staticmethod
+    def result_is_successful(
+        output_folder: Path,
+        task: dict[str, Any],
+    ) -> bool:
+        """Validate the files finalization requires for a successful result."""
+
+        metadata_path = output_folder / "granite_metadata.json"
+
+        if not metadata_path.is_file():
+            return False
+
+        try:
+            metadata = read_json_object(metadata_path)
+        except (json.JSONDecodeError, ValueError):
+            return False
+
+        if metadata.get("status") != "success":
+            return False
+
+        if str(task.get("task_type") or "chart") == "chart":
+            data_path = output_folder / "chart_data.csv"
+            summary_path = output_folder / "chart_summary.txt"
+            return bool(
+                data_path.is_file()
+                and data_path.read_text(encoding="utf-8").strip()
+                and summary_path.is_file()
+                and summary_path.read_text(encoding="utf-8").strip()
+            )
+
+        summary_path = output_folder / "picture_summary.txt"
+        return bool(
+            summary_path.is_file()
+            and summary_path.read_text(encoding="utf-8").strip()
+        )
+
+    def _publish_failure_output(
+        self,
+        paths: TaskPaths,
+        task_manifest: dict[str, Any],
+        failure: dict[str, Any],
+        owner_token: str,
+    ) -> None:
+        task = dict(task_manifest["task"])
+        output_folder = Path(str(task["output_folder"])).resolve()
+
+        if self.result_is_successful(output_folder, task):
+            return
+
+        if output_folder.exists():
+            return
+
+        temporary = output_folder.parent / (
+            f".{output_folder.name}.queue-{owner_token}.failed.partial"
+        )
+
+        if temporary.exists():
+            return
+
+        temporary.mkdir(mode=0o700)
+        metadata = {
+            "status": "failed",
+            "task_type": task["task_type"],
+            "source_run_folder": task["source_run_folder"],
+            "source_pdf": task_manifest.get("source_pdf"),
+            "docling_picture_provenance": task_manifest.get(
+                "docling_picture_provenance", {}
+            ),
+            "image": task["image"],
+            "output_folder": str(output_folder),
+            "page_number": task["page_number"],
+            "picture_number": task["picture_number"],
+            "queue_task_id": paths.task_id,
+            **failure,
+        }
+        write_json_atomically(temporary / "granite_metadata.json", metadata)
+
+        try:
+            os.rename(temporary, output_folder)
+        except FileExistsError:
+            (temporary / "granite_metadata.json").unlink(missing_ok=True)
+            remove_empty_directory(temporary)
+
+    def _write_terminal(
+        self,
+        paths: TaskPaths,
+        terminal_record: dict[str, Any],
+    ) -> dict[str, Any]:
+        if paths.terminal_marker.is_file():
+            existing = read_json_object(paths.terminal_marker)
+
+            if existing.get("status") == "success":
+                return existing
+
+        write_json_atomically(paths.terminal_marker, terminal_record)
+        remove_empty_directory(paths.pending_marker)
+        return terminal_record
+
+    def complete_claim_success(
+        self,
+        claim: TaskClaim,
+        temporary_output: Path,
+        task_runtime: dict[str, Any],
+        completed_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Atomically publish a valid result and then its success marker."""
+
+        completed_epoch = completed_epoch or epoch_now()
+        paths = self.task_paths(claim.document_index, claim.task_id)
+        task_manifest = self._read_task_manifest(paths)
+        task = dict(task_manifest["task"])
+        output_folder = Path(str(task["output_folder"])).resolve()
+
+        if not self.result_is_successful(temporary_output, task):
+            raise ValueError(
+                f"Temporary result is incomplete for {claim.task_id}: "
+                f"{temporary_output}"
+            )
+
+        lock_token = f"complete-{claim.owner_token}"
+
+        if not self._acquire_publication_lock(paths, lock_token, completed_epoch):
+            raise RuntimeError(f"Could not acquire publication lock: {claim.task_id}")
+
+        try:
+            if not self._claim_owned(paths, claim.owner_token):
+                raise RuntimeError(f"Claim ownership was lost: {claim.task_id}")
+
+            already_published = self.result_is_successful(output_folder, task)
+
+            if not already_published:
+                if output_folder.exists():
+                    raise FileExistsError(
+                        f"Refusing to replace existing result: {output_folder}"
+                    )
+
+                os.rename(temporary_output, output_folder)
+
+            if not self.result_is_successful(output_folder, task):
+                raise ValueError(f"Published result failed validation: {output_folder}")
+
+            claim_record = self._claim_record(paths) or {}
+            attempt_record = {
+                **claim_record,
+                "status": "success",
+                "outcome": (
+                    "existing_success" if already_published else "success"
+                ),
+                "completed_epoch": completed_epoch,
+                **task_runtime,
+            }
+            self._archive_claim(paths, claim_record, attempt_record)
+            terminal = {
+                "schema_version": QUEUE_SCHEMA_VERSION,
+                "task_id": claim.task_id,
+                "document_index": task_manifest["document_index"],
+                "source_run_folder": task_manifest["source_run_folder"],
+                "task_type": task["task_type"],
+                "page_number": task["page_number"],
+                "picture_number": task["picture_number"],
+                "status": "success",
+                "attempt": claim.attempt,
+                "completed_epoch": completed_epoch,
+                "output_folder": str(output_folder),
+                "cluster": claim.cluster,
+                "gpu_target": claim.gpu_target,
+                "slurm_job_id": claim.slurm_job_id,
+                "worker_id": claim.worker_id,
+                **task_runtime,
+            }
+            return self._write_terminal(paths, terminal)
+        finally:
+            self._release_publication_lock(paths, lock_token)
+
+    def complete_claim_failure(
+        self,
+        claim: TaskClaim,
+        error: BaseException | str,
+        task_runtime: dict[str, Any] | None = None,
+        completed_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Record one failed attempt and requeue or terminalize the task."""
+
+        completed_epoch = completed_epoch or epoch_now()
+        task_runtime = task_runtime or {}
+        paths = self.task_paths(claim.document_index, claim.task_id)
+        task_manifest = self._read_task_manifest(paths)
+        task = dict(task_manifest["task"])
+        lock_token = f"fail-{claim.owner_token}"
+
+        if not self._acquire_publication_lock(paths, lock_token, completed_epoch):
+            raise RuntimeError(f"Could not acquire publication lock: {claim.task_id}")
+
+        try:
+            if not self._claim_owned(paths, claim.owner_token):
+                raise RuntimeError(f"Claim ownership was lost: {claim.task_id}")
+
+            output_folder = Path(str(task["output_folder"])).resolve()
+
+            if self.result_is_successful(output_folder, task):
+                claim_record = self._claim_record(paths) or {}
+                self._archive_claim(
+                    paths,
+                    claim_record,
+                    {
+                        **claim_record,
+                        "status": "success",
+                        "outcome": "existing_success",
+                        "completed_epoch": completed_epoch,
+                        **task_runtime,
+                    },
+                )
+                terminal = {
+                    "schema_version": QUEUE_SCHEMA_VERSION,
+                    "task_id": claim.task_id,
+                    "document_index": task_manifest["document_index"],
+                    "source_run_folder": task_manifest["source_run_folder"],
+                    "task_type": task["task_type"],
+                    "page_number": task["page_number"],
+                    "picture_number": task["picture_number"],
+                    "status": "success",
+                    "attempt": claim.attempt,
+                    "completed_epoch": completed_epoch,
+                    "output_folder": str(output_folder),
+                    "cluster": claim.cluster,
+                    "gpu_target": claim.gpu_target,
+                    "slurm_job_id": claim.slurm_job_id,
+                    "worker_id": claim.worker_id,
+                    **task_runtime,
+                }
+                return self._write_terminal(paths, terminal)
+
+            error_text = str(error)
+            error_type = (
+                type(error).__name__
+                if isinstance(error, BaseException)
+                else "WorkerError"
+            )
+            claim_record = self._claim_record(paths) or {}
+            attempt_record = {
+                **claim_record,
+                "status": "failed",
+                "outcome": "failed_attempt",
+                "completed_epoch": completed_epoch,
+                "error_type": error_type,
+                "error": error_text,
+                **task_runtime,
+            }
+            self._archive_claim(paths, claim_record, attempt_record)
+
+            if claim.attempt < self.configuration.max_attempts:
+                create_marker_directory(paths.pending_marker)
+                return {
+                    "status": "retry_pending",
+                    "task_id": claim.task_id,
+                    "attempt": claim.attempt,
+                }
+
+            failure = {
+                "error_type": error_type,
+                "error": error_text,
+                "attempt": claim.attempt,
+                "max_attempts": self.configuration.max_attempts,
+                "failed_epoch": completed_epoch,
+                **task_runtime,
+            }
+            self._publish_failure_output(
+                paths, task_manifest, failure, claim.owner_token
+            )
+            terminal = {
+                "schema_version": QUEUE_SCHEMA_VERSION,
+                "task_id": claim.task_id,
+                "document_index": task_manifest["document_index"],
+                "source_run_folder": task_manifest["source_run_folder"],
+                "task_type": task["task_type"],
+                "page_number": task["page_number"],
+                "picture_number": task["picture_number"],
+                "status": "failed",
+                "attempt": claim.attempt,
+                "completed_epoch": completed_epoch,
+                "output_folder": str(output_folder),
+                "cluster": claim.cluster,
+                "gpu_target": claim.gpu_target,
+                "slurm_job_id": claim.slurm_job_id,
+                "worker_id": claim.worker_id,
+                **failure,
+            }
+            return self._write_terminal(paths, terminal)
+        finally:
+            self._release_publication_lock(paths, lock_token)
+
+    def _terminalize_without_claim(
+        self,
+        paths: TaskPaths,
+        status: str,
+        error: str,
+        worker: dict[str, str],
+        completed_epoch: int,
+    ) -> dict[str, Any]:
+        task_manifest = self._read_task_manifest(paths)
+        task = dict(task_manifest["task"])
+        output_folder = Path(str(task["output_folder"])).resolve()
+        lock_token = f"terminal-{uuid.uuid4().hex}"
+
+        if not self._acquire_publication_lock(
+            paths, lock_token, completed_epoch
+        ):
+            raise RuntimeError(
+                f"Could not terminalize exhausted task: {paths.task_id}"
+            )
+
+        try:
+            if self.result_is_successful(output_folder, task):
+                status = "success"
+            else:
+                self._publish_failure_output(
+                    paths,
+                    task_manifest,
+                    {
+                        "error_type": "QueueStateError",
+                        "error": error,
+                        "attempt": self.configuration.max_attempts,
+                        "max_attempts": self.configuration.max_attempts,
+                        "failed_epoch": completed_epoch,
+                    },
+                    lock_token,
+                )
+
+            terminal = {
+                "schema_version": QUEUE_SCHEMA_VERSION,
+                "task_id": paths.task_id,
+                "document_index": task_manifest["document_index"],
+                "source_run_folder": task_manifest["source_run_folder"],
+                "task_type": task["task_type"],
+                "page_number": task["page_number"],
+                "picture_number": task["picture_number"],
+                "status": status,
+                "attempt": self.configuration.max_attempts,
+                "completed_epoch": completed_epoch,
+                "output_folder": str(output_folder),
+                "error_type": "QueueStateError" if status == "failed" else None,
+                "error": error if status == "failed" else None,
+                **worker,
+            }
+            return self._write_terminal(paths, terminal)
+        finally:
+            self._release_publication_lock(paths, lock_token)
+
+    def recover_expired_claims(
+        self,
+        recoverer: dict[str, str],
+        now_epoch: int | None = None,
+    ) -> int:
+        """Archive expired claims and make retryable work pending again."""
+
+        now_epoch = now_epoch or epoch_now()
+        recovered = 0
+
+        for claim_folder in list(self._iter_claim_folders()):
+            task_id = claim_folder.name.removesuffix(".claim")
+
+            try:
+                paths = self._paths_from_batch_entry(claim_folder, task_id)
+                _, expired = self._claim_expiry(paths, now_epoch)
+            except (FileNotFoundError, ValueError):
+                continue
+
+            if not expired:
+                continue
+
+            lock_token = f"recover-{uuid.uuid4().hex}"
+
+            if not self._acquire_publication_lock(paths, lock_token, now_epoch):
+                continue
+
+            try:
+                if paths.terminal_marker.exists():
+                    continue
+
+                _, still_expired = self._claim_expiry(paths, now_epoch)
+
+                if not still_expired:
+                    continue
+
+                claim_record = self._claim_record(paths) or {
+                    "task_id": task_id,
+                    "attempt": self._next_attempt(paths),
+                    "owner_token": f"unknown-{uuid.uuid4().hex}",
+                    "claimed_epoch": int(paths.claim_folder.stat().st_mtime),
+                }
+                attempt = int(claim_record.get("attempt", 1) or 1)
+                owner_token = str(
+                    claim_record.get("owner_token") or uuid.uuid4().hex
+                )
+                task_manifest = self._read_task_manifest(paths)
+                task = dict(task_manifest["task"])
+                output_folder = Path(str(task["output_folder"])).resolve()
+
+                if self.result_is_successful(output_folder, task):
+                    self._archive_claim(
+                        paths,
+                        claim_record,
+                        {
+                            **claim_record,
+                            "status": "success",
+                            "outcome": "stale_claim_existing_success",
+                            "completed_epoch": now_epoch,
+                            "recovered_by": recoverer,
+                        },
+                    )
+                    self._write_terminal(
+                        paths,
+                        {
+                            "schema_version": QUEUE_SCHEMA_VERSION,
+                            "task_id": task_id,
+                            "document_index": task_manifest["document_index"],
+                            "source_run_folder": task_manifest[
+                                "source_run_folder"
+                            ],
+                            "task_type": task["task_type"],
+                            "page_number": task["page_number"],
+                            "picture_number": task["picture_number"],
+                            "status": "success",
+                            "attempt": attempt,
+                            "completed_epoch": now_epoch,
+                            "output_folder": str(output_folder),
+                            "cluster": claim_record.get("cluster", "unknown"),
+                            "gpu_target": claim_record.get(
+                                "gpu_target", "unknown"
+                            ),
+                            "slurm_job_id": claim_record.get(
+                                "slurm_job_id", "unknown"
+                            ),
+                            "worker_id": claim_record.get(
+                                "worker_id", "unknown"
+                            ),
+                            "recovered_stale_claim": True,
+                        },
+                    )
+                    recovered += 1
+                    continue
+
+                self._archive_claim(
+                    paths,
+                    claim_record,
+                    {
+                        **claim_record,
+                        "status": "failed",
+                        "outcome": "stale_recovered",
+                        "completed_epoch": now_epoch,
+                        "error_type": "ExpiredClaim",
+                        "error": "Claim lease expired before terminal publication",
+                        "recovered_by": recoverer,
+                    },
+                )
+                recovered += 1
+
+                if attempt < self.configuration.max_attempts:
+                    create_marker_directory(paths.pending_marker)
+                else:
+                    failure = {
+                        "error_type": "ExpiredClaim",
+                        "error": "Claim lease expired at maximum attempts",
+                        "attempt": attempt,
+                        "max_attempts": self.configuration.max_attempts,
+                        "failed_epoch": now_epoch,
+                        "recovered_stale_claim": True,
+                    }
+                    self._publish_failure_output(
+                        paths, task_manifest, failure, owner_token
+                    )
+                    self._write_terminal(
+                        paths,
+                        {
+                            "schema_version": QUEUE_SCHEMA_VERSION,
+                            "task_id": task_id,
+                            "document_index": task_manifest["document_index"],
+                            "source_run_folder": task_manifest[
+                                "source_run_folder"
+                            ],
+                            "task_type": task["task_type"],
+                            "page_number": task["page_number"],
+                            "picture_number": task["picture_number"],
+                            "status": "failed",
+                            "attempt": attempt,
+                            "completed_epoch": now_epoch,
+                            "output_folder": str(output_folder),
+                            **recoverer,
+                            **failure,
+                        },
+                    )
+            finally:
+                self._release_publication_lock(paths, lock_token)
+
+        return recovered
+
+    def fail_open_tasks(self, reason: str) -> dict[str, Any]:
+        """Terminalize all nonterminal work after workers have been stopped."""
+
+        now_epoch = epoch_now()
+        worker = {
+            "cluster": "coordinator",
+            "gpu_target": "none",
+            "slurm_job_id": os.environ.get("SLURM_JOB_ID", "coordinator"),
+            "worker_id": "coordinator",
+        }
+        failed = 0
+
+        for manifest_path in list(self._iter_task_manifests()):
+            task_manifest = read_json_object(manifest_path)
+            paths = self.task_paths(
+                int(task_manifest["document_index"]),
+                str(task_manifest["task_id"]),
+            )
+
+            if paths.terminal_marker.exists():
+                continue
+
+            lock_token = f"abort-{uuid.uuid4().hex}"
+            lock_check_epoch = now_epoch + self.configuration.lease_seconds + 1
+
+            if not self._acquire_publication_lock(
+                paths, lock_token, lock_check_epoch
+            ):
+                continue
+
+            try:
+                task = dict(task_manifest["task"])
+                output_folder = Path(str(task["output_folder"])).resolve()
+
+                claim_record = self._claim_record(paths)
+                claim_attempt = int(
+                    (claim_record or {}).get("attempt", 0) or 0
+                )
+
+                if self.result_is_successful(output_folder, task):
+                    terminal_status = "success"
+
+                    if claim_record:
+                        self._archive_claim(
+                            paths,
+                            claim_record,
+                            {
+                                **claim_record,
+                                "status": "success",
+                                "outcome": "coordinator_found_success",
+                                "completed_epoch": now_epoch,
+                            },
+                        )
+                else:
+                    terminal_status = "failed"
+
+                    if claim_record:
+                        self._archive_claim(
+                            paths,
+                            claim_record,
+                            {
+                                **claim_record,
+                                "status": "failed",
+                                "outcome": "coordinator_stopped",
+                                "completed_epoch": now_epoch,
+                                "error_type": "CoordinatorStop",
+                                "error": reason,
+                            },
+                        )
+
+                    failure = {
+                        "error_type": "CoordinatorStop",
+                        "error": reason,
+                        "attempt": claim_attempt,
+                        "max_attempts": self.configuration.max_attempts,
+                        "failed_epoch": now_epoch,
+                    }
+                    self._publish_failure_output(
+                        paths,
+                        task_manifest,
+                        failure,
+                        lock_token,
+                    )
+                    failed += 1
+
+                terminal = {
+                    "schema_version": QUEUE_SCHEMA_VERSION,
+                    "task_id": paths.task_id,
+                    "document_index": task_manifest["document_index"],
+                    "source_run_folder": task_manifest["source_run_folder"],
+                    "task_type": task["task_type"],
+                    "page_number": task["page_number"],
+                    "picture_number": task["picture_number"],
+                    "status": terminal_status,
+                    "attempt": claim_attempt,
+                    "completed_epoch": now_epoch,
+                    "output_folder": str(output_folder),
+                    **worker,
+                }
+
+                if terminal_status == "failed":
+                    terminal.update({"error_type": "CoordinatorStop", "error": reason})
+
+                self._write_terminal(paths, terminal)
+            finally:
+                self._release_publication_lock(paths, lock_token)
+
+        status = self.status()
+        status["new_terminal_failures"] = failed
+        return status
+
+    def status(self, now_epoch: int | None = None) -> dict[str, Any]:
+        """Return a consistent-enough read-only snapshot of queue state."""
+
+        now_epoch = now_epoch or epoch_now()
+        task_manifests = list(self._iter_task_manifests())
+        pending = list(self._iter_pending_markers())
+        claims = list(self._iter_claim_folders())
+        terminal_paths = list(self._iter_terminal_markers())
+        terminals = []
+
+        for path in terminal_paths:
+            try:
+                terminals.append(read_json_object(path))
+            except (json.JSONDecodeError, ValueError):
+                continue
+
+        active_claims = 0
+        expired_claims = 0
+
+        for claim_folder in claims:
+            task_id = claim_folder.name.removesuffix(".claim")
+
+            try:
+                paths = self.paths_for_task_id(task_id)
+                _, expired = self._claim_expiry(paths, now_epoch)
+            except (FileNotFoundError, ValueError):
+                expired = True
+
+            if expired:
+                expired_claims += 1
+            else:
+                active_claims += 1
+
+        task_ids = {path.parent.name.removesuffix(".task") for path in task_manifests}
+        terminal_ids = {
+            str(record.get("task_id")) for record in terminals if record.get("task_id")
+        }
+        production_complete = self.production_complete_path.is_file()
+        complete = bool(
+            production_complete
+            and task_ids == terminal_ids
+            and not pending
+            and not claims
+        )
+        return {
+            "schema_version": QUEUE_SCHEMA_VERSION,
+            "observed_epoch": now_epoch,
+            "production_complete": production_complete,
+            "stop_requested": self.stop_path.is_file(),
+            "task_count": len(task_ids),
+            "pending_tasks": len(pending),
+            "active_claims": active_claims,
+            "expired_claims": expired_claims,
+            "terminal_tasks": len(terminal_ids),
+            "successful_tasks": sum(
+                item.get("status") == "success" for item in terminals
+            ),
+            "failed_tasks": sum(
+                item.get("status") == "failed" for item in terminals
+            ),
+            "complete": complete,
+        }
+
+    def write_worker_record(
+        self,
+        worker_id: str,
+        record: dict[str, Any],
+    ) -> Path:
+        """Atomically update one worker lifecycle record."""
+
+        if not SAFE_IDENTIFIER.fullmatch(worker_id):
+            raise ValueError(f"Unsafe worker ID: {worker_id}")
+
+        path = self.root / "workers" / f"{worker_id}.json"
+        write_json_atomically(path, record)
+        return path
+
+
+class LeaseHeartbeat:
+    """Refresh one lease while model loading or inference is active."""
+
+    def __init__(self, queue: GpuTaskQueue, claim: TaskClaim) -> None:
+        self.queue = queue
+        self.claim = claim
+        self.interval = max(1, min(60, queue.configuration.lease_seconds // 3))
+        self.stop_event = threading.Event()
+        self.lost_claim = threading.Event()
+        self.thread = threading.Thread(
+            target=self._run,
+            name=f"lease-{claim.task_id}",
+            daemon=True,
+        )
+
+    def _run(self) -> None:
+        while not self.stop_event.wait(self.interval):
+            try:
+                if not self.queue.refresh_lease(self.claim):
+                    self.lost_claim.set()
+                    return
+            except Exception:
+                self.lost_claim.set()
+                return
+
+    def __enter__(self) -> "LeaseHeartbeat":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.stop_event.set()
+        self.thread.join(timeout=max(2, self.interval + 1))
+
+
+def worker_process(args: argparse.Namespace) -> int:
+    """Run one persistent GPU allocation until its queue work is done."""
+
+    queue = GpuTaskQueue.open(args.queue_root)
+    pipeline = load_pipeline_module()
+    allocated_epoch = epoch_now()
+    worker_record: dict[str, Any] = {
+        "schema_version": QUEUE_SCHEMA_VERSION,
+        "worker_id": args.worker_id,
+        "cluster": args.cluster,
+        "gpu_target": args.gpu_target,
+        "slurm_job_id": args.slurm_job_id,
+        "slurm_array_task_id": args.slurm_array_task_id,
+        "allocated_epoch": allocated_epoch,
+        "model_id": args.model_id,
+        "model_load_seconds": None,
+        "first_claim_epoch": None,
+        "last_task_epoch": None,
+        "claims": 0,
+        "task_successes": 0,
+        "task_failures": 0,
+        "retryable_failures": 0,
+        "recovered_stale_claims": 0,
+        "status": "running",
+    }
+    queue.write_worker_record(args.worker_id, worker_record)
+    stop_requested = threading.Event()
+
+    def handle_signal(signum: int, _frame: object) -> None:
+        worker_record["received_signal"] = signum
+        stop_requested.set()
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    runtime: dict[str, Any] | None = None
+    document_detection_cache: dict[Path, dict[str, Any]] = {}
+    empty_since: int | None = None
+    exit_reason = "unknown"
+    worker_identity = {
+        "cluster": args.cluster,
+        "gpu_target": args.gpu_target,
+        "slurm_job_id": args.slurm_job_id,
+        "worker_id": args.worker_id,
+    }
+
+    try:
+        while True:
+            now_epoch = epoch_now()
+
+            if stop_requested.is_set() or queue.stop_path.is_file():
+                exit_reason = "stop_requested"
+                break
+
+            if now_epoch >= args.worker_deadline_epoch:
+                exit_reason = "worker_deadline"
+                break
+
+            if worker_record["claims"] >= args.max_tasks:
+                exit_reason = "max_tasks"
+                break
+
+            recovered = queue.recover_expired_claims(
+                worker_identity,
+                now_epoch,
+            )
+            worker_record["recovered_stale_claims"] += recovered
+            claim = queue.claim_next_task(
+                args.cluster,
+                args.gpu_target,
+                args.slurm_job_id,
+                args.worker_id,
+                now_epoch,
+                recover_before_claim=False,
+            )
+
+            if claim is None:
+                if queue.reconcile_orphaned_tasks(
+                    worker_identity, now_epoch
+                ):
+                    continue
+
+                status = queue.status(now_epoch)
+
+                if status["complete"]:
+                    if empty_since is None:
+                        empty_since = now_epoch
+
+                    if now_epoch - empty_since >= args.idle_seconds:
+                        exit_reason = "queue_complete"
+                        break
+                else:
+                    empty_since = None
+
+                time.sleep(min(args.idle_seconds, 10))
+                continue
+
+            empty_since = None
+            worker_record["claims"] += 1
+            worker_record["first_claim_epoch"] = (
+                worker_record["first_claim_epoch"] or claim.claimed_epoch
+            )
+            queue.write_worker_record(args.worker_id, worker_record)
+            task_manifest = queue.claim_task_manifest(claim)
+            task = dict(task_manifest["task"])
+            output_folder = Path(str(task["output_folder"])).resolve()
+            temporary_output = output_folder.parent / (
+                f".{output_folder.name}.queue-{claim.owner_token}.partial"
+            )
+            attempt_started = time.perf_counter()
+            task_runtime: dict[str, Any] = {
+                "claim_wait_seconds": max(0, epoch_now() - claim.claimed_epoch),
+                "model_id": args.model_id,
+                "gpu_target": args.gpu_target,
+            }
+
+            try:
+                with LeaseHeartbeat(queue, claim) as heartbeat:
+                    if runtime is None:
+                        runtime = pipeline.load_granite_model(args.model_id)
+                        worker_record["model_load_seconds"] = round(
+                            float(runtime["model_load_seconds"]), 4
+                        )
+                        worker_record["model_loaded_epoch"] = epoch_now()
+                        queue.write_worker_record(args.worker_id, worker_record)
+
+                    task_runtime.update(
+                        {
+                            "model_snapshot": runtime["model_path"],
+                            "gpu": runtime["gpu"],
+                        }
+                    )
+
+                    if heartbeat.lost_claim.is_set():
+                        raise RuntimeError("Claim lease was lost during model loading")
+
+                    source_run = Path(
+                        str(task["source_run_folder"])
+                    ).resolve(strict=True)
+                    validated = pipeline.validate_granite_task(task, {source_run})
+                    worker_task = dict(validated)
+                    worker_task["output_folder"] = str(temporary_output)
+                    detection = document_detection_cache.get(source_run)
+
+                    if detection is None:
+                        markdown = (
+                            pipeline.read_optional_text(source_run / "document.md")
+                            or ""
+                        )
+                        detection = pipeline.detect_english_french_language(markdown)
+                        document_detection_cache[source_run] = detection
+
+                    metadata = pipeline.process_granite_picture_task(
+                        worker_task,
+                        source_run / "picture_tasks.jsonl",
+                        args.output_language,
+                        detection,
+                        runtime["model"],
+                        runtime["processor"],
+                        runtime["torch_module"],
+                        runtime["image_module"],
+                        args.model_id,
+                        runtime["model_path"],
+                        0.0,
+                    )
+
+                    if heartbeat.lost_claim.is_set():
+                        raise RuntimeError("Claim lease was lost during inference")
+
+                    metadata.update(
+                        {
+                            "queue_task_id": claim.task_id,
+                            "source_run_folder": str(source_run),
+                            "source_pdf": task_manifest.get("source_pdf"),
+                            "docling_picture_provenance": task_manifest.get(
+                                "docling_picture_provenance", {}
+                            ),
+                            "cluster": args.cluster,
+                            "gpu_target": args.gpu_target,
+                            "slurm_job_id": args.slurm_job_id,
+                            "slurm_array_task_id": args.slurm_array_task_id,
+                            "worker_id": args.worker_id,
+                            "attempt": claim.attempt,
+                            "claimed_epoch": claim.claimed_epoch,
+                            "completed_epoch": epoch_now(),
+                            "worker_model_load_seconds": worker_record[
+                                "model_load_seconds"
+                            ],
+                        }
+                    )
+                    pipeline.write_json(
+                        temporary_output / "granite_metadata.json", metadata
+                    )
+                    task_runtime.update(
+                        {
+                            "inference_seconds": float(
+                                metadata.get("inference_seconds", 0.0) or 0.0
+                            ),
+                            "gpu": metadata.get("gpu"),
+                        }
+                    )
+                    task_runtime["attempt_runtime_seconds"] = round(
+                        time.perf_counter() - attempt_started, 4
+                    )
+                    terminal = queue.complete_claim_success(
+                        claim, temporary_output, task_runtime
+                    )
+                    worker_record["task_successes"] += 1
+                    worker_record["last_task_epoch"] = terminal[
+                        "completed_epoch"
+                    ]
+            except Exception as error:
+                task_runtime["attempt_runtime_seconds"] = round(
+                    time.perf_counter() - attempt_started, 4
+                )
+
+                if temporary_output.is_dir():
+                    shutil.rmtree(temporary_output)
+
+                try:
+                    outcome = queue.complete_claim_failure(
+                        claim, error, task_runtime
+                    )
+
+                    if outcome.get("status") == "retry_pending":
+                        worker_record["retryable_failures"] += 1
+                    else:
+                        worker_record["task_failures"] += 1
+                except Exception as completion_error:
+                    worker_record["task_failures"] += 1
+                    worker_record["last_completion_error"] = {
+                        "error_type": type(completion_error).__name__,
+                        "error": str(completion_error),
+                    }
+
+                worker_record["last_error"] = {
+                    "task_id": claim.task_id,
+                    "error_type": type(error).__name__,
+                    "error": str(error),
+                    "traceback": traceback.format_exc(limit=8),
+                }
+                worker_record["last_task_epoch"] = epoch_now()
+
+                if runtime is None:
+                    time.sleep(min(args.idle_seconds, 10))
+
+            queue.write_worker_record(args.worker_id, worker_record)
+    finally:
+        ended_epoch = epoch_now()
+        worker_record.update(
+            {
+                "status": (
+                    "failed" if exit_reason == "unknown" else "stopped"
+                ),
+                "exit_reason": exit_reason,
+                "ended_epoch": ended_epoch,
+                "allocation_lifetime_seconds": max(
+                    0, ended_epoch - allocated_epoch
+                ),
+            }
+        )
+        queue.write_worker_record(args.worker_id, worker_record)
+
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the queue management command-line interface."""
+
+    parser = argparse.ArgumentParser(
+        description="Manage a lease-protected shared Granite task queue."
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    initialize = subparsers.add_parser("initialize")
+    initialize.add_argument("--queue-root", type=Path, required=True)
+    initialize.add_argument("--experiment-root", type=Path, required=True)
+    initialize.add_argument("--trusted-output-root", type=Path, required=True)
+    initialize.add_argument("--run-prefix", required=True)
+    initialize.add_argument("--expected-producers", type=int, required=True)
+    initialize.add_argument("--max-attempts", type=int, required=True)
+    initialize.add_argument("--lease-seconds", type=int, required=True)
+    initialize.add_argument(
+        "--batch-documents", type=int, default=DEFAULT_BATCH_DOCUMENTS
+    )
+
+    publish = subparsers.add_parser("publish-document")
+    publish.add_argument("--queue-root", type=Path, required=True)
+    publish.add_argument("--document-index", type=int, required=True)
+    publish.add_argument("--run-folder", type=Path, required=True)
+    publish.add_argument("--run-folder-list", type=Path, required=True)
+    publish.add_argument("--cluster", required=True)
+    publish.add_argument("--slurm-job-id", required=True)
+    publish.add_argument("--worker-id", required=True)
+
+    producer_failure = subparsers.add_parser("producer-failed")
+    producer_failure.add_argument("--queue-root", type=Path, required=True)
+    producer_failure.add_argument("--document-index", type=int, required=True)
+    producer_failure.add_argument("--run-folder", type=Path)
+    producer_failure.add_argument("--error", required=True)
+    producer_failure.add_argument("--cluster", required=True)
+    producer_failure.add_argument("--slurm-job-id", required=True)
+    producer_failure.add_argument("--worker-id", required=True)
+
+    production_complete = subparsers.add_parser("production-complete")
+    production_complete.add_argument("--queue-root", type=Path, required=True)
+    production_complete.add_argument(
+        "--missing-reason", default="missing_producer_status"
+    )
+
+    status = subparsers.add_parser("status")
+    status.add_argument("--queue-root", type=Path, required=True)
+    status.add_argument("--complete-only", action="store_true")
+    status.add_argument("--summary-line", action="store_true")
+
+    stop = subparsers.add_parser("stop")
+    stop.add_argument("--queue-root", type=Path, required=True)
+    stop.add_argument("--reason", required=True)
+
+    fail_open = subparsers.add_parser("fail-open-tasks")
+    fail_open.add_argument("--queue-root", type=Path, required=True)
+    fail_open.add_argument("--reason", required=True)
+
+    worker = subparsers.add_parser("worker")
+    worker.add_argument("--queue-root", type=Path, required=True)
+    worker.add_argument("--cluster", required=True)
+    worker.add_argument("--gpu-target", choices=("v100", "a100"), required=True)
+    worker.add_argument("--slurm-job-id", required=True)
+    worker.add_argument("--slurm-array-task-id", required=True)
+    worker.add_argument("--worker-id", required=True)
+    worker.add_argument("--max-tasks", type=int, required=True)
+    worker.add_argument("--idle-seconds", type=int, required=True)
+    worker.add_argument("--worker-deadline-epoch", type=int, required=True)
+    worker.add_argument("--model-id", default="ibm-granite/granite-vision-4.1-4b")
+    worker.add_argument(
+        "--output-language", choices=("auto", "en", "fr"), default="auto"
+    )
+    return parser
+
+
+def main() -> None:
+    """Dispatch one queue management command."""
+
+    args = build_parser().parse_args()
+
+    if args.command == "initialize":
+        queue = GpuTaskQueue.initialize(
+            args.queue_root,
+            args.experiment_root,
+            args.trusted_output_root,
+            args.run_prefix,
+            args.expected_producers,
+            args.max_attempts,
+            args.lease_seconds,
+            args.batch_documents,
+        )
+        print(json.dumps(queue.status(), ensure_ascii=False, indent=2))
+        return
+
+    queue = GpuTaskQueue.open(args.queue_root)
+
+    if args.command == "publish-document":
+        producer = {
+            "cluster": args.cluster,
+            "slurm_job_id": args.slurm_job_id,
+            "worker_id": args.worker_id,
+        }
+
+        try:
+            result = queue.publish_document(
+                args.document_index,
+                args.run_folder,
+                args.run_folder_list,
+                producer,
+            )
+        except Exception as error:
+            queue.record_producer_failure(
+                args.document_index,
+                args.run_folder,
+                f"{type(error).__name__}: {error}",
+                producer,
+            )
+            raise
+
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == "producer-failed":
+        result = queue.record_producer_failure(
+            args.document_index,
+            args.run_folder,
+            args.error,
+            {
+                "cluster": args.cluster,
+                "slurm_job_id": args.slurm_job_id,
+                "worker_id": args.worker_id,
+            },
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == "production-complete":
+        result = queue.mark_production_complete(args.missing_reason)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == "status":
+        result = queue.status()
+
+        if args.summary_line:
+            print(
+                "tasks={task_count} pending={pending_tasks} "
+                "active={active_claims} expired={expired_claims} "
+                "terminal={terminal_tasks} success={successful_tasks} "
+                "failed={failed_tasks} production_complete={production_complete}"
+                .format(**result)
+            )
+        elif not args.complete_only:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+
+        if args.complete_only and not result["complete"]:
+            raise SystemExit(3)
+    elif args.command == "stop":
+        print(json.dumps(queue.request_stop(args.reason), indent=2))
+    elif args.command == "fail-open-tasks":
+        print(
+            json.dumps(
+                queue.fail_open_tasks(args.reason),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    elif args.command == "worker":
+        for name in ("max_tasks", "idle_seconds"):
+            if getattr(args, name) < 1:
+                raise ValueError(f"{name} must be at least 1")
+
+        raise SystemExit(worker_process(args))
+
+
+if __name__ == "__main__":
+    main()

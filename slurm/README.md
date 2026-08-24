@@ -99,10 +99,66 @@ bash slurm/scale-experiment/submit_multicluster_experiment.sh
 ```
 
 Cross-cluster SLURM dependencies are not assumed. CPU, GPU, and finalization
-workers write atomic status files under the experiment root. The coordinator
-waits for those markers, sends Granite shards to GPSC5 V100 and GPSC7 A100
-workers in the 12:48 hardware ratio, then distributes finalization across all
-four CPU clusters.
+workers coordinate through atomic files under the experiment root. The
+coordinator submits persistent Granite worker pools to GPSC5 V100 and GPSC7
+A100 as soon as it starts. Each CPU task publishes its Docling picture tasks
+into one shared queue immediately after that document finishes extraction.
+GPU workers claim available tasks while later CPU tasks continue running, so
+the CPU stage is no longer a barrier before Granite processing.
+
+The default pool and queue settings can be changed for a new experiment:
+
+```bash
+V100_WORKERS=12 \
+A100_WORKERS=48 \
+GPU_TASK_MAX_ATTEMPTS=3 \
+GPU_CLAIM_LEASE_SECONDS=900 \
+GPU_WORKER_IDLE_SECONDS=30 \
+GPU_WORKER_MAX_TASKS=1000 \
+PDF_ROOT="$PWD/local-data/warc-pdfs-20k/pdfs" \
+SOURCE_PDF_LIST="$MANIFEST_ROOT/picture_scale_100_v2_records.txt" \
+RUN_PREFIX="multicluster_100_shared_queue_v1" \
+bash slurm/scale-experiment/submit_multicluster_experiment.sh
+```
+
+`V100_WORKERS=0` or `A100_WORKERS=0` disables that pool for a one-cluster
+drain test. At least one pool must be requested. Worker count is independent
+of task count. Each allocated worker loads Granite once and claims up to
+`GPU_WORKER_MAX_TASKS` during its allocation.
+
+The queue uses atomic claim directories, renewable leases, bounded attempts,
+and task-specific publication locks. A crashed or preempted worker leaves a
+claim that another worker can recover after its lease expires. Results are
+written to temporary directories beneath each run's `charts/` folder and
+renamed into place only after validation. The terminal success marker is
+written last. A valid published success takes precedence over an expired
+claim.
+
+Queue state is divided into bounded document batches:
+
+```text
+outputs/scale-manifests/<run-prefix>/gpu-queue/
+  ready-batches/
+  batches/batch-000000/
+    tasks/
+    pending/
+    claims/
+    attempts/
+    terminal/
+```
+
+Workers do not interpret an initially empty queue as completion. They stop
+only after `cpu_production_complete.json` exists and every published task is
+terminal, or after the coordinator writes a stop marker. Once the queue is
+terminal, the coordinator cancels only the exact GPU pool job IDs recorded in
+`job_ids.tsv`, waits for those jobs to leave `squeue`, and submits
+finalization across all four CPU clusters.
+
+If one GPU pool submission fails, the other pool can drain the complete
+queue. If both submissions fail, or the queue reaches the coordinator
+deadline, open tasks receive explicit terminal failure metadata and the
+report is marked partial. Finalization still runs for successful CPU outputs
+so `finalize_successes` remains distinct from `pipeline_complete`.
 
 The coordinator uses one 28-hour deadline within its 30-hour allocation. At
 the deadline, missing markers are recorded as failures and a partial report is
@@ -117,9 +173,12 @@ outputs/scale-manifests/<run-prefix>/multicluster_documents.csv
 outputs/scale-manifests/<run-prefix>/multicluster_summary.json
 ```
 
-The summary separates original, valid, excluded, failed, and complete counts.
-It also reports cluster distribution, makespan, PDFs per hour, median runtime,
-and p95 runtime. Existing `picture_scale_100_v2_*` outputs are never reused or
+The summary separates original, valid, excluded, failed, finalized, and
+pipeline-complete document counts. It also reports actual task and attempt
+counts by cluster and GPU type, retries, recovered stale claims, worker
+submission failures, queue wait, allocation lifetime, model loading,
+inference, stage wall time, makespan, completed PDFs per hour, and completed
+pages per hour. Existing `picture_scale_100_v2_*` outputs are never reused or
 overwritten.
 
 ## Stage 1 CPU benchmark
