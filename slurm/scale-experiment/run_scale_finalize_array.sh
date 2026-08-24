@@ -18,30 +18,57 @@ umask 0077
 
 : "${PROJECT_ROOT:?PROJECT_ROOT was not supplied}"
 : "${RUN_FOLDER_LIST:?RUN_FOLDER_LIST was not supplied}"
-: "${ARRAY_OFFSET:?ARRAY_OFFSET was not supplied}"
+: "${FINALIZATION_QUEUE_ROOT:?FINALIZATION_QUEUE_ROOT was not supplied}"
+: "${INDEX_LIST:?INDEX_LIST was not supplied}"
+: "${RESERVATION_ID:?RESERVATION_ID was not supplied}"
+: "${FINAL_STATUS_FOLDER:?FINAL_STATUS_FOLDER was not supplied}"
+: "${FINAL_TIMING_FOLDER:?FINAL_TIMING_FOLDER was not supplied}"
 
 START_EPOCH="$(date +%s)"
+DOCUMENT_INDEX="$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$INDEX_LIST")"
 
-if [[ -n "${INDEX_LIST:-}" ]]; then
-    GLOBAL_INDEX="$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$INDEX_LIST")"
-
-    if [[ ! "$GLOBAL_INDEX" =~ ^[0-9]+$ ]]; then
-        echo "Missing global index for array task $SLURM_ARRAY_TASK_ID" >&2
-        exit 1
-    fi
-else
-    GLOBAL_INDEX=$((ARRAY_OFFSET + SLURM_ARRAY_TASK_ID))
+if [[ ! "$DOCUMENT_INDEX" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Missing document index for array task $SLURM_ARRAY_TASK_ID" >&2
+    exit 1
 fi
-LIST_INDEX=$((GLOBAL_INDEX + 1))
-RUN_FOLDER="$(sed -n "${LIST_INDEX}p" "$RUN_FOLDER_LIST")"
+
+RUN_FOLDER="$(sed -n "${DOCUMENT_INDEX}p" "$RUN_FOLDER_LIST")"
 
 if [[ -z "$RUN_FOLDER" ]]; then
-    echo "Missing run folder at line $LIST_INDEX" >&2
+    echo "Missing run folder at line $DOCUMENT_INDEX" >&2
     exit 1
 fi
 
 RUN_NAME="$(basename -- "$RUN_FOLDER")"
 export RUN_NAME
+
+QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/finalization_queue.py"
+WORKER_ID="${SLURM_CLUSTER_NAME:-unknown}-${SLURM_JOB_ID}-${SLURM_ARRAY_TASK_ID}"
+CLAIM_FOLDER="${SLURM_TMPDIR:-/tmp}/pdf-finalization-claims"
+CLAIM_FILE="$CLAIM_FOLDER/$WORKER_ID.json"
+OUTCOME_FILE="$CLAIM_FOLDER/$WORKER_ID.outcome"
+mkdir -m 700 -p "$CLAIM_FOLDER"
+
+set +e
+python3 "$QUEUE_SCRIPT" claim \
+    --queue-root "$FINALIZATION_QUEUE_ROOT" \
+    --document-index "$DOCUMENT_INDEX" \
+    --cluster "${SLURM_CLUSTER_NAME:-unknown}" \
+    --slurm-job-id "$SLURM_JOB_ID" \
+    --worker-id "$WORKER_ID" \
+    --claim-file "$CLAIM_FILE"
+claim_status=$?
+set -e
+
+if (( claim_status == 3 )); then
+    echo "Document $DOCUMENT_INDEX is already claimed or terminal."
+    exit 0
+fi
+
+if (( claim_status != 0 )); then
+    echo "Could not claim document $DOCUMENT_INDEX." >&2
+    exit "$claim_status"
+fi
 
 set +e
 bash "$PROJECT_ROOT/slurm/final/run_final_finalize.sh"
@@ -49,22 +76,48 @@ final_status=$?
 set -e
 
 status_value="failed"
+pipeline_complete="unknown"
 
 if (( final_status == 0 )); then
     status_value="success"
+
+    if grep -Eq '"pipeline_complete"[[:space:]]*:[[:space:]]*true' \
+        "$RUN_FOLDER/run_summary.json"; then
+        pipeline_complete="true"
+    else
+        pipeline_complete="false"
+    fi
 fi
 
-if [[ -n "${FINAL_STATUS_FOLDER:-}" && -n "${FINAL_TIMING_FOLDER:-}" ]]; then
+completion_command=(
+    python3
+    "$QUEUE_SCRIPT"
+    complete
+    --queue-root "$FINALIZATION_QUEUE_ROOT"
+    --claim-file "$CLAIM_FILE"
+    --status "$status_value"
+    --pipeline-complete "$pipeline_complete"
+    --outcome-file "$OUTCOME_FILE"
+)
+
+if (( final_status != 0 )); then
+    completion_command+=(--error "Finalization command exited with status $final_status")
+fi
+
+"${completion_command[@]}" > /dev/null
+outcome="$(<"$OUTCOME_FILE")"
+
+if [[ "$outcome" != "retry_pending" ]]; then
     END_EPOCH="$(date +%s)"
-    status_file="$(printf '%s/%06d.status' "$FINAL_STATUS_FOLDER" "$LIST_INDEX")"
-    timing_file="$(printf '%s/%06d.tsv' "$FINAL_TIMING_FOLDER" "$LIST_INDEX")"
+    status_file="$(printf '%s/%06d.status' "$FINAL_STATUS_FOLDER" "$DOCUMENT_INDEX")"
+    timing_file="$(printf '%s/%06d.tsv' "$FINAL_TIMING_FOLDER" "$DOCUMENT_INDEX")"
     temporary_status="${status_file}.tmp.${SLURM_JOB_ID}.${SLURM_ARRAY_TASK_ID}"
     temporary_timing="${timing_file}.tmp.${SLURM_JOB_ID}.${SLURM_ARRAY_TASK_ID}"
     printf '%s\n' "$status_value" > "$temporary_status"
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$LIST_INDEX" "${SLURM_CLUSTER_NAME:-unknown}" "${HOSTNAME:-unknown}" \
-        "$SLURM_JOB_ID" "$START_EPOCH" "$END_EPOCH" "$status_value" \
-        > "$temporary_timing"
+        "$DOCUMENT_INDEX" "${SLURM_CLUSTER_NAME:-unknown}" \
+        "${HOSTNAME:-unknown}" "$SLURM_JOB_ID" "$START_EPOCH" \
+        "$END_EPOCH" "$status_value" > "$temporary_timing"
     mv -- "$temporary_timing" "$timing_file"
     # Publish status last so it means the timing record is complete.
     mv -- "$temporary_status" "$status_file"

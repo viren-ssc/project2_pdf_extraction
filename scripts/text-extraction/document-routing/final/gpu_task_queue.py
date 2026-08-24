@@ -2343,6 +2343,63 @@ class GpuTaskQueue:
             "complete": complete,
         }
 
+    def document_status(self, document_index: int) -> dict[str, Any]:
+        """Return authoritative readiness inputs for one committed document."""
+
+        committed = self._read_committed_document_publication(document_index)
+
+        if committed is None:
+            return {
+                "document_index": document_index,
+                "publication_committed": False,
+                "gpu_terminal": False,
+            }
+
+        producer, _ = committed
+        terminals: list[dict[str, Any]] = []
+
+        for task_id in producer["task_ids"]:
+            paths = self.paths_for_task_id(task_id)
+
+            try:
+                terminal = read_json_object(paths.terminal_marker)
+            except (FileNotFoundError, OSError, json.JSONDecodeError):
+                continue
+
+            if terminal.get("task_id") == task_id and terminal.get("status") in {
+                "success",
+                "failed",
+            }:
+                terminals.append(terminal)
+
+        task_count = int(producer["task_count"])
+        successful = sum(item.get("status") == "success" for item in terminals)
+        failed = sum(item.get("status") == "failed" for item in terminals)
+        terminal_epochs = [
+            int(item["completed_epoch"])
+            for item in terminals
+            if item.get("completed_epoch") not in (None, "")
+        ]
+        return {
+            "document_index": document_index,
+            "publication_committed": True,
+            "publication_epoch": producer.get("published_epoch"),
+            "run_folder": producer["run_folder"],
+            "run_name": producer.get("run_name"),
+            "source_pdf": producer.get("source_pdf"),
+            "producer": producer.get("producer", {}),
+            "expected_gpu_tasks": task_count,
+            "successful_gpu_tasks": successful,
+            "terminally_failed_gpu_tasks": failed,
+            "terminal_gpu_tasks": len(terminals),
+            "gpu_terminal": len(terminals) == task_count,
+            "gpu_terminal_epoch": (
+                max(terminal_epochs)
+                if terminal_epochs
+                else producer.get("published_epoch") if task_count == 0 else None
+            ),
+        }
+
     def write_worker_record(
         self,
         worker_id: str,

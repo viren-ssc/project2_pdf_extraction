@@ -53,6 +53,11 @@ status_value="failed"
 
 write_shell_status() {
     end_epoch="$(date +%s)"
+
+    if [[ -f "$GPU_QUEUE_ROOT/expected-cleanup/$SLURM_JOB_ID" ]]; then
+        status_value="expected_cleanup"
+    fi
+
     status_file="$SHELL_STATUS_FOLDER/$WORKER_ID.tsv"
     temporary_status="${status_file}.tmp.${SLURM_JOB_ID}.${ARRAY_TASK_ID}"
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \

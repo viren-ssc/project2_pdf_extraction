@@ -807,8 +807,8 @@ class GpuTaskQueueTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "sm_70"):
             pipeline.validate_cuda_architecture(FakeTorch())
 
-    def test_scale_scripts_remove_the_cpu_to_gpu_barrier(self) -> None:
-        """Worker pools start early and CPU status follows task publication."""
+    def test_scale_scripts_stream_gpu_and_document_finalization(self) -> None:
+        """GPU and bounded finalization submission both start before barriers."""
 
         repository_root = SCRIPT_FOLDER.parents[3]
         coordinator = (
@@ -823,20 +823,42 @@ class GpuTaskQueueTests(unittest.TestCase):
             / "scale-experiment"
             / "run_scale_cpu_array.sh"
         ).read_text(encoding="utf-8")
+        gpu_worker = (
+            repository_root
+            / "slurm"
+            / "scale-experiment"
+            / "run_shared_gpu_worker.sh"
+        ).read_text(encoding="utf-8")
 
         first_pool_submission = coordinator.index(
             "submit_gpu_pool",
             coordinator.index("GPU_POOL_SUBMISSIONS=0"),
         )
-        cpu_wait = coordinator.index("CPU_TIMED_OUT=0")
+        coordination_loop = coordinator.index("while true", coordinator.index("CPU_CLOSED=0"))
+        readiness_reconciliation = coordinator.index(
+            '"$FINALIZATION_QUEUE_SCRIPT" reconcile'
+        )
+        bounded_submission = coordinator.index("plan-batch")
+        bounded_submission_call = coordinator.index(
+            "submit_ready_batches", coordination_loop
+        )
         queue_publication = cpu_worker.index("publish-document")
         cpu_status_publication = cpu_worker.index(
             'mv -- "$temporary_status" "$status_file"'
         )
 
-        self.assertLess(first_pool_submission, cpu_wait)
+        self.assertLess(first_pool_submission, coordination_loop)
+        self.assertGreater(readiness_reconciliation, coordination_loop)
+        self.assertLess(bounded_submission, coordination_loop)
+        self.assertGreater(bounded_submission_call, coordination_loop)
         self.assertLess(queue_publication, cpu_status_publication)
         self.assertIn("GPU_POOL_SUBMISSIONS == 0", coordinator)
+        self.assertIn("cancel_and_settle_jobs '^gpu_worker_'", coordinator)
+        self.assertIn("cancel_and_settle_jobs '^finalize_batch_'", coordinator)
+        cleanup_marker = coordinator.index('cleanup_file="$cleanup_folder/$job_id"')
+        exact_cancel = coordinator.index('scancel -M "$cluster" "$job_id"')
+        self.assertLess(cleanup_marker, exact_cancel)
+        self.assertIn('status_value="expected_cleanup"', gpu_worker)
         self.assertNotIn("build_picture_task_shards.py", coordinator)
 
 

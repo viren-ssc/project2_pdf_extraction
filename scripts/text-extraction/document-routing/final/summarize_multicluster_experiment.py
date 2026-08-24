@@ -363,7 +363,11 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
     successful_list = experiment_root / "successful_run_folders.txt"
     successful_folders = [
         Path(line).expanduser().resolve()
-        for line in successful_list.read_text(encoding="utf-8").splitlines()
+        for line in (
+            successful_list.read_text(encoding="utf-8").splitlines()
+            if successful_list.is_file()
+            else []
+        )
         if line.strip()
     ]
     successful_positions = {
@@ -374,6 +378,51 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
     cpu_statuses = read_status_folder(experiment_root / "cpu-status")
     final_statuses = read_status_folder(experiment_root / "final-status")
     queue_root = experiment_root / "gpu-queue"
+    finalization_queue_root = experiment_root / "finalize-queue"
+    streaming_finalization = finalization_queue_root.is_dir()
+    finalization_tasks = {
+        int(record["document_index"]): record
+        for record in read_json_records(list(
+            finalization_queue_root.glob("batches/batch-*/tasks/*.task/task.json")
+        ))
+        if record.get("document_index") not in (None, "")
+    }
+    finalization_terminals = {
+        int(record["document_index"]): record
+        for record in read_json_records(list(
+            finalization_queue_root.glob("batches/batch-*/terminal/*.json")
+        ))
+        if record.get("document_index") not in (None, "")
+    }
+    finalization_attempt_records = read_json_records(list(
+        finalization_queue_root.glob("batches/batch-*/attempts/*/*.json")
+    ))
+    finalization_attempts_by_document: dict[int, list[dict[str, Any]]] = (
+        defaultdict(list)
+    )
+
+    for attempt in finalization_attempt_records:
+        document_index = int(attempt.get("document_index", 0) or 0)
+
+        if document_index:
+            finalization_attempts_by_document[document_index].append(attempt)
+
+    finalization_submission_epoch: dict[int, int] = {}
+
+    for submission in read_json_records(list(
+        finalization_queue_root.glob("submissions/*/submission.json")
+    )):
+        submitted_epoch = submission.get("submission_epoch")
+
+        if submitted_epoch in (None, ""):
+            continue
+
+        for document_index in submission.get("document_indices", []):
+            index_value = int(document_index)
+            previous = finalization_submission_epoch.get(index_value)
+
+            if previous is None or int(submitted_epoch) < previous:
+                finalization_submission_epoch[index_value] = int(submitted_epoch)
     (
         task_manifests,
         committed_task_ids,
@@ -458,9 +507,22 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         manifest = optional_json(run_folder / "routing_manifest.json")
         run_summary = optional_json(run_folder / "run_summary.json")
         cpu = cpu_timings.get(index, {})
-        final_index = successful_positions.get(run_folder)
+        final_index = index if streaming_finalization else successful_positions.get(
+            run_folder
+        )
         final = final_timings.get(final_index or -1, {})
         final_end = final.get("ended_epoch")
+        cpu_end = cpu.get("ended_epoch")
+        final_started = final.get("started_epoch")
+        final_task = finalization_tasks.get(index, {})
+        final_terminal = finalization_terminals.get(index, {})
+        final_attempts = finalization_attempts_by_document.get(index, [])
+        readiness_epoch = final_task.get("readiness_epoch")
+        gpu_readiness_epoch = final_task.get("gpu_terminal_epoch")
+        submission_epoch = finalization_submission_epoch.get(index)
+        final_status = final_statuses.get(
+            final_index or -1, final.get("status", "missing")
+        )
         run_key = str(run_folder)
         run_task_ids = task_ids_by_run.get(run_key, [])
         run_terminals = terminals_by_run.get(run_key, [])
@@ -494,13 +556,32 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
             "cpu_job_id": cpu.get("job_id", ""),
             "cpu_status": cpu_statuses.get(index, cpu.get("status", "missing")),
             "cpu_runtime_seconds": cpu.get("runtime_seconds", ""),
+            "cpu_completion_epoch": cpu_end or "",
+            "gpu_readiness_epoch": gpu_readiness_epoch or "",
+            "finalization_ready_epoch": readiness_epoch or "",
+            "finalization_submission_epoch": submission_epoch or "",
             "final_cluster": final.get("cluster", ""),
             "final_node": final.get("node", ""),
             "final_job_id": final.get("job_id", ""),
-            "final_status": final_statuses.get(
-                final_index or -1, final.get("status", "missing")
-            ),
+            "final_status": final_status,
             "final_runtime_seconds": final.get("runtime_seconds", ""),
+            "finalization_start_epoch": final_started or "",
+            "finalization_end_epoch": final_end or "",
+            "finalization_queue_wait_seconds": (
+                max(0, int(final_started) - int(readiness_epoch))
+                if final_started and readiness_epoch
+                else ""
+            ),
+            "cpu_to_finalization_readiness_seconds": (
+                max(0, int(readiness_epoch) - int(cpu_end))
+                if readiness_epoch and cpu_end
+                else ""
+            ),
+            "cpu_to_finalization_completion_seconds": (
+                max(0, int(final_end) - int(cpu_end))
+                if final_end and cpu_end
+                else ""
+            ),
             "end_to_end_seconds": (
                 int(final_end) - args.submitted_epoch if final_end else ""
             ),
@@ -520,6 +601,21 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
             "gpu_targets": ";".join(gpu_targets),
             "gpu_last_terminal_epoch": (
                 max(gpu_terminal_epochs) if gpu_terminal_epochs else ""
+            ),
+            "finalization_readiness_reason": final_task.get(
+                "readiness_reason", ""
+            ),
+            "finalization_attempts": len(final_attempts),
+            "finalization_stale_claim_recoveries": sum(
+                attempt.get("outcome") == "stale_recovered"
+                for attempt in final_attempts
+            ),
+            "finalization_command_success": bool(
+                final_terminal.get("finalization_command_success", False)
+            ) if streaming_finalization else final_status == "success",
+            "finalized_with_terminal_gpu_failures": bool(
+                final_terminal.get("finalization_command_success")
+                and int(final_task.get("terminally_failed_gpu_tasks", 0) or 0) > 0
             ),
             "charts_detected": run_summary.get("charts_detected", ""),
             "charts_completed": run_summary.get("charts_completed", ""),
@@ -681,8 +777,42 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         if task_terminal_epochs and task_published_epochs
         else 0 if production_complete and not task_manifests else None
     )
+    global_gpu_completion_epoch = (
+        max(task_terminal_epochs)
+        if task_terminal_epochs
+        else production_complete.get("completed_epoch")
+    )
+    allocated_epochs = [
+        int(record["started_epoch"])
+        for record in gpu_allocation_records
+        if record.get("started_epoch") not in (None, "")
+    ]
+    first_gpu_allocation_epoch = min(allocated_epochs) if allocated_epochs else None
+    finalized_before_global_gpu_completion = sum(
+        row["finalization_end_epoch"] not in (None, "")
+        and global_gpu_completion_epoch not in (None, "")
+        and int(row["finalization_end_epoch"]) < int(global_gpu_completion_epoch)
+        for row in rows
+    )
+    zero_picture_without_gpu_allocation = sum(
+        row["gpu_tasks_published"] == 0
+        and row["finalization_start_epoch"] not in (None, "")
+        and (
+            first_gpu_allocation_epoch is None
+            or int(row["finalization_start_epoch"]) < first_gpu_allocation_epoch
+        )
+        for row in rows
+    )
+    expected_cleanup_workers = sum(
+        record.get("status") == "expected_cleanup"
+        for record in gpu_shell_statuses
+    )
+    failed_worker_exits = sum(
+        record.get("status") not in {"success", "expected_cleanup"}
+        for record in gpu_allocation_records
+    )
     summary = {
-        "report_schema_version": "2.0-shared-gpu-queue",
+        "report_schema_version": "3.0-streaming-finalization",
         "submitted_epoch": args.submitted_epoch,
         "original_records": args.original_records,
         "valid_pdfs": len(rows),
@@ -690,6 +820,26 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         "cpu_successes": sum(row["cpu_status"] == "success" for row in rows),
         "finalize_successes": sum(
             row["final_status"] == "success" for row in rows
+        ),
+        "finalization_command_successes": sum(
+            bool(row["finalization_command_success"]) for row in rows
+        ),
+        "finalization_command_failures": sum(
+            row["final_status"] == "failed" for row in rows
+        ),
+        "finalization_attempts": len(finalization_attempt_records),
+        "finalization_stale_claim_recoveries": sum(
+            record.get("outcome") == "stale_recovered"
+            for record in finalization_attempt_records
+        ),
+        "finalized_with_terminal_gpu_failures": sum(
+            bool(row["finalized_with_terminal_gpu_failures"]) for row in rows
+        ),
+        "documents_finalized_before_global_gpu_completion": (
+            finalized_before_global_gpu_completion
+        ),
+        "zero_picture_documents_finalized_before_gpu_allocation": (
+            zero_picture_without_gpu_allocation
         ),
         "pipeline_complete": completed,
         "pipeline_incomplete": len(rows) - completed,
@@ -781,6 +931,8 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         },
         "gpu_worker_allocations": len(gpu_allocation_records),
         "gpu_worker_process_records": len(gpu_workers),
+        "gpu_worker_expected_cleanup_count": expected_cleanup_workers,
+        "gpu_worker_failure_count": failed_worker_exits,
         "gpu_worker_job_exit_counts": dict(Counter(
             str(record["status"]) for record in gpu_shell_statuses
         )),
@@ -819,6 +971,21 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         "finalize_stage_wall_seconds": stage_wall_seconds(
             list(final_timings.values())
         ),
+        "cpu_to_finalization_readiness_seconds": metric_summary([
+            float(row["cpu_to_finalization_readiness_seconds"])
+            for row in rows
+            if row["cpu_to_finalization_readiness_seconds"] != ""
+        ]),
+        "finalization_queue_wait_seconds": metric_summary([
+            float(row["finalization_queue_wait_seconds"])
+            for row in rows
+            if row["finalization_queue_wait_seconds"] != ""
+        ]),
+        "cpu_to_finalization_completion_seconds": metric_summary([
+            float(row["cpu_to_finalization_completion_seconds"])
+            for row in rows
+            if row["cpu_to_finalization_completion_seconds"] != ""
+        ]),
         "makespan_seconds": makespan_seconds,
         "report_created_epoch": report_created_epoch,
         "partial_report": partial_report,
@@ -839,6 +1006,7 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         "end_to_end_p95_seconds": percentile(end_to_end, 0.95),
         "document_report": csv_path.name,
         "gpu_worker_submission_report": "gpu_worker_submissions.tsv",
+        "finalization_submission_report": "finalization_submissions.tsv",
     }
     summary_path = experiment_root / "multicluster_summary.json"
     summary_path.write_text(

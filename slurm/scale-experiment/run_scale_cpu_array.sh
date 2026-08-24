@@ -65,7 +65,6 @@ RUN_NAME="$(printf '%s_%06d_%s' "$RUN_PREFIX" "$SAMPLE_NUMBER" "$SAFE_STEM")"
 
 export PDF_PATH RUN_NAME
 export FAIL_IF_OUTPUT_EXISTS=1
-unset FORM_SCHEMA_PATH
 
 echo "Global index: $GLOBAL_INDEX"
 echo "PDF:          $PDF_NAME"
