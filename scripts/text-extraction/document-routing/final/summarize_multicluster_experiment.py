@@ -242,6 +242,114 @@ def optional_json(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def read_committed_task_manifests(
+    queue_root: Path,
+) -> tuple[list[dict[str, Any]], set[str], int]:
+    """Read the authoritative task set from committed document producers."""
+
+    publication_paths: dict[int, Path] = {}
+    publication_errors = 0
+
+    for path in sorted(
+        queue_root.glob(
+            "batches/batch-*/document-publications/*.json"
+        )
+    ):
+        try:
+            document_index = int(path.stem)
+        except ValueError:
+            continue
+
+        if document_index > 0:
+            publication_paths[document_index] = path
+
+    manifests: list[dict[str, Any]] = []
+    committed_task_ids: set[str] = set()
+
+    for producer_path in sorted((queue_root / "producers").glob("*.json")):
+        try:
+            producer = optional_json(producer_path)
+        except (OSError, json.JSONDecodeError):
+            publication_errors += 1
+            continue
+
+        if (
+            producer.get("status") != "success"
+            or producer.get("publication_state") != "committed"
+        ):
+            continue
+
+        try:
+            document_index = int(producer.get("document_index", 0) or 0)
+        except (TypeError, ValueError):
+            publication_errors += 1
+            continue
+
+        publication_path = publication_paths.get(document_index)
+
+        if publication_path is None:
+            publication_errors += 1
+            continue
+
+        try:
+            publication = optional_json(publication_path)
+        except (OSError, json.JSONDecodeError):
+            publication_errors += 1
+            continue
+
+        task_manifests = publication.get("task_manifests")
+        producer_task_ids = producer.get("task_ids")
+
+        if (
+            document_index < 1
+            or not isinstance(task_manifests, list)
+            or any(not isinstance(item, dict) for item in task_manifests)
+            or not isinstance(producer_task_ids, list)
+        ):
+            publication_errors += 1
+            continue
+
+        task_ids = [
+            str(manifest.get("task_id") or "")
+            for manifest in task_manifests
+        ]
+        publication_digest = publication.get("publication_digest")
+
+        try:
+            publication_document_index = int(
+                publication.get("document_index", 0) or 0
+            )
+            publication_task_count = int(publication.get("task_count", -1))
+            producer_task_count = int(producer.get("task_count", -1))
+        except (TypeError, ValueError):
+            publication_errors += 1
+            continue
+
+        if (
+            not all(task_ids)
+            or len(set(task_ids)) != len(task_ids)
+            or task_ids != producer_task_ids
+            or publication.get("task_ids") != task_ids
+            or publication_document_index != document_index
+            or publication_task_count != len(task_ids)
+            or producer_task_count != len(task_ids)
+            or not isinstance(publication_digest, str)
+            or publication_digest != producer.get("publication_digest")
+            or any(
+                manifest.get("source_run_folder") != producer.get("run_folder")
+                for manifest in task_manifests
+            )
+            or any(task_id in committed_task_ids for task_id in task_ids)
+        ):
+            publication_errors += 1
+            continue
+
+        manifests.extend(task_manifests)
+        committed_task_ids.update(task_ids)
+
+    return manifests, committed_task_ids, publication_errors
+
+
 def summarize(args: argparse.Namespace) -> dict[str, Any]:
     """Write per-document CSV and aggregate JSON reports."""
 
@@ -266,21 +374,36 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
     cpu_statuses = read_status_folder(experiment_root / "cpu-status")
     final_statuses = read_status_folder(experiment_root / "final-status")
     queue_root = experiment_root / "gpu-queue"
-    task_manifests = read_json_records(list(
-        queue_root.glob("batches/batch-*/tasks/*.task/task.json")
-    ))
-    gpu_terminals = read_json_records(list(
-        queue_root.glob("batches/batch-*/terminal/*.json")
-    ))
-    gpu_attempts = read_json_records(list(
-        queue_root.glob("batches/batch-*/attempts/*/attempt-*.json")
-    ))
-    gpu_pending_paths = list(
-        queue_root.glob("batches/batch-*/pending/*.pending")
-    )
-    gpu_claim_paths = list(
-        queue_root.glob("batches/batch-*/claims/*.claim")
-    )
+    (
+        task_manifests,
+        committed_task_ids,
+        gpu_publication_errors,
+    ) = read_committed_task_manifests(queue_root)
+    partial_report = bool(args.partial or gpu_publication_errors)
+    gpu_terminals = [
+        record
+        for record in read_json_records(list(
+            queue_root.glob("batches/batch-*/terminal/*.json")
+        ))
+        if str(record.get("task_id") or "") in committed_task_ids
+    ]
+    gpu_attempts = [
+        record
+        for record in read_json_records(list(
+            queue_root.glob("batches/batch-*/attempts/*/attempt-*.json")
+        ))
+        if str(record.get("task_id") or "") in committed_task_ids
+    ]
+    gpu_pending_paths = [
+        path
+        for path in queue_root.glob("batches/batch-*/pending/*.pending")
+        if path.name.removesuffix(".pending") in committed_task_ids
+    ]
+    gpu_claim_paths = [
+        path
+        for path in queue_root.glob("batches/batch-*/claims/*.claim")
+        if path.name.removesuffix(".claim") in committed_task_ids
+    ]
     gpu_workers = read_json_records(list((queue_root / "workers").glob("*.json")))
     gpu_shell_statuses = read_gpu_shell_statuses(
         queue_root / "worker-shell-status"
@@ -459,7 +582,7 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         for record in gpu_terminals
         if record.get("completed_epoch") not in (None, "")
     )
-    if args.partial or not timing_ends:
+    if partial_report or not timing_ends:
         timing_ends.append(report_created_epoch)
     last_end = max(timing_ends)
     makespan_seconds = max(0, last_end - args.submitted_epoch)
@@ -540,7 +663,7 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
     gpu_submission_epochs = [
         int(record["submitted_epoch"]) for record in gpu_submissions
     ]
-    if args.partial and len(gpu_terminals) < len(task_manifests):
+    if partial_report and len(gpu_terminals) < len(task_manifests):
         gpu_stage_end = report_created_epoch
     elif task_terminal_epochs:
         gpu_stage_end = max(task_terminal_epochs)
@@ -577,6 +700,7 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
             row["final_cluster"] for row in rows if row["final_cluster"]
         )),
         "gpu_tasks_published": len(task_manifests),
+        "gpu_publication_errors": gpu_publication_errors,
         "gpu_task_successes": sum(
             record.get("status") == "success" for record in gpu_terminals
         ),
@@ -587,6 +711,7 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         "gpu_active_claims": len(gpu_claim_paths),
         "gpu_queue_complete": bool(
             production_complete
+            and gpu_publication_errors == 0
             and len(task_manifests) == len(gpu_terminals)
             and not gpu_pending_paths
             and not gpu_claim_paths
@@ -696,7 +821,7 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         ),
         "makespan_seconds": makespan_seconds,
         "report_created_epoch": report_created_epoch,
-        "partial_report": args.partial,
+        "partial_report": partial_report,
         "completed_pdfs_per_hour": round(
             completed / (makespan_seconds / 3600), 4
         ) if makespan_seconds else None,

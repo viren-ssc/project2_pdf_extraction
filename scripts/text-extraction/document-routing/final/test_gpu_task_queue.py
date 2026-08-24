@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import multiprocessing
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import Any
@@ -369,6 +371,92 @@ class GpuTaskQueueTests(unittest.TestCase):
             }
             self.assertEqual(len(claimed), 3)
 
+    def test_success_and_failure_publication_are_serialized(self) -> None:
+        """A concurrent failure cannot overwrite a committed producer."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            queue, run_folder, _ = self.make_queue(root, publish=False)
+            run_list = root / "experiment" / "run_folders.txt"
+            producer = {
+                "cluster": "local",
+                "slurm_job_id": "cpu-1",
+                "worker_id": "cpu-1",
+            }
+            commit_started = threading.Event()
+            release_commit = threading.Event()
+            failure_done = threading.Event()
+            thread_errors: list[Exception] = []
+            failure_result: list[dict[str, Any]] = []
+            original_writer = QUEUE.write_json_atomically
+
+            def block_success_commit(
+                path: Path,
+                value: dict[str, Any],
+                **kwargs: Any,
+            ) -> None:
+                if (
+                    path == queue._producer_path(1)
+                    and value.get("status") == "success"
+                ):
+                    commit_started.set()
+
+                    if not release_commit.wait(timeout=5):
+                        raise TimeoutError("test did not release producer commit")
+
+                original_writer(path, value, **kwargs)
+
+            def publish_success() -> None:
+                try:
+                    queue.publish_document(
+                        1,
+                        run_folder,
+                        run_list,
+                        producer,
+                        published_epoch=90,
+                    )
+                except Exception as error:
+                    thread_errors.append(error)
+
+            def publish_failure() -> None:
+                try:
+                    failure_result.append(queue.record_producer_failure(
+                        1,
+                        run_folder,
+                        "synthetic concurrent failure",
+                        producer,
+                        failed_epoch=91,
+                    ))
+                except Exception as error:
+                    thread_errors.append(error)
+                finally:
+                    failure_done.set()
+
+            with mock.patch.object(
+                QUEUE,
+                "write_json_atomically",
+                side_effect=block_success_commit,
+            ):
+                success_thread = threading.Thread(target=publish_success)
+                failure_thread = threading.Thread(target=publish_failure)
+                success_thread.start()
+                self.assertTrue(commit_started.wait(timeout=5))
+                failure_thread.start()
+
+                # The failure writer must wait for the success transaction.
+                self.assertFalse(failure_done.wait(timeout=0.2))
+                release_commit.set()
+                success_thread.join(timeout=5)
+                failure_thread.join(timeout=5)
+
+            self.assertFalse(success_thread.is_alive())
+            self.assertFalse(failure_thread.is_alive())
+            self.assertEqual(thread_errors, [])
+            self.assertEqual(failure_result[0]["status"], "success")
+            committed = QUEUE.read_json_object(queue._producer_path(1))
+            self.assertEqual(committed["status"], "success")
+            self.assertEqual(committed["publication_state"], "committed")
+
     def test_heartbeat_recovers_after_one_transient_refresh_error(self) -> None:
         """One metadata error does not abandon a healthy inference claim."""
 
@@ -598,6 +686,69 @@ class GpuTaskQueueTests(unittest.TestCase):
             marker = queue.mark_production_complete(completed_epoch=101)
             self.assertEqual(marker["published_task_count"], 0)
             self.assertTrue(queue.status(now_epoch=101)["complete"])
+
+    def test_worker_initialization_failure_does_not_claim_tasks(self) -> None:
+        """An invalid GPU environment rejects the worker, not queue tasks."""
+
+        class FakeQueue:
+            def __init__(self, root: Path) -> None:
+                self.stop_path = root / "stop.json"
+                self.claim_calls = 0
+                self.records: list[dict[str, Any]] = []
+
+            def write_worker_record(
+                self, _worker_id: str, record: dict[str, Any]
+            ) -> None:
+                self.records.append(dict(record))
+
+            def claim_next_task(self, *_args: Any, **_kwargs: Any) -> None:
+                self.claim_calls += 1
+                return None
+
+        class FailingPipeline:
+            @staticmethod
+            def load_granite_model(_model_id: str) -> dict[str, Any]:
+                raise RuntimeError("unsupported allocated GPU")
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            queue = FakeQueue(root)
+            args = argparse.Namespace(
+                queue_root=root / "gpu-queue",
+                worker_id="gpsc5-v100-1-0",
+                cluster="gpsc5",
+                gpu_target="v100",
+                slurm_job_id="1",
+                slurm_array_task_id="0",
+                worker_deadline_epoch=QUEUE.epoch_now() + 300,
+                max_tasks=10,
+                idle_seconds=1,
+                model_id="synthetic/model",
+                output_language="auto",
+            )
+
+            with (
+                mock.patch.object(
+                    QUEUE.GpuTaskQueue, "open", return_value=queue
+                ),
+                mock.patch.object(
+                    QUEUE, "load_pipeline_module", return_value=FailingPipeline()
+                ),
+                mock.patch.object(QUEUE.signal, "signal"),
+            ):
+                result = QUEUE.worker_process(args)
+
+            self.assertEqual(result, 1)
+            self.assertEqual(queue.claim_calls, 0)
+            self.assertEqual(queue.records[-1]["status"], "failed")
+            self.assertEqual(
+                queue.records[-1]["exit_reason"],
+                "model_initialization_failed",
+            )
+            self.assertEqual(
+                queue.records[-1]["initialization_error"]["error_type"],
+                "RuntimeError",
+            )
 
     def test_cuda_validation_accepts_an_a100_only_pytorch_build(self) -> None:
         """An A100 worker does not require unused V100 kernels."""

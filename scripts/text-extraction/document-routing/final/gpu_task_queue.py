@@ -22,6 +22,7 @@ import threading
 import time
 import traceback
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -321,6 +322,15 @@ class GpuTaskQueue:
             / f"{document_index:06d}.json"
         )
 
+    def _document_lock_path(self, document_index: int) -> Path:
+        """Return the atomic mutation lock for one document producer."""
+
+        return (
+            self._ensure_batch(document_index)
+            / "document-locks"
+            / f"{document_index:06d}.lock"
+        )
+
     def _batch_number(self, document_index: int) -> int:
         if document_index < 1:
             raise ValueError("document_index must be positive")
@@ -341,6 +351,7 @@ class GpuTaskQueue:
         for folder_name in (
             "tasks",
             "document-publications",
+            "document-locks",
             "pending",
             "claims",
             "attempts",
@@ -350,6 +361,79 @@ class GpuTaskQueue:
             (batch_root / folder_name).mkdir(mode=0o700, exist_ok=True)
 
         return batch_root
+
+    @contextmanager
+    def _locked_document_publication(
+        self, document_index: int
+    ) -> Iterator[None]:
+        """Serialize success and failure records for one CPU producer."""
+
+        lock_path = self._document_lock_path(document_index)
+        owner_token = uuid.uuid4().hex
+        wait_deadline = time.monotonic() + min(
+            60, max(5, self.configuration.lease_seconds)
+        )
+
+        while True:
+            now_epoch = epoch_now()
+
+            if create_marker_directory(lock_path):
+                try:
+                    write_json_atomically(
+                        lock_path / "lock.json",
+                        {
+                            "document_index": document_index,
+                            "owner_token": owner_token,
+                            "acquired_epoch": now_epoch,
+                        },
+                    )
+                except Exception:
+                    remove_empty_directory(lock_path)
+                    raise
+
+                break
+
+            try:
+                lock_age = now_epoch - int(lock_path.stat().st_mtime)
+            except FileNotFoundError:
+                continue
+
+            if lock_age > self.configuration.lease_seconds:
+                stale_path = (
+                    self.root
+                    / "stale-publication-locks"
+                    / f"document-{document_index:06d}.{uuid.uuid4().hex}.lock"
+                )
+                moved_stale_lock = False
+
+                try:
+                    os.rename(lock_path, stale_path)
+                    moved_stale_lock = True
+                except (FileNotFoundError, FileExistsError, OSError):
+                    pass
+
+                if moved_stale_lock:
+                    continue
+
+            if time.monotonic() >= wait_deadline:
+                raise TimeoutError(
+                    f"Timed out waiting for document publication lock: "
+                    f"{document_index}"
+                )
+
+            time.sleep(0.05)
+
+        try:
+            yield
+        finally:
+            try:
+                lock = read_json_object(lock_path / "lock.json")
+            except (FileNotFoundError, OSError, json.JSONDecodeError, ValueError):
+                lock = {}
+
+            if lock.get("owner_token") == owner_token:
+                (lock_path / "lock.json").unlink(missing_ok=True)
+                remove_empty_directory(lock_path)
 
     def task_paths(self, document_index: int, task_id: str) -> TaskPaths:
         """Return all paths for a task, creating its bounded batch folders."""
@@ -876,50 +960,52 @@ class GpuTaskQueue:
             "published_epoch": published_epoch,
             "producer": producer,
         }
-        existing = self._read_committed_producer(document_index)
+        with self._locked_document_publication(document_index):
+            existing = self._read_committed_producer(document_index)
 
-        if existing is not None:
-            if (
-                existing.get("task_ids") != task_ids
-                or existing.get("publication_digest") != publication_digest
-                or existing.get("run_folder") != str(run_folder)
-            ):
-                raise ValueError(
-                    f"Committed document publication changed: {document_index}"
+            if existing is not None:
+                if (
+                    existing.get("task_ids") != task_ids
+                    or existing.get("publication_digest") != publication_digest
+                    or existing.get("run_folder") != str(run_folder)
+                ):
+                    raise ValueError(
+                        f"Committed document publication changed: "
+                        f"{document_index}"
+                    )
+
+                committed = self._read_committed_document_publication(
+                    document_index
                 )
 
-            committed = self._read_committed_document_publication(document_index)
+                if committed is None:
+                    raise RuntimeError(
+                        f"Committed publication disappeared: {document_index}"
+                    )
 
-            if committed is None:
-                raise RuntimeError(
-                    f"Committed publication disappeared: {document_index}"
+                committed_publication = committed[1]
+                result_record = existing
+            else:
+                # The complete task definition is durable before the producer
+                # record atomically commits it. Workers ignore publication files
+                # without that document-level success marker.
+                write_json_atomically(
+                    self._document_publication_path(document_index), publication
                 )
-
-            try:
-                self._activate_document_publication(committed[1])
-            except OSError:
-                # The document commit is durable. A worker will retry task
-                # materialization during orphan reconciliation.
-                pass
-
-            return existing
-
-        # The complete task definition is durable before the producer record
-        # atomically commits it. Workers ignore publication files without that
-        # document-level success marker.
-        write_json_atomically(
-            self._document_publication_path(document_index), publication
-        )
-        write_json_atomically(self._producer_path(document_index), producer_record)
+                write_json_atomically(
+                    self._producer_path(document_index), producer_record
+                )
+                committed_publication = publication
+                result_record = producer_record
 
         try:
-            self._activate_document_publication(publication)
+            self._activate_document_publication(committed_publication)
         except OSError:
             # Activation can be retried from the committed publication without
             # rerunning CPU extraction or exposing an incomplete task set.
             pass
 
-        return producer_record
+        return result_record
 
     def record_producer_failure(
         self,
@@ -947,13 +1033,15 @@ class GpuTaskQueue:
         }
         path = self._producer_path(document_index)
 
-        if path.is_file():
-            existing = read_json_object(path)
+        with self._locked_document_publication(document_index):
+            if path.is_file():
+                existing = read_json_object(path)
 
-            if existing.get("status") == "success":
-                return existing
+                if existing.get("status") == "success":
+                    return existing
 
-        write_json_atomically(path, record)
+            write_json_atomically(path, record)
+
         return record
 
     def mark_production_complete(
@@ -2384,7 +2472,7 @@ def worker_process(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
 
-    runtime: dict[str, Any] | None = None
+    runtime: dict[str, Any]
     document_detection_cache: dict[Path, dict[str, Any]] = {}
     empty_since: int | None = None
     exit_reason = "unknown"
@@ -2396,6 +2484,36 @@ def worker_process(args: argparse.Namespace) -> int:
     }
 
     try:
+        if stop_requested.is_set() or queue.stop_path.is_file():
+            exit_reason = "stop_requested"
+            return 0
+
+        if epoch_now() >= args.worker_deadline_epoch:
+            exit_reason = "worker_deadline"
+            return 0
+
+        model_load_started = time.perf_counter()
+
+        try:
+            runtime = pipeline.load_granite_model(args.model_id)
+        except Exception as error:
+            worker_record["model_load_seconds"] = round(
+                time.perf_counter() - model_load_started, 4
+            )
+            worker_record["initialization_error"] = {
+                "error_type": type(error).__name__,
+                "error": str(error),
+                "traceback": traceback.format_exc(limit=8),
+            }
+            exit_reason = "model_initialization_failed"
+            return 1
+
+        worker_record["model_load_seconds"] = round(
+            float(runtime["model_load_seconds"]), 4
+        )
+        worker_record["model_loaded_epoch"] = epoch_now()
+        queue.write_worker_record(args.worker_id, worker_record)
+
         while True:
             now_epoch = epoch_now()
 
@@ -2467,23 +2585,12 @@ def worker_process(args: argparse.Namespace) -> int:
 
             try:
                 with LeaseHeartbeat(queue, claim) as heartbeat:
-                    if runtime is None:
-                        runtime = pipeline.load_granite_model(args.model_id)
-                        worker_record["model_load_seconds"] = round(
-                            float(runtime["model_load_seconds"]), 4
-                        )
-                        worker_record["model_loaded_epoch"] = epoch_now()
-                        queue.write_worker_record(args.worker_id, worker_record)
-
                     task_runtime.update(
                         {
                             "model_snapshot": runtime["model_path"],
                             "gpu": runtime["gpu"],
                         }
                     )
-
-                    if heartbeat.lost_claim.is_set():
-                        raise RuntimeError("Claim lease was lost during model loading")
 
                     source_run = Path(
                         str(task["source_run_folder"])
@@ -2592,16 +2699,15 @@ def worker_process(args: argparse.Namespace) -> int:
                 }
                 worker_record["last_task_epoch"] = epoch_now()
 
-                if runtime is None:
-                    time.sleep(min(args.idle_seconds, 10))
-
             queue.write_worker_record(args.worker_id, worker_record)
     finally:
         ended_epoch = epoch_now()
         worker_record.update(
             {
                 "status": (
-                    "failed" if exit_reason == "unknown" else "stopped"
+                    "failed"
+                    if exit_reason in ("unknown", "model_initialization_failed")
+                    else "stopped"
                 ),
                 "exit_reason": exit_reason,
                 "ended_epoch": ended_epoch,
