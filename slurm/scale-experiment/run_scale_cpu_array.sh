@@ -21,6 +21,8 @@ set -euo pipefail
 : "${RUN_PREFIX:?RUN_PREFIX was not supplied}"
 : "${ARRAY_OFFSET:?ARRAY_OFFSET was not supplied}"
 : "${EXPERIMENT_ROOT:?EXPERIMENT_ROOT was not supplied}"
+: "${RUN_FOLDER_LIST:?RUN_FOLDER_LIST was not supplied}"
+: "${GPU_QUEUE_ROOT:?GPU_QUEUE_ROOT was not supplied}"
 
 START_EPOCH="$(date +%s)"
 
@@ -73,6 +75,48 @@ bash "$PROJECT_ROOT/slurm/final/run_final_cpu.sh"
 cpu_status=$?
 set -e
 
+QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
+RUN_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
+PRODUCER_ID="${SLURM_CLUSTER_NAME:-unknown}-${SLURM_JOB_ID}-${SLURM_ARRAY_TASK_ID}"
+
+if (( cpu_status == 0 )); then
+    set +e
+    python3 "$QUEUE_SCRIPT" publish-document \
+        --queue-root "$GPU_QUEUE_ROOT" \
+        --document-index "$SAMPLE_NUMBER" \
+        --run-folder "$RUN_FOLDER" \
+        --run-folder-list "$RUN_FOLDER_LIST" \
+        --cluster "${SLURM_CLUSTER_NAME:-unknown}" \
+        --slurm-job-id "$SLURM_JOB_ID" \
+        --worker-id "$PRODUCER_ID"
+    queue_status=$?
+    set -e
+
+    if (( queue_status != 0 )); then
+        echo "GPU task publication failed with status $queue_status." >&2
+        cpu_status=$queue_status
+    fi
+else
+    PRODUCER_FAILURE_COMMAND=(
+        python3
+        "$QUEUE_SCRIPT"
+        producer-failed
+        --queue-root "$GPU_QUEUE_ROOT"
+        --document-index "$SAMPLE_NUMBER"
+        --error "CPU extraction failed with status $cpu_status"
+        --cluster "${SLURM_CLUSTER_NAME:-unknown}"
+        --slurm-job-id "$SLURM_JOB_ID"
+        --worker-id "$PRODUCER_ID"
+    )
+
+    if [[ -d "$RUN_FOLDER" ]]; then
+        PRODUCER_FAILURE_COMMAND+=(--run-folder "$RUN_FOLDER")
+    fi
+
+    "${PRODUCER_FAILURE_COMMAND[@]}" || \
+        echo "Could not publish the CPU producer failure marker." >&2
+fi
+
 status_value="failed"
 
 if (( cpu_status == 0 )); then
@@ -98,5 +142,5 @@ fi
 mv -- "$temporary_status" "$status_file"
 
 if (( cpu_status != 0 )); then
-    echo "CPU extraction failed with status $cpu_status; coordination will continue." >&2
+    echo "CPU extraction or queue publication failed with status $cpu_status; coordination will continue." >&2
 fi

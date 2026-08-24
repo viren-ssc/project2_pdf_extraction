@@ -17,9 +17,10 @@ set -euo pipefail
 umask 0077
 
 for name in PROJECT_ROOT RUN_PREFIX NUM_PDFS ORIGINAL_RECORDS EXPERIMENT_ROOT \
-    RUN_FOLDER_LIST INDEX_FOLDER GPU_STATUS_FOLDER GPU_TIMING_FOLDER \
-    FINAL_STATUS_FOLDER FINAL_TIMING_FOLDER V100_WORKERS A100_WORKERS \
-    FINAL_CONCURRENCY POLL_SECONDS TIMEOUT_SECONDS SUBMITTED_EPOCH JOB_FILE
+    RUN_FOLDER_LIST INDEX_FOLDER GPU_QUEUE_ROOT FINAL_STATUS_FOLDER \
+    FINAL_TIMING_FOLDER V100_WORKERS A100_WORKERS GPU_WORKER_IDLE_SECONDS \
+    GPU_WORKER_MAX_TASKS FINAL_CONCURRENCY POLL_SECONDS TIMEOUT_SECONDS \
+    SUBMITTED_EPOCH JOB_FILE
 do
     if [[ -z "${!name:-}" ]]; then
         echo "$name was not supplied" >&2
@@ -28,14 +29,13 @@ do
 done
 
 CPU_STATUS_FOLDER="$EXPERIMENT_ROOT/cpu-status"
-SHARD_FOLDER="$EXPERIMENT_ROOT/shards"
 SUCCESSFUL_RUN_LIST="$EXPERIMENT_ROOT/successful_run_folders.txt"
 CPU_FAILURE_REPORT="$EXPERIMENT_ROOT/cpu_failures.tsv"
-GPU_FAILURE_REPORT="$EXPERIMENT_ROOT/gpu_failures.tsv"
 FINAL_FAILURE_REPORT="$EXPERIMENT_ROOT/final_failures.tsv"
-BUILDER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/build_picture_task_shards.py"
 SUMMARIZER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/summarize_multicluster_experiment.py"
-GPU_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_gpu_array.sh"
+QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
+GPU_WORKER_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_shared_gpu_worker.sh"
+GPU_SUBMISSION_REPORT="$EXPERIMENT_ROOT/gpu_worker_submissions.tsv"
 FINAL_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_finalize_array.sh"
 CLUSTERS=(gpsc5 gpsc6 gpsc7 gpsc8)
 COORDINATOR_STARTED="$(date +%s)"
@@ -50,10 +50,11 @@ wait_for_markers() {
     folder="$1"
     expected="$2"
     label="$3"
+    deadline="${4:-$DEADLINE_EPOCH}"
     while (( $(count_markers "$folder") < expected )); do
         now="$(date +%s)"
 
-        if (( now >= DEADLINE_EPOCH )); then
+        if (( now >= deadline )); then
             echo "Timed out waiting for $label markers in $folder" >&2
             return 1
         fi
@@ -150,6 +151,95 @@ write_summary() {
         "${partial_args[@]}"
 }
 
+submit_gpu_pool() {
+    cluster="$1"
+    gpu_target="$2"
+    workers="$3"
+    partition="$4"
+    account="$5"
+    container_comment="$6"
+
+    (( workers > 0 )) || return 0
+
+    worker_export="PROJECT_ROOT=$PROJECT_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,GPU_TARGET=$gpu_target,WORKER_CLUSTER=$cluster,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,HOME=$HOME,PATH=$PATH"
+    submission_epoch="$(date +%s)"
+    submit_command=(
+        sbatch
+        --parsable
+        "--clusters=$cluster"
+        "--partition=$partition"
+        "--account=$account"
+        "--job-name=pdf-shared-gpu-$cluster"
+        "--output=$PROJECT_ROOT/logs/scale-experiment/pdf-shared-gpu-$cluster-%A_%a.out"
+        "--error=$PROJECT_ROOT/logs/scale-experiment/pdf-shared-gpu-$cluster-%A_%a.err"
+        "--array=0-$((workers - 1))%${workers}"
+        "--export=$worker_export"
+    )
+
+    if [[ -n "$container_comment" ]]; then
+        submit_command+=("--comment=$container_comment")
+    fi
+
+    submit_command+=("$GPU_WORKER_SCRIPT")
+
+    if submission="$("${submit_command[@]}")"; then
+        job_id="$(record_job "gpu_worker_$gpu_target" "$cluster" "$submission")"
+        printf 'gpu_worker_%s\t%s\t%s\t%s\t%s\t%s\tsuccess\t\n' \
+            "$gpu_target" "$cluster" "$gpu_target" "$job_id" \
+            "$workers" "$submission_epoch" >> "$GPU_SUBMISSION_REPORT"
+        GPU_POOL_SUBMISSIONS=$((GPU_POOL_SUBMISSIONS + 1))
+        echo "Shared $gpu_target worker pool on $cluster: $job_id ($workers workers)"
+    else
+        printf 'gpu_worker_%s\t%s\t%s\t-\t%s\t%s\tfailed\tsbatch_failed\n' \
+            "$gpu_target" "$cluster" "$gpu_target" \
+            "$workers" "$submission_epoch" >> "$GPU_SUBMISSION_REPORT"
+        GPU_SUBMISSION_FAILURES=$((GPU_SUBMISSION_FAILURES + 1))
+        echo "Shared $gpu_target worker submission failed on $cluster." >&2
+    fi
+}
+
+for export_value in "$PROJECT_ROOT" "$GPU_QUEUE_ROOT" "$HOME" "$PATH"
+do
+    if [[ "$export_value" == *','* || "$export_value" == *$'\n'* ]]; then
+        echo "GPU worker export values cannot contain commas or newlines." >&2
+        exit 2
+    fi
+done
+
+JOB_FILE_READY="$EXPERIMENT_ROOT/job_ids_ready"
+JOB_FILE_READY_DEADLINE=$((COORDINATOR_STARTED + 300))
+
+while [[ ! -f "$JOB_FILE_READY" ]]
+do
+    if (( $(date +%s) >= JOB_FILE_READY_DEADLINE )); then
+        echo "Timed out waiting for the submitter to finish job_ids.tsv." >&2
+        exit 1
+    fi
+
+    sleep 1
+done
+
+printf 'stage\tcluster\tgpu_target\tjob_id\trequested_workers\tsubmitted_epoch\tstatus\terror\n' \
+    > "$GPU_SUBMISSION_REPORT"
+GPU_POOL_SUBMISSIONS=0
+GPU_SUBMISSION_FAILURES=0
+
+submit_gpu_pool \
+    gpsc5 \
+    v100 \
+    "$V100_WORKERS" \
+    gpu_v100 \
+    ssc_dsai__gpu_v100 \
+    ""
+submit_gpu_pool \
+    gpsc7 \
+    a100 \
+    "$A100_WORKERS" \
+    gpu_a100 \
+    ssc_dsai__gpu_a100 \
+    "image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
+chmod 0400 "$GPU_SUBMISSION_REPORT"
+
 CPU_TIMED_OUT=0
 if ! wait_for_markers "$CPU_STATUS_FOLDER" "$NUM_PDFS" "CPU"; then
     cancel_and_settle_jobs '^cpu$'
@@ -178,98 +268,86 @@ done < "$RUN_FOLDER_LIST"
 
 chmod 0400 "$SUCCESSFUL_RUN_LIST" "$CPU_FAILURE_REPORT"
 SUCCESSFUL_RUNS="$(awk 'NF {count += 1} END {print count + 0}' "$SUCCESSFUL_RUN_LIST")"
-TOTAL_GPU_WORKERS=$((V100_WORKERS + A100_WORKERS))
 
 if (( CPU_TIMED_OUT == 1 )); then
     PARTIAL_REPORT=1
-    write_summary
-    echo "CPU deadline reached; downstream stages were not submitted." >&2
-    exit 0
-fi
-
-python3 "$BUILDER" \
-    --output-root "$PROJECT_ROOT/outputs/final" \
-    --run-prefix "$RUN_PREFIX" \
-    --run-folder-list "$SUCCESSFUL_RUN_LIST" \
-    --experiment-root "$EXPERIMENT_ROOT" \
-    --shard-folder "$SHARD_FOLDER" \
-    --workers "$TOTAL_GPU_WORKERS"
-
-SHARD_COUNT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["shard_count"])' "$SHARD_FOLDER/shard_manifest.json")"
-GPU_COMMON="PROJECT_ROOT=$PROJECT_ROOT,SHARD_FOLDER=$SHARD_FOLDER,RUN_FOLDER_LIST=$SUCCESSFUL_RUN_LIST,GPU_STATUS_FOLDER=$GPU_STATUS_FOLDER,GPU_TIMING_FOLDER=$GPU_TIMING_FOLDER,HOME=$HOME,PATH=$PATH"
-
-for export_value in "$PROJECT_ROOT" "$SHARD_FOLDER" "$SUCCESSFUL_RUN_LIST" \
-    "$GPU_STATUS_FOLDER" "$GPU_TIMING_FOLDER" "$FINAL_STATUS_FOLDER" \
-    "$FINAL_TIMING_FOLDER" "$HOME" "$PATH"
-do
-    if [[ "$export_value" == *','* || "$export_value" == *$'\n'* ]]; then
-        echo "SLURM export values cannot contain commas or newlines." >&2
-        exit 2
-    fi
-done
-
-if (( SHARD_COUNT > 0 )); then
-    v100_shards=$(((SHARD_COUNT * V100_WORKERS + TOTAL_GPU_WORKERS - 1) / TOTAL_GPU_WORKERS))
-    (( v100_shards < SHARD_COUNT || SHARD_COUNT == 1 )) || v100_shards=$((SHARD_COUNT - 1))
-
-    if (( v100_shards > 0 )); then
-        if submission="$(sbatch --parsable --clusters=gpsc5 \
-            --partition=gpu_v100 --account=ssc_dsai__gpu_v100 \
-            --job-name=pdf-scale-gpu-gpsc5 \
-            --output="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-gpu-gpsc5-%A_%a.out" \
-            --error="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-gpu-gpsc5-%A_%a.err" \
-            --array="0-$((v100_shards - 1))%${V100_WORKERS}" \
-            --export="$GPU_COMMON" "$GPU_SCRIPT")"; then
-            record_job gpu_v100 gpsc5 "$submission" > /dev/null
-        else
-            echo "V100 submission failed; marking its shards failed." >&2
-            mark_missing_range_failed "$GPU_STATUS_FOLDER" 0 \
-                "$((v100_shards - 1))" 3
-        fi
-    fi
-
-    if (( v100_shards < SHARD_COUNT )); then
-        if submission="$(sbatch --parsable --clusters=gpsc7 \
-            --partition=gpu_a100 --account=ssc_dsai__gpu_a100 \
-            --job-name=pdf-scale-gpu-gpsc7 \
-            --output="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-gpu-gpsc7-%A_%a.out" \
-            --error="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-gpu-gpsc7-%A_%a.err" \
-            --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04" \
-            --array="$v100_shards-$((SHARD_COUNT - 1))%${A100_WORKERS}" \
-            --export="$GPU_COMMON" "$GPU_SCRIPT")"; then
-            record_job gpu_a100 gpsc7 "$submission" > /dev/null
-        else
-            echo "A100 submission failed; marking its shards failed." >&2
-            mark_missing_range_failed "$GPU_STATUS_FOLDER" "$v100_shards" \
-                "$((SHARD_COUNT - 1))" 3
-        fi
-    fi
-
-    GPU_TIMED_OUT=0
-    if ! wait_for_markers "$GPU_STATUS_FOLDER" "$SHARD_COUNT" "GPU"; then
-        cancel_and_settle_jobs '^gpu_'
-        mark_missing_range_failed "$GPU_STATUS_FOLDER" 0 \
-            "$((SHARD_COUNT - 1))" 3
-        GPU_TIMED_OUT=1
-    fi
+    production_reason="cpu_deadline_missing_producer_status"
 else
-    GPU_TIMED_OUT=0
+    production_reason="missing_producer_status"
 fi
 
-: > "$GPU_FAILURE_REPORT"
-for status_file in "$GPU_STATUS_FOLDER"/*.status
-do
-    [[ -f "$status_file" ]] || continue
-    status="$(<"$status_file")"
-    [[ "$status" == "success" ]] || printf '%s\t%s\n' \
-        "$(basename "$status_file")" "$status" >> "$GPU_FAILURE_REPORT"
-done
-chmod 0400 "$GPU_FAILURE_REPORT"
+python3 "$QUEUE_SCRIPT" production-complete \
+    --queue-root "$GPU_QUEUE_ROOT" \
+    --missing-reason "$production_reason"
 
-if (( GPU_TIMED_OUT == 1 )); then
+GPU_TIMED_OUT=0
+
+if (( GPU_POOL_SUBMISSIONS == 0 )); then
     PARTIAL_REPORT=1
+    python3 "$QUEUE_SCRIPT" stop \
+        --queue-root "$GPU_QUEUE_ROOT" \
+        --reason "all_gpu_worker_submissions_failed"
+    python3 "$QUEUE_SCRIPT" fail-open-tasks \
+        --queue-root "$GPU_QUEUE_ROOT" \
+        --reason "No GPU worker pool was submitted successfully"
+else
+    while ! python3 "$QUEUE_SCRIPT" status \
+        --queue-root "$GPU_QUEUE_ROOT" \
+        --complete-only
+    do
+        if (( $(date +%s) >= DEADLINE_EPOCH )); then
+            GPU_TIMED_OUT=1
+            PARTIAL_REPORT=1
+            python3 "$QUEUE_SCRIPT" stop \
+                --queue-root "$GPU_QUEUE_ROOT" \
+                --reason "coordinator_gpu_deadline"
+
+            GPU_WORKERS_SETTLED=1
+
+            if ! cancel_and_settle_jobs '^gpu_worker_'; then
+                GPU_WORKERS_SETTLED=0
+                echo "One or more GPU worker jobs could not be settled." >&2
+            fi
+
+            if (( GPU_WORKERS_SETTLED == 1 )); then
+                python3 "$QUEUE_SCRIPT" fail-open-tasks \
+                    --queue-root "$GPU_QUEUE_ROOT" \
+                    --reason "GPU queue did not finish before the coordinator deadline"
+            fi
+            break
+        fi
+
+        echo "Waiting for shared GPU queue: $(python3 "$QUEUE_SCRIPT" status \
+            --queue-root "$GPU_QUEUE_ROOT" --summary-line)"
+        sleep "$POLL_SECONDS"
+    done
+
+    if (( GPU_TIMED_OUT == 0 )); then
+        python3 "$QUEUE_SCRIPT" stop \
+            --queue-root "$GPU_QUEUE_ROOT" \
+            --reason "queue_complete"
+
+        if ! cancel_and_settle_jobs '^gpu_worker_'; then
+            PARTIAL_REPORT=1
+            echo "One or more completed GPU worker jobs could not be settled." >&2
+        fi
+    fi
+fi
+
+GPU_QUEUE_COMPLETE=1
+
+if ! python3 "$QUEUE_SCRIPT" status \
+    --queue-root "$GPU_QUEUE_ROOT" \
+    --complete-only
+then
+    GPU_QUEUE_COMPLETE=0
+    PARTIAL_REPORT=1
+    echo "GPU queue still has nonterminal tasks after worker shutdown." >&2
+fi
+
+if (( GPU_QUEUE_COMPLETE == 0 )); then
     write_summary
-    echo "GPU deadline reached; finalization was not submitted." >&2
+    echo "Finalization was not submitted because the GPU queue is nonterminal." >&2
     exit 0
 fi
 
@@ -308,7 +386,8 @@ do
 done
 
 if (( SUCCESSFUL_RUNS > 0 )); then
-    if ! wait_for_markers "$FINAL_STATUS_FOLDER" "$SUCCESSFUL_RUNS" "finalize"; then
+    if ! wait_for_markers "$FINAL_STATUS_FOLDER" "$SUCCESSFUL_RUNS" \
+        "finalize" "$SETTLE_DEADLINE_EPOCH"; then
         cancel_and_settle_jobs '^finalize$'
         mark_missing_range_failed "$FINAL_STATUS_FOLDER" 1 \
             "$SUCCESSFUL_RUNS" 6

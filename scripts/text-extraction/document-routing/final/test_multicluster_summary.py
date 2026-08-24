@@ -49,6 +49,50 @@ class MulticlusterSummaryTests(unittest.TestCase):
         )
         return experiment, run_folders
 
+    @staticmethod
+    def write_committed_publication(
+        queue_root: Path,
+        document_index: int,
+        run_folder: Path,
+        task_manifests: list[dict[str, object]],
+    ) -> None:
+        """Write one authoritative producer and document publication pair."""
+
+        batch_number = (document_index - 1) // 1000
+        publication_folder = (
+            queue_root
+            / "batches"
+            / f"batch-{batch_number:06d}"
+            / "document-publications"
+        )
+        publication_folder.mkdir(parents=True, exist_ok=True)
+        (queue_root / "producers").mkdir(exist_ok=True)
+        task_ids = [str(manifest["task_id"]) for manifest in task_manifests]
+        digest = f"{document_index:064x}"
+        publication = {
+            "document_index": document_index,
+            "run_folder": str(run_folder.resolve()),
+            "task_count": len(task_ids),
+            "task_ids": task_ids,
+            "publication_digest": digest,
+            "task_manifests": task_manifests,
+        }
+        producer = {
+            "document_index": document_index,
+            "run_folder": str(run_folder.resolve()),
+            "status": "success",
+            "publication_state": "committed",
+            "task_count": len(task_ids),
+            "task_ids": task_ids,
+            "publication_digest": digest,
+        }
+        (publication_folder / f"{document_index:06d}.json").write_text(
+            json.dumps(publication), encoding="utf-8"
+        )
+        (queue_root / "producers" / f"{document_index:06d}.json").write_text(
+            json.dumps(producer), encoding="utf-8"
+        )
+
     def test_all_cpu_failed_uses_cpu_makespan(self) -> None:
         """An all-failed run must not report a zero-second experiment."""
 
@@ -126,6 +170,286 @@ class MulticlusterSummaryTests(unittest.TestCase):
             self.assertEqual(rows[1]["final_status"], "success")
             self.assertEqual(rows[1]["final_cluster"], "gpsc8")
             self.assertEqual(rows[1]["end_to_end_seconds"], "40")
+
+    def test_shared_queue_metrics_use_tasks_attempts_and_workers(self) -> None:
+        """Dynamic reports count actual work instead of assigned shards."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            experiment, runs = self.make_experiment(root, 1)
+            (experiment / "successful_run_folders.txt").write_text(
+                f"{runs[0]}\n", encoding="utf-8"
+            )
+            (runs[0] / "run_summary.json").write_text(
+                json.dumps({"pipeline_complete": False, "pages": 4}),
+                encoding="utf-8",
+            )
+            (experiment / "cpu-status" / "000001.status").write_text(
+                "success\n", encoding="utf-8"
+            )
+            (experiment / "cpu-timing" / "000001.tsv").write_text(
+                "1\tgpsc5\tnode5\t10\t100\t120\tsuccess\n",
+                encoding="utf-8",
+            )
+            (experiment / "final-status" / "000001.status").write_text(
+                "success\n", encoding="utf-8"
+            )
+            (experiment / "final-timing" / "000001.tsv").write_text(
+                "1\tgpsc8\tnode8\t20\t190\t200\tsuccess\n",
+                encoding="utf-8",
+            )
+            queue_root = experiment / "gpu-queue"
+            batch = queue_root / "batches" / "batch-000000"
+            (batch / "terminal").mkdir(parents=True)
+            (batch / "attempts" / "task-a").mkdir(parents=True)
+            (batch / "attempts" / "task-b").mkdir(parents=True)
+            (batch / "attempts" / "task-stale").mkdir(parents=True)
+            (batch / "tasks" / "task-a.task").mkdir(parents=True)
+            (batch / "tasks" / "task-b.task").mkdir(parents=True)
+            (batch / "tasks" / "task-stale.task").mkdir(parents=True)
+            (batch / "pending").mkdir()
+            (batch / "claims").mkdir()
+            (batch / "pending" / "task-stale.pending").mkdir()
+            (batch / "claims" / "task-stale.claim").mkdir()
+            (queue_root / "workers").mkdir()
+            (queue_root / "worker-shell-status").mkdir()
+            (queue_root / "queue_metadata.json").write_text(
+                json.dumps({
+                    "max_attempts": 3,
+                    "lease_seconds": 900,
+                    "batch_documents": 1000,
+                }),
+                encoding="utf-8",
+            )
+            (queue_root / "cpu_production_complete.json").write_text(
+                json.dumps({"completed_epoch": 130}), encoding="utf-8"
+            )
+
+            authoritative_manifests = [
+                {
+                    "task_id": task_id,
+                    "source_run_folder": str(runs[0].resolve()),
+                    "published_epoch": published,
+                }
+                for task_id, published in (("task-a", 121), ("task-b", 122))
+            ]
+            self.write_committed_publication(
+                queue_root,
+                1,
+                runs[0],
+                authoritative_manifests,
+            )
+
+            for manifest in [
+                *authoritative_manifests,
+                {
+                    "task_id": "task-stale",
+                    "source_run_folder": str(runs[0].resolve()),
+                    "published_epoch": 123,
+                },
+            ]:
+                task_id = str(manifest["task_id"])
+                (batch / "tasks" / f"{task_id}.task" / "task.json").write_text(
+                    json.dumps(manifest),
+                    encoding="utf-8",
+                )
+
+            terminals = [
+                {
+                    "task_id": "task-a",
+                    "source_run_folder": str(runs[0].resolve()),
+                    "status": "success",
+                    "cluster": "gpsc7",
+                    "gpu_target": "a100",
+                    "completed_epoch": 160,
+                    "attempt_runtime_seconds": 30.0,
+                },
+                {
+                    "task_id": "task-b",
+                    "source_run_folder": str(runs[0].resolve()),
+                    "status": "failed",
+                    "cluster": "gpsc5",
+                    "gpu_target": "v100",
+                    "completed_epoch": 180,
+                    "attempt_runtime_seconds": 25.0,
+                },
+                {
+                    "task_id": "task-stale",
+                    "source_run_folder": str(runs[0].resolve()),
+                    "status": "success",
+                    "cluster": "gpsc7",
+                    "gpu_target": "a100",
+                    "completed_epoch": 181,
+                    "attempt_runtime_seconds": 1.0,
+                },
+            ]
+
+            for terminal in terminals:
+                (batch / "terminal" / f"{terminal['task_id']}.json").write_text(
+                    json.dumps(terminal), encoding="utf-8"
+                )
+
+            attempts = [
+                ("task-a", "attempt-0001-a.json", {
+                    "task_id": "task-a",
+                    "attempt": 1,
+                    "outcome": "success",
+                    "cluster": "gpsc7",
+                    "gpu_target": "a100",
+                    "inference_seconds": 20.0,
+                }),
+                ("task-b", "attempt-0001-b.json", {
+                    "task_id": "task-b",
+                    "attempt": 1,
+                    "outcome": "stale_recovered",
+                    "cluster": "gpsc5",
+                    "gpu_target": "v100",
+                }),
+                ("task-b", "attempt-0002-c.json", {
+                    "task_id": "task-b",
+                    "attempt": 2,
+                    "outcome": "failed_attempt",
+                    "cluster": "gpsc5",
+                    "gpu_target": "v100",
+                    "inference_seconds": 15.0,
+                }),
+                ("task-stale", "attempt-0001-stale.json", {
+                    "task_id": "task-stale",
+                    "attempt": 1,
+                    "outcome": "success",
+                    "cluster": "gpsc7",
+                    "gpu_target": "a100",
+                    "inference_seconds": 1.0,
+                }),
+            ]
+
+            for task_id, filename, attempt in attempts:
+                (batch / "attempts" / task_id / filename).write_text(
+                    json.dumps(attempt), encoding="utf-8"
+                )
+
+            workers = [
+                {
+                    "worker_id": "gpsc7-a100-1-0",
+                    "cluster": "gpsc7",
+                    "gpu_target": "a100",
+                    "allocated_epoch": 112,
+                    "allocation_lifetime_seconds": 70,
+                    "model_load_seconds": 8.0,
+                },
+                {
+                    "worker_id": "gpsc5-v100-2-0",
+                    "cluster": "gpsc5",
+                    "gpu_target": "v100",
+                    "allocated_epoch": 150,
+                    "allocation_lifetime_seconds": 40,
+                    "model_load_seconds": 10.0,
+                },
+            ]
+
+            for worker in workers:
+                (queue_root / "workers" / f"{worker['worker_id']}.json").write_text(
+                    json.dumps(worker), encoding="utf-8"
+                )
+
+            (queue_root / "worker-shell-status" / "a100.tsv").write_text(
+                "gpsc7-a100-1-0\tgpsc7\ta100\t1\t0\tnode7\t112\t182\tsuccess\n",
+                encoding="utf-8",
+            )
+            (queue_root / "worker-shell-status" / "v100.tsv").write_text(
+                "gpsc5-v100-2-0\tgpsc5\tv100\t2\t0\tnode5\t150\t190\tfailed\n",
+                encoding="utf-8",
+            )
+            (experiment / "gpu_worker_submissions.tsv").write_text(
+                "stage\tcluster\tgpu_target\tjob_id\trequested_workers\t"
+                "submitted_epoch\tstatus\terror\n"
+                "gpu_worker_a100\tgpsc7\ta100\t1\t2\t105\tsuccess\t\n"
+                "gpu_worker_v100\tgpsc5\tv100\t2\t1\t105\tsuccess\t\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(SUMMARY.time, "time", return_value=220):
+                result = SUMMARY.summarize(argparse.Namespace(
+                    experiment_root=experiment,
+                    run_folder_list=experiment / "run_folders.txt",
+                    original_records=1,
+                    submitted_epoch=100,
+                    partial=False,
+                ))
+
+            self.assertEqual(result["gpu_tasks_published"], 2)
+            self.assertEqual(result["gpu_publication_errors"], 0)
+            self.assertEqual(result["gpu_task_successes"], 1)
+            self.assertEqual(result["gpu_task_failures"], 1)
+            self.assertEqual(result["gpu_pending_tasks"], 0)
+            self.assertEqual(result["gpu_active_claims"], 0)
+            self.assertEqual(result["gpu_retry_count"], 1)
+            self.assertEqual(result["gpu_recovered_stale_claims"], 1)
+            self.assertEqual(
+                result["gpu_tasks_processed_by_gpu_target"],
+                {"a100": 1, "v100": 1},
+            )
+            self.assertEqual(
+                result["gpu_queue_wait_seconds_by_cluster"]["gpsc7"][
+                    "median_seconds"
+                ],
+                7.0,
+            )
+            self.assertEqual(
+                result["gpu_worker_job_exit_counts"],
+                {"success": 1, "failed": 1},
+            )
+
+    def test_committed_tasks_count_before_activation_finishes(self) -> None:
+        """Reporting uses the commit even when a task is not materialized yet."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            experiment, runs = self.make_experiment(root, 1)
+            (experiment / "successful_run_folders.txt").write_text(
+                f"{runs[0]}\n", encoding="utf-8"
+            )
+            queue_root = experiment / "gpu-queue"
+            batch = queue_root / "batches" / "batch-000000"
+            (batch / "tasks" / "task-a.task").mkdir(parents=True)
+            (batch / "pending" / "task-a.pending").mkdir(parents=True)
+            (queue_root / "cpu_production_complete.json").write_text(
+                json.dumps({"completed_epoch": 130}), encoding="utf-8"
+            )
+            manifests = [
+                {
+                    "task_id": task_id,
+                    "source_run_folder": str(runs[0].resolve()),
+                    "published_epoch": published_epoch,
+                }
+                for task_id, published_epoch in (
+                    ("task-a", 121),
+                    ("task-b", 122),
+                )
+            ]
+            self.write_committed_publication(
+                queue_root,
+                1,
+                runs[0],
+                manifests,
+            )
+            (batch / "tasks" / "task-a.task" / "task.json").write_text(
+                json.dumps(manifests[0]), encoding="utf-8"
+            )
+
+            with mock.patch.object(SUMMARY.time, "time", return_value=150):
+                result = SUMMARY.summarize(argparse.Namespace(
+                    experiment_root=experiment,
+                    run_folder_list=experiment / "run_folders.txt",
+                    original_records=1,
+                    submitted_epoch=100,
+                    partial=False,
+                ))
+
+            self.assertEqual(result["gpu_tasks_published"], 2)
+            self.assertEqual(result["gpu_pending_tasks"], 1)
+            self.assertEqual(result["gpu_publication_errors"], 0)
+            self.assertFalse(result["gpu_queue_complete"])
 
 
 if __name__ == "__main__":

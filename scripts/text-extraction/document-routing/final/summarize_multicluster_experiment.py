@@ -8,7 +8,7 @@ import json
 import math
 import statistics
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +68,156 @@ def read_status_folder(folder: Path) -> dict[int, str]:
     }
 
 
+def read_json_records(paths: list[Path]) -> list[dict[str, Any]]:
+    """Read valid JSON objects from a list of queue record paths."""
+
+    records: list[dict[str, Any]] = []
+
+    for path in sorted(paths):
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+
+        if isinstance(value, dict):
+            records.append(value)
+
+    return records
+
+
+def read_gpu_submissions(path: Path) -> list[dict[str, Any]]:
+    """Read GPU pool submission outcomes recorded by the coordinator."""
+
+    if not path.is_file():
+        return []
+
+    records = []
+
+    with path.open(encoding="utf-8", newline="") as source:
+        reader = csv.DictReader(source, delimiter="\t")
+
+        for row in reader:
+            try:
+                submitted_epoch = int(row.get("submitted_epoch", ""))
+                requested_workers = int(row.get("requested_workers", ""))
+            except ValueError:
+                continue
+
+            records.append({
+                **row,
+                "submitted_epoch": submitted_epoch,
+                "requested_workers": requested_workers,
+            })
+
+    return records
+
+
+def read_gpu_shell_statuses(folder: Path) -> list[dict[str, Any]]:
+    """Read persistent worker wrapper exit records."""
+
+    records = []
+
+    if not folder.is_dir():
+        return records
+
+    for path in sorted(folder.glob("*.tsv")):
+        fields = path.read_text(encoding="utf-8").strip().split("\t")
+
+        if len(fields) != 9:
+            continue
+
+        (
+            worker_id,
+            cluster,
+            gpu_target,
+            job_id,
+            array_task_id,
+            node,
+            started,
+            ended,
+            status,
+        ) = fields
+        records.append({
+            "worker_id": worker_id,
+            "cluster": cluster,
+            "gpu_target": gpu_target,
+            "job_id": job_id,
+            "array_task_id": array_task_id,
+            "node": node,
+            "started_epoch": int(started),
+            "ended_epoch": int(ended),
+            "runtime_seconds": int(ended) - int(started),
+            "status": status,
+        })
+
+    return records
+
+
+def metric_summary(values: list[float]) -> dict[str, float | int | None]:
+    """Summarize one timing metric without retaining every sample."""
+
+    if not values:
+        return {
+            "count": 0,
+            "total_seconds": 0.0,
+            "median_seconds": None,
+            "p95_seconds": None,
+            "max_seconds": None,
+        }
+
+    return {
+        "count": len(values),
+        "total_seconds": round(sum(values), 4),
+        "median_seconds": round(statistics.median(values), 4),
+        "p95_seconds": percentile(values, 0.95),
+        "max_seconds": round(max(values), 4),
+    }
+
+
+def grouped_metric_summary(
+    records: list[dict[str, Any]],
+    value_field: str,
+    group_field: str = "cluster",
+) -> dict[str, dict[str, float | int | None]]:
+    """Summarize a numeric field for each cluster or GPU target."""
+
+    grouped: dict[str, list[float]] = {}
+
+    for record in records:
+        group = str(record.get(group_field) or "")
+        value = record.get(value_field)
+
+        if not group or value in (None, ""):
+            continue
+
+        grouped.setdefault(group, []).append(float(value))
+
+    return {
+        group: metric_summary(values)
+        for group, values in sorted(grouped.items())
+    }
+
+
+def stage_wall_seconds(records: list[dict[str, Any]]) -> int | None:
+    """Return elapsed wall time from the first start to the last end."""
+
+    starts = [
+        int(record["started_epoch"])
+        for record in records
+        if record.get("started_epoch") not in (None, "")
+    ]
+    ends = [
+        int(record["ended_epoch"])
+        for record in records
+        if record.get("ended_epoch") not in (None, "")
+    ]
+
+    if not starts or not ends:
+        return None
+
+    return max(0, max(ends) - min(starts))
+
+
 def percentile(values: list[float], fraction: float) -> float | None:
     """Return a nearest-rank percentile for a small experiment."""
 
@@ -92,6 +242,114 @@ def optional_json(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def read_committed_task_manifests(
+    queue_root: Path,
+) -> tuple[list[dict[str, Any]], set[str], int]:
+    """Read the authoritative task set from committed document producers."""
+
+    publication_paths: dict[int, Path] = {}
+    publication_errors = 0
+
+    for path in sorted(
+        queue_root.glob(
+            "batches/batch-*/document-publications/*.json"
+        )
+    ):
+        try:
+            document_index = int(path.stem)
+        except ValueError:
+            continue
+
+        if document_index > 0:
+            publication_paths[document_index] = path
+
+    manifests: list[dict[str, Any]] = []
+    committed_task_ids: set[str] = set()
+
+    for producer_path in sorted((queue_root / "producers").glob("*.json")):
+        try:
+            producer = optional_json(producer_path)
+        except (OSError, json.JSONDecodeError):
+            publication_errors += 1
+            continue
+
+        if (
+            producer.get("status") != "success"
+            or producer.get("publication_state") != "committed"
+        ):
+            continue
+
+        try:
+            document_index = int(producer.get("document_index", 0) or 0)
+        except (TypeError, ValueError):
+            publication_errors += 1
+            continue
+
+        publication_path = publication_paths.get(document_index)
+
+        if publication_path is None:
+            publication_errors += 1
+            continue
+
+        try:
+            publication = optional_json(publication_path)
+        except (OSError, json.JSONDecodeError):
+            publication_errors += 1
+            continue
+
+        task_manifests = publication.get("task_manifests")
+        producer_task_ids = producer.get("task_ids")
+
+        if (
+            document_index < 1
+            or not isinstance(task_manifests, list)
+            or any(not isinstance(item, dict) for item in task_manifests)
+            or not isinstance(producer_task_ids, list)
+        ):
+            publication_errors += 1
+            continue
+
+        task_ids = [
+            str(manifest.get("task_id") or "")
+            for manifest in task_manifests
+        ]
+        publication_digest = publication.get("publication_digest")
+
+        try:
+            publication_document_index = int(
+                publication.get("document_index", 0) or 0
+            )
+            publication_task_count = int(publication.get("task_count", -1))
+            producer_task_count = int(producer.get("task_count", -1))
+        except (TypeError, ValueError):
+            publication_errors += 1
+            continue
+
+        if (
+            not all(task_ids)
+            or len(set(task_ids)) != len(task_ids)
+            or task_ids != producer_task_ids
+            or publication.get("task_ids") != task_ids
+            or publication_document_index != document_index
+            or publication_task_count != len(task_ids)
+            or producer_task_count != len(task_ids)
+            or not isinstance(publication_digest, str)
+            or publication_digest != producer.get("publication_digest")
+            or any(
+                manifest.get("source_run_folder") != producer.get("run_folder")
+                for manifest in task_manifests
+            )
+            or any(task_id in committed_task_ids for task_id in task_ids)
+        ):
+            publication_errors += 1
+            continue
+
+        manifests.extend(task_manifests)
+        committed_task_ids.update(task_ids)
+
+    return manifests, committed_task_ids, publication_errors
+
+
 def summarize(args: argparse.Namespace) -> dict[str, Any]:
     """Write per-document CSV and aggregate JSON reports."""
 
@@ -113,10 +371,87 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
     }
     cpu_timings = read_timing_folder(experiment_root / "cpu-timing")
     final_timings = read_timing_folder(experiment_root / "final-timing")
-    gpu_timings = read_timing_folder(experiment_root / "gpu-timing")
     cpu_statuses = read_status_folder(experiment_root / "cpu-status")
     final_statuses = read_status_folder(experiment_root / "final-status")
-    gpu_statuses = read_status_folder(experiment_root / "gpu-status")
+    queue_root = experiment_root / "gpu-queue"
+    (
+        task_manifests,
+        committed_task_ids,
+        gpu_publication_errors,
+    ) = read_committed_task_manifests(queue_root)
+    partial_report = bool(args.partial or gpu_publication_errors)
+    gpu_terminals = [
+        record
+        for record in read_json_records(list(
+            queue_root.glob("batches/batch-*/terminal/*.json")
+        ))
+        if str(record.get("task_id") or "") in committed_task_ids
+    ]
+    gpu_attempts = [
+        record
+        for record in read_json_records(list(
+            queue_root.glob("batches/batch-*/attempts/*/attempt-*.json")
+        ))
+        if str(record.get("task_id") or "") in committed_task_ids
+    ]
+    gpu_pending_paths = [
+        path
+        for path in queue_root.glob("batches/batch-*/pending/*.pending")
+        if path.name.removesuffix(".pending") in committed_task_ids
+    ]
+    gpu_claim_paths = [
+        path
+        for path in queue_root.glob("batches/batch-*/claims/*.claim")
+        if path.name.removesuffix(".claim") in committed_task_ids
+    ]
+    gpu_workers = read_json_records(list((queue_root / "workers").glob("*.json")))
+    gpu_shell_statuses = read_gpu_shell_statuses(
+        queue_root / "worker-shell-status"
+    )
+    gpu_allocation_records = list(gpu_shell_statuses)
+    shell_worker_ids = {
+        str(record.get("worker_id")) for record in gpu_shell_statuses
+    }
+
+    for worker in gpu_workers:
+        worker_id = str(worker.get("worker_id") or "")
+
+        if not worker_id or worker_id in shell_worker_ids:
+            continue
+
+        started = worker.get("allocated_epoch")
+        ended = worker.get("ended_epoch")
+        gpu_allocation_records.append({
+            **worker,
+            "started_epoch": started,
+            "ended_epoch": ended,
+            "runtime_seconds": (
+                int(ended) - int(started)
+                if started not in (None, "") and ended not in (None, "")
+                else worker.get("allocation_lifetime_seconds")
+            ),
+            "status": "missing_shell_exit",
+        })
+    gpu_submissions = read_gpu_submissions(
+        experiment_root / "gpu_worker_submissions.tsv"
+    )
+    task_ids_by_run: dict[str, list[str]] = defaultdict(list)
+    terminals_by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    attempts_by_task: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+    for manifest in task_manifests:
+        task_ids_by_run[str(manifest.get("source_run_folder") or "")].append(
+            str(manifest.get("task_id") or "")
+        )
+
+    for terminal in gpu_terminals:
+        terminals_by_run[
+            str(terminal.get("source_run_folder") or "")
+        ].append(terminal)
+
+    for attempt in gpu_attempts:
+        attempts_by_task[str(attempt.get("task_id") or "")].append(attempt)
+
     rows: list[dict[str, Any]] = []
 
     for index, run_folder in enumerate(run_folders, start=1):
@@ -126,6 +461,29 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         final_index = successful_positions.get(run_folder)
         final = final_timings.get(final_index or -1, {})
         final_end = final.get("ended_epoch")
+        run_key = str(run_folder)
+        run_task_ids = task_ids_by_run.get(run_key, [])
+        run_terminals = terminals_by_run.get(run_key, [])
+        run_attempts = [
+            attempt
+            for task_id in run_task_ids
+            for attempt in attempts_by_task.get(task_id, [])
+        ]
+        gpu_clusters = sorted({
+            str(record.get("cluster"))
+            for record in run_terminals
+            if record.get("cluster") not in (None, "", "coordinator")
+        })
+        gpu_targets = sorted({
+            str(record.get("gpu_target"))
+            for record in run_terminals
+            if record.get("gpu_target") not in (None, "", "none")
+        })
+        gpu_terminal_epochs = [
+            int(record["completed_epoch"])
+            for record in run_terminals
+            if record.get("completed_epoch") not in (None, "")
+        ]
         rows.append({
             "document_index": index,
             "run_name": run_folder.name,
@@ -145,6 +503,23 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
             "final_runtime_seconds": final.get("runtime_seconds", ""),
             "end_to_end_seconds": (
                 int(final_end) - args.submitted_epoch if final_end else ""
+            ),
+            "gpu_tasks_published": len(run_task_ids),
+            "gpu_task_successes": sum(
+                record.get("status") == "success" for record in run_terminals
+            ),
+            "gpu_task_failures": sum(
+                record.get("status") == "failed" for record in run_terminals
+            ),
+            "gpu_attempts": len(run_attempts),
+            "gpu_retries": sum(
+                int(record.get("attempt", 1) or 1) > 1
+                for record in run_attempts
+            ),
+            "gpu_clusters": ";".join(gpu_clusters),
+            "gpu_targets": ";".join(gpu_targets),
+            "gpu_last_terminal_epoch": (
+                max(gpu_terminal_epochs) if gpu_terminal_epochs else ""
             ),
             "charts_detected": run_summary.get("charts_detected", ""),
             "charts_completed": run_summary.get("charts_completed", ""),
@@ -185,18 +560,130 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         if row["end_to_end_seconds"] != ""
     ]
     completed = sum(bool(row["pipeline_complete"]) for row in rows)
-    all_timings = [
-        *cpu_timings.values(),
-        *gpu_timings.values(),
-        *final_timings.values(),
-    ]
+    completed_pages = sum(
+        int(row["pages"])
+        for row in rows
+        if row["pipeline_complete"]
+        and isinstance(row["pages"], (int, float))
+        and not isinstance(row["pages"], bool)
+    )
     report_created_epoch = int(time.time())
-    timing_ends = [record["ended_epoch"] for record in all_timings]
-    if args.partial or not timing_ends:
+    timing_ends = [
+        record["ended_epoch"]
+        for record in [*cpu_timings.values(), *final_timings.values()]
+    ]
+    timing_ends.extend(
+        int(record["ended_epoch"])
+        for record in gpu_allocation_records
+        if record.get("ended_epoch") not in (None, "")
+    )
+    timing_ends.extend(
+        int(record["completed_epoch"])
+        for record in gpu_terminals
+        if record.get("completed_epoch") not in (None, "")
+    )
+    if partial_report or not timing_ends:
         timing_ends.append(report_created_epoch)
     last_end = max(timing_ends)
     makespan_seconds = max(0, last_end - args.submitted_epoch)
+    queue_metadata = optional_json(queue_root / "queue_metadata.json")
+    production_complete = optional_json(
+        queue_root / "cpu_production_complete.json"
+    )
+    successful_submissions = [
+        record for record in gpu_submissions if record.get("status") == "success"
+    ]
+    submission_epoch_by_target = {
+        (str(record.get("cluster")), str(record.get("gpu_target"))): int(
+            record["submitted_epoch"]
+        )
+        for record in successful_submissions
+    }
+    worker_shell_metrics = []
+
+    for worker in gpu_allocation_records:
+        submitted = submission_epoch_by_target.get(
+            (str(worker.get("cluster")), str(worker.get("gpu_target")))
+        )
+        allocated = worker.get("started_epoch")
+        enriched = dict(worker)
+
+        if submitted is not None and allocated not in (None, ""):
+            enriched["queue_wait_seconds"] = max(
+                0, int(allocated) - submitted
+            )
+
+        worker_shell_metrics.append(enriched)
+
+    task_attempts_by_cluster = Counter(
+        str(record.get("cluster"))
+        for record in gpu_attempts
+        if record.get("cluster") not in (None, "", "coordinator")
+    )
+    task_attempts_by_target = Counter(
+        str(record.get("gpu_target"))
+        for record in gpu_attempts
+        if record.get("gpu_target") not in (None, "", "none")
+    )
+    worker_terminals = [
+        record
+        for record in gpu_terminals
+        if record.get("cluster") not in (None, "", "coordinator")
+    ]
+    successful_worker_terminals = [
+        record for record in worker_terminals if record.get("status") == "success"
+    ]
+    requested_workers_by_cluster = Counter()
+
+    for record in successful_submissions:
+        requested_workers_by_cluster[str(record["cluster"])] += int(
+            record.get("requested_workers", 0) or 0
+        )
+
+    allocated_workers_by_cluster = Counter(
+        str(record.get("cluster"))
+        for record in gpu_allocation_records
+        if record.get("cluster") not in (None, "")
+    )
+    task_runtimes = [
+        float(record["attempt_runtime_seconds"])
+        for record in gpu_terminals
+        if record.get("attempt_runtime_seconds") not in (None, "")
+    ]
+    task_published_epochs = [
+        int(record["published_epoch"])
+        for record in task_manifests
+        if record.get("published_epoch") not in (None, "")
+    ]
+    task_terminal_epochs = [
+        int(record["completed_epoch"])
+        for record in gpu_terminals
+        if record.get("completed_epoch") not in (None, "")
+    ]
+    gpu_submission_epochs = [
+        int(record["submitted_epoch"]) for record in gpu_submissions
+    ]
+    if partial_report and len(gpu_terminals) < len(task_manifests):
+        gpu_stage_end = report_created_epoch
+    elif task_terminal_epochs:
+        gpu_stage_end = max(task_terminal_epochs)
+    else:
+        gpu_stage_end = int(
+            production_complete.get("completed_epoch", report_created_epoch)
+        )
+    gpu_stage_wall = (
+        max(0, gpu_stage_end - min(gpu_submission_epochs))
+        if gpu_submission_epochs
+        else None
+    )
+    queue_processing_wall = (
+        max(0, max(task_terminal_epochs) - min(task_published_epochs))
+        if task_terminal_epochs and task_published_epochs
+        else 0 if production_complete and not task_manifests else None
+    )
     summary = {
+        "report_schema_version": "2.0-shared-gpu-queue",
+        "submitted_epoch": args.submitted_epoch,
         "original_records": args.original_records,
         "valid_pdfs": len(rows),
         "excluded_records": max(0, args.original_records - len(rows)),
@@ -212,17 +699,135 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         "final_cluster_counts": dict(Counter(
             row["final_cluster"] for row in rows if row["final_cluster"]
         )),
-        "gpu_shard_cluster_counts": dict(Counter(
-            record["cluster"] for record in gpu_timings.values()
+        "gpu_tasks_published": len(task_manifests),
+        "gpu_publication_errors": gpu_publication_errors,
+        "gpu_task_successes": sum(
+            record.get("status") == "success" for record in gpu_terminals
+        ),
+        "gpu_task_failures": sum(
+            record.get("status") == "failed" for record in gpu_terminals
+        ),
+        "gpu_pending_tasks": len(gpu_pending_paths),
+        "gpu_active_claims": len(gpu_claim_paths),
+        "gpu_queue_complete": bool(
+            production_complete
+            and gpu_publication_errors == 0
+            and len(task_manifests) == len(gpu_terminals)
+            and not gpu_pending_paths
+            and not gpu_claim_paths
+        ),
+        "gpu_tasks_processed_by_cluster": dict(Counter(
+            str(record["cluster"]) for record in worker_terminals
         )),
-        "gpu_shard_failures": sum(
-            status != "success" for status in gpu_statuses.values()
+        "gpu_tasks_processed_by_gpu_target": dict(Counter(
+            str(record["gpu_target"]) for record in worker_terminals
+        )),
+        "gpu_successful_tasks_by_cluster": dict(Counter(
+            str(record["cluster"]) for record in successful_worker_terminals
+        )),
+        "gpu_successful_tasks_by_gpu_target": dict(Counter(
+            str(record["gpu_target"])
+            for record in successful_worker_terminals
+        )),
+        "gpu_attempts_by_cluster": dict(task_attempts_by_cluster),
+        "gpu_attempts_by_gpu_target": dict(task_attempts_by_target),
+        "gpu_attempt_count": len(gpu_attempts),
+        "gpu_retry_count": sum(
+            int(record.get("attempt", 1) or 1) > 1
+            for record in gpu_attempts
+        ),
+        "gpu_recovered_stale_claims": sum(
+            record.get("outcome") in {
+                "stale_recovered",
+                "stale_claim_existing_success",
+            }
+            for record in gpu_attempts
+        ),
+        "gpu_worker_submissions": len(gpu_submissions),
+        "gpu_worker_submission_failures": sum(
+            record.get("status") != "success" for record in gpu_submissions
+        ),
+        "gpu_worker_submission_failures_by_cluster": dict(Counter(
+            str(record["cluster"])
+            for record in gpu_submissions
+            if record.get("status") != "success"
+        )),
+        "gpu_worker_submissions_by_cluster": dict(Counter(
+            str(record["cluster"])
+            for record in successful_submissions
+        )),
+        "gpu_worker_submission_epoch_by_cluster": {
+            cluster: min(
+                int(record["submitted_epoch"])
+                for record in gpu_submissions
+                if str(record.get("cluster")) == cluster
+            )
+            for cluster in sorted({
+                str(record.get("cluster"))
+                for record in gpu_submissions
+                if record.get("cluster") not in (None, "")
+            })
+        },
+        "gpu_workers_requested_by_cluster": dict(requested_workers_by_cluster),
+        "gpu_workers_allocated_by_cluster": dict(allocated_workers_by_cluster),
+        "gpu_workers_never_allocated_by_cluster": {
+            cluster: max(
+                0,
+                requested - allocated_workers_by_cluster.get(cluster, 0),
+            )
+            for cluster, requested in sorted(
+                requested_workers_by_cluster.items()
+            )
+        },
+        "gpu_worker_allocations": len(gpu_allocation_records),
+        "gpu_worker_process_records": len(gpu_workers),
+        "gpu_worker_job_exit_counts": dict(Counter(
+            str(record["status"]) for record in gpu_shell_statuses
+        )),
+        "gpu_queue_wait_seconds_by_cluster": grouped_metric_summary(
+            worker_shell_metrics, "queue_wait_seconds"
+        ),
+        "gpu_worker_allocation_seconds_by_cluster": grouped_metric_summary(
+            gpu_allocation_records, "runtime_seconds"
+        ),
+        "gpu_model_loading_seconds_by_cluster": grouped_metric_summary(
+            gpu_workers, "model_load_seconds"
+        ),
+        "gpu_inference_seconds_by_cluster": grouped_metric_summary(
+            gpu_attempts, "inference_seconds"
+        ),
+        "gpu_task_runtime_seconds": metric_summary(task_runtimes),
+        "gpu_queue_configuration": {
+            "max_attempts": queue_metadata.get("max_attempts"),
+            "lease_seconds": queue_metadata.get("lease_seconds"),
+            "batch_documents": queue_metadata.get("batch_documents"),
+        },
+        "cpu_production_complete_epoch": production_complete.get(
+            "completed_epoch"
+        ),
+        "gpu_first_task_published_epoch": (
+            min(task_published_epochs) if task_published_epochs else None
+        ),
+        "gpu_last_task_terminal_epoch": (
+            max(task_terminal_epochs) if task_terminal_epochs else None
+        ),
+        "cpu_stage_wall_seconds": stage_wall_seconds(
+            list(cpu_timings.values())
+        ),
+        "gpu_stage_wall_seconds": gpu_stage_wall,
+        "gpu_queue_processing_wall_seconds": queue_processing_wall,
+        "finalize_stage_wall_seconds": stage_wall_seconds(
+            list(final_timings.values())
         ),
         "makespan_seconds": makespan_seconds,
         "report_created_epoch": report_created_epoch,
-        "partial_report": args.partial,
+        "partial_report": partial_report,
         "completed_pdfs_per_hour": round(
             completed / (makespan_seconds / 3600), 4
+        ) if makespan_seconds else None,
+        "completed_pages": completed_pages,
+        "completed_pages_per_hour": round(
+            completed_pages / (makespan_seconds / 3600), 4
         ) if makespan_seconds else None,
         "cpu_runtime_median_seconds": (
             round(statistics.median(cpu_runtimes), 4) if cpu_runtimes else None
@@ -233,6 +838,7 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         ),
         "end_to_end_p95_seconds": percentile(end_to_end, 0.95),
         "document_report": csv_path.name,
+        "gpu_worker_submission_report": "gpu_worker_submissions.tsv",
     }
     summary_path = experiment_root / "multicluster_summary.json"
     summary_path.write_text(
