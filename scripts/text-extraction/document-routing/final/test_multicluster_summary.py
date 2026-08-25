@@ -533,6 +533,7 @@ class MulticlusterSummaryTests(unittest.TestCase):
                 (terminal / f"{index:06d}.json").write_text(
                     json.dumps({
                         **readiness,
+                        "terminal_status": "success",
                         "finalization_command_success": True,
                         "pipeline_complete": index == 1,
                     }),
@@ -573,6 +574,117 @@ class MulticlusterSummaryTests(unittest.TestCase):
             self.assertEqual(
                 result["zero_picture_documents_finalized_before_gpu_allocation"],
                 2,
+            )
+
+    def test_cpu_failure_is_not_counted_as_finalization_command_failure(
+        self,
+    ) -> None:
+        """No command outcome is invented when CPU production failed."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            experiment, runs = self.make_experiment(root, 1)
+            (experiment / "successful_run_folders.txt").write_text(
+                "", encoding="utf-8"
+            )
+            (experiment / "cpu-status" / "000001.status").write_text(
+                "failed\n", encoding="utf-8"
+            )
+            (experiment / "cpu-timing" / "000001.tsv").write_text(
+                "1\tgpsc5\tnode\t10\t100\t110\tfailed\n",
+                encoding="utf-8",
+            )
+            queue_root = experiment / "gpu-queue"
+            (queue_root / "producers").mkdir(parents=True)
+            (queue_root / "producers" / "000001.json").write_text(
+                json.dumps({
+                    "document_index": 1,
+                    "status": "failed",
+                    "publication_state": "aborted",
+                }),
+                encoding="utf-8",
+            )
+            (queue_root / "cpu_production_complete.json").write_text(
+                json.dumps({"completed_epoch": 110}), encoding="utf-8"
+            )
+            terminal_folder = (
+                experiment
+                / "finalize-queue"
+                / "batches"
+                / "batch-000000"
+                / "terminal"
+            )
+            terminal_folder.mkdir(parents=True)
+            (terminal_folder / "000001.json").write_text(
+                json.dumps({
+                    "document_index": 1,
+                    "terminal_status": "cpu_producer_failed",
+                    "finalization_command_success": None,
+                    "pipeline_complete": False,
+                }),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(SUMMARY.time, "time", return_value=120):
+                result = SUMMARY.summarize(argparse.Namespace(
+                    experiment_root=experiment,
+                    run_folder_list=experiment / "run_folders.txt",
+                    original_records=1,
+                    submitted_epoch=100,
+                    partial=False,
+                ))
+
+            self.assertEqual(result["finalization_command_successes"], 0)
+            self.assertEqual(result["finalization_command_failures"], 0)
+            self.assertEqual(result["pipeline_complete"], 0)
+
+    def test_coordinator_cutoff_is_reported_separately(self) -> None:
+        """Cutoff terminals remain visible without becoming command failures."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            experiment, _ = self.make_experiment(root, 1)
+            terminal_folder = (
+                experiment
+                / "finalize-queue"
+                / "batches"
+                / "batch-000000"
+                / "terminal"
+            )
+            terminal_folder.mkdir(parents=True)
+            (terminal_folder / "000001.json").write_text(
+                json.dumps({
+                    "document_index": 1,
+                    "terminal_status": "coordinator_cutoff",
+                    "finalization_command_success": None,
+                    "pipeline_complete": False,
+                    "error": "workers did not settle before cutoff",
+                }),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(SUMMARY.time, "time", return_value=120):
+                result = SUMMARY.summarize(argparse.Namespace(
+                    experiment_root=experiment,
+                    run_folder_list=experiment / "run_folders.txt",
+                    original_records=1,
+                    submitted_epoch=100,
+                    partial=True,
+                ))
+
+            with (experiment / "multicluster_documents.csv").open(
+                encoding="utf-8", newline=""
+            ) as report:
+                row = next(csv.DictReader(report))
+
+            self.assertEqual(result["finalization_coordinator_cutoffs"], 1)
+            self.assertEqual(result["finalization_command_failures"], 0)
+            self.assertEqual(
+                row["finalization_terminal_status"], "coordinator_cutoff"
+            )
+            self.assertEqual(
+                row["finalization_terminal_error"],
+                "workers did not settle before cutoff",
             )
 
 

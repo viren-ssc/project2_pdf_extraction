@@ -42,6 +42,9 @@ CLUSTERS=(gpsc5 gpsc6 gpsc7 gpsc8)
 COORDINATOR_STARTED="$(date +%s)"
 DEADLINE_EPOCH=$((COORDINATOR_STARTED + TIMEOUT_SECONDS))
 SETTLE_DEADLINE_EPOCH=$((COORDINATOR_STARTED + 107400))
+FINALIZATION_DEADLINE_EPOCH=$((SETTLE_DEADLINE_EPOCH - 600))
+FINAL_SUBMISSION_RECHECK_SECONDS=120
+SETTLE_RETRY_SECONDS=60
 
 count_markers() {
     find "$1" -maxdepth 1 -type f -name '*.status' -printf '.' | wc -c
@@ -101,6 +104,7 @@ record_job() {
 
 cancel_and_settle_jobs() {
     stage_pattern="$1"
+    settle_deadline="${2:-$SETTLE_DEADLINE_EPOCH}"
     jobs=()
 
     while IFS=$'\t' read -r stage cluster job_id
@@ -136,7 +140,7 @@ cancel_and_settle_jobs() {
                 break
             fi
 
-            if (( $(date +%s) >= SETTLE_DEADLINE_EPOCH )); then
+            if (( $(date +%s) >= settle_deadline )); then
                 echo "Job did not settle before the coordinator buffer ended: " \
                     "$job_id on $cluster" >&2
                 return 1
@@ -145,6 +149,34 @@ cancel_and_settle_jobs() {
             sleep 5
         done
     done
+}
+
+settle_recorded_jobs() {
+    stage_pattern="$1"
+    settle_deadline="${2:-$SETTLE_DEADLINE_EPOCH}"
+
+    while IFS=$'\t' read -r stage cluster job_id
+    do
+        [[ "$stage" =~ $stage_pattern && "$job_id" =~ ^[0-9]+$ ]] || continue
+
+        while true
+        do
+            if ! queue_output="$(squeue -h -M "$cluster" -j "$job_id")"; then
+                echo "Could not confirm job state: $job_id on $cluster" >&2
+                return 1
+            fi
+
+            [[ -n "$queue_output" ]] || break
+
+            if (( $(date +%s) >= settle_deadline )); then
+                echo "Job did not settle before the coordinator buffer ended: " \
+                    "$job_id on $cluster" >&2
+                return 1
+            fi
+
+            sleep 5
+        done
+    done < "$JOB_FILE"
 }
 
 write_summary() {
@@ -255,6 +287,9 @@ FINAL_SUBMISSION_REPORT="$EXPERIMENT_ROOT/finalization_submissions.tsv"
 printf 'reservation_id\tcluster\tjob_id\ttask_count\tsubmitted_epoch\tstatus\terror\n' \
     > "$FINAL_SUBMISSION_REPORT"
 FINAL_CLUSTER_CURSOR=0
+FINALIZATION_CUTOFF_STARTED=0
+FINAL_SUBMISSION_SETTLED_FOLDER="$EXPERIMENT_ROOT/finalization-submission-settled"
+mkdir -m 700 "$FINAL_SUBMISSION_SETTLED_FOLDER"
 
 submit_ready_batches() {
     submitted=0
@@ -315,6 +350,37 @@ submit_ready_batches() {
     return 0
 }
 
+release_finished_finalization_submissions() {
+    now_epoch="$(date +%s)"
+
+    while IFS=$'\t' read -r reservation_id cluster job_id task_count \
+        submitted_epoch status error
+    do
+        [[ "$reservation_id" != "reservation_id" ]] || continue
+        [[ "$status" == "success" && "$job_id" =~ ^[0-9]+$ ]] || continue
+        settled_marker="$FINAL_SUBMISSION_SETTLED_FOLDER/$reservation_id"
+        [[ ! -f "$settled_marker" ]] || continue
+
+        if (( now_epoch - submitted_epoch < FINAL_SUBMISSION_RECHECK_SECONDS )); then
+            continue
+        fi
+
+        if ! queue_output="$(squeue -h -M "$cluster" -j "$job_id")"; then
+            echo "Could not inspect finalization job $job_id on $cluster." >&2
+            continue
+        fi
+
+        [[ -z "$queue_output" ]] || continue
+        python3 "$FINALIZATION_QUEUE_SCRIPT" release-submission \
+            --queue-root "$FINALIZATION_QUEUE_ROOT" \
+            --reservation-id "$reservation_id" \
+            --reason "recorded_slurm_job_ended" > /dev/null
+        temporary_marker="${settled_marker}.tmp.${SLURM_JOB_ID}"
+        printf '%s\n' "$now_epoch" > "$temporary_marker"
+        mv -- "$temporary_marker" "$settled_marker"
+    done < "$FINAL_SUBMISSION_REPORT"
+}
+
 CPU_CLOSED=0
 GPU_WORKERS_STOPPED=0
 DEADLINE_HANDLED=0
@@ -347,12 +413,27 @@ do
         python3 "$QUEUE_SCRIPT" stop \
             --queue-root "$GPU_QUEUE_ROOT" \
             --reason coordinator_gpu_deadline > /dev/null
-        cancel_and_settle_jobs '^gpu_worker_' || true
-        GPU_WORKERS_STOPPED=1
-        python3 "$QUEUE_SCRIPT" fail-open-tasks \
-            --queue-root "$GPU_QUEUE_ROOT" \
-            --reason "GPU queue did not finish before the coordinator deadline" \
-            > /dev/null
+    fi
+
+    if (( DEADLINE_HANDLED == 1 && GPU_WORKERS_STOPPED == 0 )); then
+        gpu_settle_attempt_deadline=$((now + SETTLE_RETRY_SECONDS))
+
+        if (( gpu_settle_attempt_deadline > SETTLE_DEADLINE_EPOCH )); then
+            gpu_settle_attempt_deadline=$SETTLE_DEADLINE_EPOCH
+        fi
+
+        if cancel_and_settle_jobs \
+            '^gpu_worker_' "$gpu_settle_attempt_deadline"; then
+            GPU_WORKERS_STOPPED=1
+            python3 "$QUEUE_SCRIPT" fail-open-tasks \
+                --queue-root "$GPU_QUEUE_ROOT" \
+                --reason "GPU queue did not finish before the coordinator deadline" \
+                > /dev/null
+        elif (( $(date +%s) >= SETTLE_DEADLINE_EPOCH )); then
+            echo "GPU workers could not be confirmed settled; preserving " \
+                "claims and skipping the final report." >&2
+            exit 1
+        fi
     fi
 
     if (( CPU_CLOSED == 1 && GPU_POOL_SUBMISSIONS == 0 && GPU_WORKERS_STOPPED == 0 )); then
@@ -366,17 +447,28 @@ do
         GPU_WORKERS_STOPPED=1
     fi
 
+    if (( now >= FINALIZATION_DEADLINE_EPOCH )); then
+        FINALIZATION_CUTOFF_STARTED=1
+    fi
+
     python3 "$FINALIZATION_QUEUE_SCRIPT" reconcile \
         --queue-root "$FINALIZATION_QUEUE_ROOT" > /dev/null
-    submit_ready_batches
+    release_finished_finalization_submissions
+    if (( FINALIZATION_CUTOFF_STARTED == 0 )); then
+        submit_ready_batches
+    fi
 
     if (( CPU_CLOSED == 1 && GPU_WORKERS_STOPPED == 0 )) && \
        python3 "$QUEUE_SCRIPT" status \
            --queue-root "$GPU_QUEUE_ROOT" --complete-only; then
         python3 "$QUEUE_SCRIPT" stop \
             --queue-root "$GPU_QUEUE_ROOT" --reason queue_complete > /dev/null
-        cancel_and_settle_jobs '^gpu_worker_' || PARTIAL_REPORT=1
-        GPU_WORKERS_STOPPED=1
+
+        if cancel_and_settle_jobs '^gpu_worker_'; then
+            GPU_WORKERS_STOPPED=1
+        else
+            PARTIAL_REPORT=1
+        fi
     fi
 
     python3 "$FINALIZATION_QUEUE_SCRIPT" reconcile \
@@ -387,13 +479,37 @@ do
            --queue-root "$GPU_QUEUE_ROOT" --complete-only && \
        python3 "$FINALIZATION_QUEUE_SCRIPT" status \
            --queue-root "$FINALIZATION_QUEUE_ROOT" --complete-only; then
-        cancel_and_settle_jobs '^finalize_batch_' || PARTIAL_REPORT=1
-        break
+        settle_attempt_deadline=$((now + SETTLE_RETRY_SECONDS))
+
+        if settle_recorded_jobs '^finalize_batch_' "$settle_attempt_deadline"; then
+            break
+        fi
     fi
 
-    if (( DEADLINE_HANDLED == 1 )); then
-        cancel_and_settle_jobs '^finalize_batch_' || true
-        break
+    if (( now >= FINALIZATION_DEADLINE_EPOCH && GPU_WORKERS_STOPPED == 1 )); then
+        PARTIAL_REPORT=1
+        FINALIZATION_CUTOFF_STARTED=1
+        settle_attempt_deadline=$((now + SETTLE_RETRY_SECONDS))
+
+        if (( settle_attempt_deadline > SETTLE_DEADLINE_EPOCH )); then
+            settle_attempt_deadline=$SETTLE_DEADLINE_EPOCH
+        fi
+
+        if cancel_and_settle_jobs \
+            '^finalize_batch_' "$settle_attempt_deadline"; then
+            release_finished_finalization_submissions
+            python3 "$FINALIZATION_QUEUE_SCRIPT" fail-open-documents \
+                --queue-root "$FINALIZATION_QUEUE_ROOT" \
+                --reason "Finalization did not finish before the coordinator cutoff" \
+                > /dev/null
+            break
+        fi
+
+        if (( $(date +%s) >= SETTLE_DEADLINE_EPOCH )); then
+            echo "Finalization workers could not be confirmed settled; " \
+                "preserving live claims and skipping the final report." >&2
+            exit 1
+        fi
     fi
 
     echo "GPU: $(python3 "$QUEUE_SCRIPT" status \
@@ -425,14 +541,9 @@ done < "$RUN_FOLDER_LIST"
 chmod 0400 "$SUCCESSFUL_RUN_LIST" "$CPU_FAILURE_REPORT" \
     "$FINAL_SUBMISSION_REPORT"
 
-: > "$FINAL_FAILURE_REPORT"
-for status_file in "$FINAL_STATUS_FOLDER"/*.status
-do
-    [[ -f "$status_file" ]] || continue
-    status="$(<"$status_file")"
-    [[ "$status" == "success" ]] || printf '%s\t%s\n' \
-        "$(basename "$status_file")" "$status" >> "$FINAL_FAILURE_REPORT"
-done
+python3 "$FINALIZATION_QUEUE_SCRIPT" write-failure-report \
+    --queue-root "$FINALIZATION_QUEUE_ROOT" \
+    --output "$FINAL_FAILURE_REPORT" > /dev/null
 chmod 0400 "$FINAL_FAILURE_REPORT"
 
 write_summary

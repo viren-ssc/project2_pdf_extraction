@@ -71,7 +71,7 @@ digital interactive form
 
 scanned or flattened form
   → generic structural form detection + OCR/Docling
-  → optional schema only for a known template
+  → successful extraction with explicit field-coverage uncertainty
 
 table
   → Docling TableFormer
@@ -755,7 +755,7 @@ Runs in `canai-docling` and uses Docling/Tesseract to:
 - Classify informative picture candidates
 - Generate typed `picture_tasks.jsonl` and chart-only `chart_tasks.jsonl`
 - Detect generic form candidates
-- Apply an optional known form schema
+- Preserve unknown field completeness separately from extraction status
 
 ### 14.3 `charts`
 
@@ -1132,7 +1132,7 @@ It also contains:
 - Widget normalization
 - Scan-candidate signals
 - Generic form-layout detection
-- Optional known-schema reconstruction
+- General schema-free form reconstruction
 - Table CSV export
 - CSV-to-embedded-HTML conversion
 - Markdown table replacement
@@ -1160,7 +1160,6 @@ Runs on the standard CPU partition. It:
 1. Removes an old output folder for the same run name.
 2. Runs `inspect` with `canai-rag`.
 3. Runs `extract` with `canai-docling`.
-4. Passes the optional form schema only when one was supplied.
 
 Typical resources:
 
@@ -1752,7 +1751,7 @@ PyMuPDF widgets
 
 ```text
 Docling OCR + generic structural detection
-+ optional schema for a known template
++ field completeness recorded as unknown when it cannot be proven
 ```
 
 ### Tables

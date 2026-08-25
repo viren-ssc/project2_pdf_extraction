@@ -259,6 +259,8 @@ class FinalizationQueue:
             return read_json_object(paths.terminal_record)
 
         if paths.task_record.is_file():
+            self.recover_expired_claim(document_index, now_epoch)
+
             if not paths.claim_folder.exists():
                 create_marker_directory(paths.pending_marker)
 
@@ -330,7 +332,7 @@ class FinalizationQueue:
                             "run_folder": producer.get("run_folder"),
                             "source_pdf": producer.get("source_pdf"),
                             "terminal_status": "cpu_producer_failed",
-                            "finalization_command_success": False,
+                            "finalization_command_success": None,
                             "pipeline_complete": False,
                             "terminal_epoch": now_epoch,
                             "error": producer.get("error"),
@@ -549,17 +551,148 @@ class FinalizationQueue:
         if not paths.submission_claim.is_dir():
             return False
 
+        record: dict[str, Any] = {}
+
         try:
             record = read_json_object(paths.submission_claim / "submission.json")
             expired = int(record.get("lease_expires_epoch", 0) or 0) <= now_epoch
         except (FileNotFoundError, OSError, json.JSONDecodeError, ValueError):
             expired = True
 
-        if not expired or paths.terminal_record.exists():
+        if (
+            record.get("status") == "submitted"
+            or not expired
+            or paths.terminal_record.exists()
+        ):
             return False
 
         shutil.rmtree(paths.submission_claim, ignore_errors=True)
         return True
+
+    def release_submission(
+        self,
+        reservation_id: str,
+        reason: str,
+        now_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Release unfinished documents after an exact submitted job ends."""
+
+        now_epoch = now_epoch or epoch_now()
+        reservation = self.root / "submissions" / reservation_id
+        record = read_json_object(reservation / "submission.json")
+        released = 0
+        preserved_newer_reservations = 0
+
+        for document_index in record.get("document_indices", []):
+            paths = self.paths(int(document_index))
+
+            if paths.terminal_record.exists():
+                continue
+
+            try:
+                current_submission = read_json_object(
+                    paths.submission_claim / "submission.json"
+                )
+            except (FileNotFoundError, OSError, json.JSONDecodeError, ValueError):
+                continue
+
+            if current_submission.get("reservation_id") != reservation_id:
+                preserved_newer_reservations += 1
+                continue
+
+            shutil.rmtree(paths.submission_claim, ignore_errors=True)
+            released += 1
+
+        record.update({
+            "status": "ended_with_unfinished_documents" if released else "ended",
+            "ended_epoch": now_epoch,
+            "released_documents": released,
+            "preserved_newer_reservations": preserved_newer_reservations,
+            "end_reason": reason,
+        })
+        write_json_atomically(reservation / "submission.json", record)
+        return record
+
+    def write_failure_report(self, output: Path) -> dict[str, Any]:
+        """Write authoritative non-success terminal outcomes as TSV."""
+
+        failures = []
+
+        for terminal_path in sorted(
+            self.root.glob("batches/batch-*/terminal/*.json")
+        ):
+            terminal = read_json_object(terminal_path)
+
+            if terminal.get("terminal_status") != "success":
+                failures.append(terminal)
+
+        temporary = output.with_name(
+            f".{output.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        )
+
+        with temporary.open("w", encoding="utf-8", newline="") as report:
+            report.write(
+                "document_index\tterminal_status\t"
+                "finalization_command_success\tpipeline_complete\terror\n"
+            )
+
+            for failure in failures:
+                values = (
+                    failure.get("document_index", ""),
+                    failure.get("terminal_status", ""),
+                    failure.get("finalization_command_success", ""),
+                    failure.get("pipeline_complete", ""),
+                    str(failure.get("error") or "").replace("\t", " ").replace(
+                        "\n", " "
+                    ),
+                )
+                report.write("\t".join(str(value) for value in values) + "\n")
+
+        os.replace(temporary, output)
+        return {"failure_count": len(failures), "output": str(output)}
+
+    def fail_open_documents(
+        self,
+        reason: str,
+        now_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Terminalize unfinished documents after finalization workers settle."""
+
+        now_epoch = now_epoch or epoch_now()
+        newly_terminal = 0
+
+        for document_index in range(1, self.configuration.expected_documents + 1):
+            paths = self.paths(document_index)
+
+            if paths.terminal_record.exists():
+                continue
+
+            task = (
+                read_json_object(paths.task_record)
+                if paths.task_record.is_file()
+                else {
+                    "schema_version": QUEUE_SCHEMA_VERSION,
+                    "document_index": document_index,
+                    "document_id": f"document-{document_index:06d}",
+                }
+            )
+            terminal = {
+                **task,
+                "terminal_status": "coordinator_cutoff",
+                "finalization_command_success": None,
+                "pipeline_complete": False,
+                "terminal_epoch": now_epoch,
+                "error": reason,
+            }
+            write_json_atomically(paths.terminal_record, terminal)
+            shutil.rmtree(paths.pending_marker, ignore_errors=True)
+            shutil.rmtree(paths.claim_folder, ignore_errors=True)
+            shutil.rmtree(paths.submission_claim, ignore_errors=True)
+            newly_terminal += 1
+
+        status = self.status(now_epoch)
+        status["new_cutoff_terminals"] = newly_terminal
+        return status
 
     def plan_batch(
         self,
@@ -723,7 +856,8 @@ class FinalizationQueue:
                 bool(item.get("finalization_command_success")) for item in terminals
             ),
             "finalization_command_failures": sum(
-                not bool(item.get("finalization_command_success"))
+                item.get("terminal_status") == "failed"
+                and item.get("finalization_command_success") is False
                 for item in terminals
             ),
             "pipeline_complete": sum(
@@ -765,6 +899,19 @@ def build_parser() -> argparse.ArgumentParser:
     submission.add_argument("--status", choices=("success", "failed"), required=True)
     submission.add_argument("--job-id")
     submission.add_argument("--error")
+
+    release = subparsers.add_parser("release-submission")
+    release.add_argument("--queue-root", type=Path, required=True)
+    release.add_argument("--reservation-id", required=True)
+    release.add_argument("--reason", required=True)
+
+    fail_open = subparsers.add_parser("fail-open-documents")
+    fail_open.add_argument("--queue-root", type=Path, required=True)
+    fail_open.add_argument("--reason", required=True)
+
+    failure_report = subparsers.add_parser("write-failure-report")
+    failure_report.add_argument("--queue-root", type=Path, required=True)
+    failure_report.add_argument("--output", type=Path, required=True)
 
     claim = subparsers.add_parser("claim")
     claim.add_argument("--queue-root", type=Path, required=True)
@@ -827,6 +974,12 @@ def main() -> None:
                 args.job_id,
                 args.error,
             )
+        elif args.command == "release-submission":
+            result = queue.release_submission(args.reservation_id, args.reason)
+        elif args.command == "fail-open-documents":
+            result = queue.fail_open_documents(args.reason)
+        elif args.command == "write-failure-report":
+            result = queue.write_failure_report(args.output)
         elif args.command == "claim":
             result = queue.claim_document(
                 args.document_index,

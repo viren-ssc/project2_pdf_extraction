@@ -234,6 +234,137 @@ class FinalizationQueueTests(unittest.TestCase):
             retry = final.plan_batch("gpsc6", 2, now_epoch=103)
             self.assertEqual(retry["task_count"], 2)
 
+    def test_submitted_reservation_does_not_expire_while_job_is_live(self) -> None:
+        """A submitted array remains reserved until explicitly reported ended."""
+
+        with tempfile.TemporaryDirectory() as folder:
+            _, final, _, _ = self.make_queues(Path(folder), (0,))
+            final.reconcile_all(now_epoch=100)
+            batch = final.plan_batch("gpsc5", 1, now_epoch=101)
+            final.record_submission(
+                batch["reservation_id"], True, "123", None, now_epoch=102
+            )
+            self.assertIsNone(final.plan_batch("gpsc6", 1, now_epoch=1000))
+            final.release_submission(
+                batch["reservation_id"], "job_ended", now_epoch=1001
+            )
+            retry = final.plan_batch("gpsc6", 1, now_epoch=1002)
+            self.assertEqual(retry["document_indices"], [1])
+
+    def test_ended_older_batch_preserves_newer_submission(self) -> None:
+        """Late cleanup for batch A cannot release batch B's reservation."""
+
+        with tempfile.TemporaryDirectory() as folder:
+            _, final, _, _ = self.make_queues(Path(folder), (0,))
+            final.reconcile_all(now_epoch=100)
+            batch_a = final.plan_batch("gpsc5", 1, now_epoch=101)
+            final.record_submission(
+                batch_a["reservation_id"], True, "123", None, now_epoch=102
+            )
+            claim = final.claim_document(
+                1, {"worker_id": "batch-a"}, now_epoch=103
+            )
+            final.complete_claim(
+                claim, False, None, "retry", now_epoch=104
+            )
+            batch_b = final.plan_batch("gpsc6", 1, now_epoch=105)
+            final.record_submission(
+                batch_b["reservation_id"], True, "456", None, now_epoch=106
+            )
+
+            released = final.release_submission(
+                batch_a["reservation_id"], "older_job_ended", now_epoch=107
+            )
+            current = FINAL.read_json_object(
+                final.paths(1).submission_claim / "submission.json"
+            )
+
+            self.assertEqual(released["released_documents"], 0)
+            self.assertEqual(released["preserved_newer_reservations"], 1)
+            self.assertEqual(current["reservation_id"], batch_b["reservation_id"])
+            self.assertIsNone(final.plan_batch("gpsc7", 1, now_epoch=108))
+
+    def test_maximum_attempt_failure_is_terminal(self) -> None:
+        """Only the last failed command attempt becomes terminal."""
+
+        with tempfile.TemporaryDirectory() as folder:
+            _, final, _, _ = self.make_queues(Path(folder), (0,))
+            final.reconcile_all(now_epoch=100)
+            first = final.claim_document(1, {"worker_id": "a"}, now_epoch=101)
+            retry = final.complete_claim(
+                first, False, None, "first failure", now_epoch=102
+            )
+            self.assertEqual(retry["terminal_status"], "retry_pending")
+            second = final.claim_document(1, {"worker_id": "b"}, now_epoch=103)
+            terminal = final.complete_claim(
+                second, False, None, "second failure", now_epoch=104
+            )
+            self.assertEqual(terminal["terminal_status"], "failed")
+            self.assertEqual(final.status()["finalization_command_failures"], 1)
+
+    def test_cpu_failure_is_not_a_finalization_command_failure(self) -> None:
+        """A document that never finalized is counted in its own category."""
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            experiment = root / "experiment"
+            output_root = root / "outputs"
+            experiment.mkdir()
+            output_root.mkdir()
+            run_list = experiment / "run_folders.txt"
+            run_list.write_text(f"{output_root / 'missing'}\n", encoding="utf-8")
+            gpu = GPU.GpuTaskQueue.initialize(
+                experiment / "gpu-queue",
+                experiment,
+                output_root,
+                "scale",
+                expected_producers=1,
+                max_attempts=3,
+                lease_seconds=30,
+            )
+            gpu.record_producer_failure(
+                1,
+                None,
+                "CPU failed",
+                {"cluster": "local", "worker_id": "cpu"},
+                failed_epoch=100,
+            )
+            final = FINAL.FinalizationQueue.initialize(
+                experiment / "finalize-queue",
+                experiment / "gpu-queue",
+                run_list,
+                expected_documents=1,
+                batch_documents=10,
+                lease_seconds=30,
+                max_attempts=2,
+                submission_lease_seconds=60,
+            )
+            status = final.reconcile_all(now_epoch=110)
+            terminal = FINAL.read_json_object(final.paths(1).terminal_record)
+            self.assertEqual(terminal["terminal_status"], "cpu_producer_failed")
+            self.assertIsNone(terminal["finalization_command_success"])
+            self.assertEqual(status["finalization_command_failures"], 0)
+
+    def test_final_cutoff_terminalizes_unfinished_document(self) -> None:
+        """A settled coordinator cutoff cannot leave the queue incomplete."""
+
+        with tempfile.TemporaryDirectory() as folder:
+            _, final, _, _ = self.make_queues(Path(folder), (0,))
+            final.reconcile_all(now_epoch=100)
+            final.claim_document(1, {"worker_id": "stuck"}, now_epoch=101)
+            status = final.fail_open_documents("cutoff", now_epoch=110)
+            terminal = FINAL.read_json_object(final.paths(1).terminal_record)
+            self.assertTrue(status["complete"])
+            self.assertEqual(terminal["terminal_status"], "coordinator_cutoff")
+            self.assertIsNone(terminal["finalization_command_success"])
+
+            report_path = Path(folder) / "final_failures.tsv"
+            report = final.write_failure_report(report_path)
+            report_text = report_path.read_text(encoding="utf-8")
+            self.assertEqual(report["failure_count"], 1)
+            self.assertIn("coordinator_cutoff", report_text)
+            self.assertIn("cutoff", report_text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -182,6 +182,26 @@ arrays across GPSC5 through GPSC8. Finalization claims are atomic and leased.
 A crashed task can be retried after lease recovery, while a successful
 terminal result prevents stale work from running again.
 
+The GPU deadline does not end finalization. After open GPU tasks receive
+terminal failure records, the coordinator continues reconciling and submitting
+ready documents until the separate finalization cutoff. Submitted reservations
+remain active while their exact recorded SLURM job is pending or running. When
+that job leaves `squeue`, only its unfinished document reservations are
+released for retry. On normal completion, finalization arrays settle without
+cancellation so their status and timing sidecars remain authoritative.
+At the finalization cutoff, open documents receive cutoff terminals only after
+the exact recorded finalization jobs are confirmed absent from `squeue`. If
+settlement cannot be confirmed, live claims are preserved and the coordinator
+does not publish a report that could race active workers. The final failure TSV
+comes from queue terminal records, so CPU producer failures, finalization
+command failures, and coordinator cutoffs remain distinct.
+
+Open GPU tasks receive deadline failure terminals only after every exact GPU
+worker job is confirmed absent from `squeue`. Failed settlement checks are
+retried. If the workers cannot be confirmed stopped before the coordinator
+buffer ends, their claims are preserved and no potentially racing final report
+is written.
+
 If one GPU pool submission fails, the other pool can drain the complete
 queue. If both submissions fail, or the queue reaches the coordinator
 deadline, open tasks receive explicit terminal failure metadata and the

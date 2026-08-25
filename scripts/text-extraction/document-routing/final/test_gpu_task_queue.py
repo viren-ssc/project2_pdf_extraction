@@ -854,11 +854,52 @@ class GpuTaskQueueTests(unittest.TestCase):
         self.assertLess(queue_publication, cpu_status_publication)
         self.assertIn("GPU_POOL_SUBMISSIONS == 0", coordinator)
         self.assertIn("cancel_and_settle_jobs '^gpu_worker_'", coordinator)
-        self.assertIn("cancel_and_settle_jobs '^finalize_batch_'", coordinator)
+        self.assertIn("'^finalize_batch_'", coordinator)
         cleanup_marker = coordinator.index('cleanup_file="$cleanup_folder/$job_id"')
         exact_cancel = coordinator.index('scancel -M "$cluster" "$job_id"')
         self.assertLess(cleanup_marker, exact_cancel)
         self.assertIn('status_value="expected_cleanup"', gpu_worker)
+        gpu_deadline = coordinator.index("now >= DEADLINE_EPOCH")
+        post_deadline_reconcile = coordinator.index(
+            '"$FINALIZATION_QUEUE_SCRIPT" reconcile', gpu_deadline
+        )
+        finalization_cutoff = coordinator.index(
+            "if cancel_and_settle_jobs \\\n"
+            "            '^finalize_batch_'",
+            post_deadline_reconcile,
+        )
+        self.assertLess(gpu_deadline, post_deadline_reconcile)
+        self.assertLess(post_deadline_reconcile, finalization_cutoff)
+        gpu_settlement = coordinator.index(
+            "DEADLINE_HANDLED == 1 && GPU_WORKERS_STOPPED == 0"
+        )
+        gpu_fail_open = coordinator.index("fail-open-tasks", gpu_settlement)
+        gpu_settlement_block = coordinator[gpu_settlement:gpu_fail_open]
+        self.assertIn("if cancel_and_settle_jobs", gpu_settlement_block)
+        self.assertIn("GPU_WORKERS_STOPPED=1", gpu_settlement_block)
+        self.assertIn(
+            "GPU workers could not be confirmed settled", coordinator
+        )
+        normal_completion = coordinator.index(
+            '"$FINALIZATION_QUEUE_ROOT" --complete-only; then'
+        )
+        normal_completion_end = coordinator.index("\n    fi", normal_completion)
+        normal_block = coordinator[normal_completion:normal_completion_end]
+        self.assertIn("settle_recorded_jobs '^finalize_batch_'", normal_block)
+        self.assertNotIn("cancel_and_settle_jobs", normal_block)
+        self.assertIn(
+            "if settle_recorded_jobs '^finalize_batch_'", normal_block
+        )
+        cutoff_block = coordinator[finalization_cutoff:]
+        self.assertLess(
+            cutoff_block.index("cancel_and_settle_jobs"),
+            cutoff_block.index("fail-open-documents"),
+        )
+        self.assertIn(
+            "preserving live claims and skipping the final report", coordinator
+        )
+        self.assertIn("release-submission", coordinator)
+        self.assertIn("write-failure-report", coordinator)
         self.assertNotIn("build_picture_task_shards.py", coordinator)
 
 

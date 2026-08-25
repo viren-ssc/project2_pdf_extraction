@@ -610,6 +610,10 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
                 attempt.get("outcome") == "stale_recovered"
                 for attempt in final_attempts
             ),
+            "finalization_terminal_status": final_terminal.get(
+                "terminal_status", ""
+            ),
+            "finalization_terminal_error": final_terminal.get("error", ""),
             "finalization_command_success": bool(
                 final_terminal.get("finalization_command_success", False)
             ) if streaming_finalization else final_status == "success",
@@ -825,7 +829,14 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
             bool(row["finalization_command_success"]) for row in rows
         ),
         "finalization_command_failures": sum(
-            row["final_status"] == "failed" for row in rows
+            row["finalization_terminal_status"] == "failed"
+            if streaming_finalization
+            else row["final_status"] == "failed"
+            for row in rows
+        ),
+        "finalization_coordinator_cutoffs": sum(
+            row["finalization_terminal_status"] == "coordinator_cutoff"
+            for row in rows
         ),
         "finalization_attempts": len(finalization_attempt_records),
         "finalization_stale_claim_recoveries": sum(

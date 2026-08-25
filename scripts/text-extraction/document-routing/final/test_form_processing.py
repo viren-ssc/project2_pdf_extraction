@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 SCRIPT_FOLDER = Path(__file__).resolve().parent
@@ -91,8 +92,24 @@ class FormProcessingTests(unittest.TestCase):
     def test_extract_cli_has_no_form_schema_argument(self) -> None:
         """The active CLI does not expose template-driven extraction."""
 
-        help_text = PIPELINE.build_parser().format_help()
-        self.assertNotIn("form-schema", help_text)
+        parser = PIPELINE.build_parser()
+
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as raised:
+            parser.parse_args([
+                "extract",
+                "--pdf",
+                "input.pdf",
+                "--output-folder",
+                "output",
+                "--trusted-output-root",
+                "output",
+                "--inspection-json",
+                "inspection.json",
+                "--form-schema",
+                "schema.json",
+            ])
+
+        self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == "__main__":
