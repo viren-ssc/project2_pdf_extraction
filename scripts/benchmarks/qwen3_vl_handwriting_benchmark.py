@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import math
 import os
@@ -64,6 +65,13 @@ def parse_args() -> argparse.Namespace:
     prepare_parser.add_argument("--revision")
     prepare_parser.add_argument("--output", type=Path, required=True)
 
+    reuse_parser = subparsers.add_parser(
+        "reuse-model", description="Reuse an exact snapshot resolved by another job."
+    )
+    reuse_parser.add_argument("--source", type=Path, required=True)
+    reuse_parser.add_argument("--output", type=Path, required=True)
+    reuse_parser.add_argument("--model", default=MODEL_ID)
+
     for backend in ("transformers", "vllm"):
         run_parser = subparsers.add_parser(
             backend, description=f"Run the {backend} benchmark."
@@ -98,11 +106,13 @@ def parse_args() -> argparse.Namespace:
     metrics_parser.add_argument("--slurm-max-rss")
     metrics_parser.add_argument("--gpu-samples", type=Path)
     metrics_parser.add_argument("--server-log", type=Path)
+    metrics_parser.add_argument("--job-exit-code", type=int)
 
     report_parser = subparsers.add_parser(
         "report", description="Create combined JSON and Markdown reports."
     )
     report_parser.add_argument("--run-dir", type=Path, required=True)
+    report_parser.add_argument("--allow-partial", action="store_true")
 
     return parser.parse_args()
 
@@ -115,8 +125,11 @@ def parse_pixel_budgets(value: str) -> tuple[int, ...]:
     except ValueError as error:
         raise argparse.ArgumentTypeError("Pixel budgets must be integers") from error
 
-    if not budgets or any(budget <= 0 for budget in budgets):
-        raise argparse.ArgumentTypeError("Pixel budgets must be positive")
+    minimum_budget = IMAGE_FACTOR * IMAGE_FACTOR
+    if not budgets or any(budget < minimum_budget for budget in budgets):
+        raise argparse.ArgumentTypeError(
+            f"Pixel budgets must be at least {minimum_budget}"
+        )
     if len(set(budgets)) != len(budgets):
         raise argparse.ArgumentTypeError("Pixel budgets must be unique")
     return budgets
@@ -177,6 +190,7 @@ def load_manifest(
 
     normalized_pages: list[dict[str, Any]] = []
     page_ids: set[str] = set()
+    page_selections: set[tuple[Path, int]] = set()
     categories: set[str] = set()
     for index, raw_page in enumerate(pages, start=1):
         if not isinstance(raw_page, dict):
@@ -209,6 +223,12 @@ def load_manifest(
         pdf_path = pdf_path.resolve()
         if check_files and not pdf_path.is_file():
             raise FileNotFoundError(f"PDF not found for {page_id}: {pdf_path}")
+        selection = (pdf_path, page_number)
+        if selection in page_selections:
+            raise ValueError(
+                f"Duplicate PDF page selection for {page_id}: "
+                f"{pdf_path} page {page_number}"
+            )
 
         normalized_pages.append({
             "id": page_id,
@@ -220,6 +240,7 @@ def load_manifest(
             "notes": str(raw_page.get("notes") or ""),
         })
         page_ids.add(page_id)
+        page_selections.add(selection)
         categories.add(category)
 
     missing_categories = MANIFEST_CATEGORIES - categories
@@ -263,6 +284,10 @@ def fit_dimensions(
 
     if width <= 0 or height <= 0 or pixel_budget <= 0 or factor <= 0:
         raise ValueError("Image dimensions, budget, and factor must be positive")
+    if width < factor or height < factor:
+        raise ValueError(f"Image dimensions must each be at least {factor} pixels")
+    if pixel_budget < factor * factor:
+        raise ValueError(f"Pixel budget must be at least {factor * factor}")
 
     scale = min(1.0, math.sqrt(pixel_budget / (width * height)))
     fitted_width = max(factor, int(width * scale) // factor * factor)
@@ -309,6 +334,36 @@ def image_to_data_url(image: Any) -> str:
     image.save(buffer, format="PNG", optimize=False)
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     return f"data:image/png;base64,{encoded}"
+
+
+def image_content_sha256(image: Any) -> str:
+    """Hash prepared pixels and dimensions before backend-specific processing."""
+
+    digest = hashlib.sha256()
+    digest.update(f"{image.mode}:{image.width}x{image.height}\0".encode("ascii"))
+    digest.update(image.tobytes())
+    return digest.hexdigest()
+
+
+def file_sha256(path: Path) -> str:
+    """Hash a small provenance file without loading unrelated data."""
+
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def exception_details(error: Exception) -> dict[str, Any]:
+    """Serialize an exception while preserving possible OOM provenance."""
+
+    return {
+        "type": type(error).__name__,
+        "message": str(error),
+        "traceback": traceback.format_exc(),
+        "out_of_memory": "out of memory" in str(error).lower(),
+    }
 
 
 def package_version(distribution: str) -> str | None:
@@ -432,6 +487,34 @@ def prepare_model(model: str, revision: str | None, output: Path) -> dict[str, A
     return result
 
 
+def reuse_model_snapshot(source: Path, output: Path, model: str) -> dict[str, Any]:
+    """Reuse the exact local snapshot selected by the first backend job."""
+
+    source_path = source.expanduser().resolve()
+    original = read_json_object(source_path)
+    if original.get("model_id") != model:
+        raise ValueError(
+            f"Resolved model mismatch: expected {model}, "
+            f"found {original.get('model_id')}"
+        )
+    snapshot_value = original.get("snapshot_path")
+    if not isinstance(snapshot_value, str):
+        raise ValueError(f"Snapshot path is missing from {source_path}")
+    snapshot_path = Path(snapshot_value).expanduser().resolve()
+    if not snapshot_path.is_dir():
+        raise FileNotFoundError(f"Resolved model snapshot was not found: {snapshot_path}")
+
+    result = {
+        **original,
+        "model_download_status": "reused_transformers_snapshot",
+        "model_resolution_seconds": 0.0,
+        "reused_from": str(source_path),
+        "resolved_at": utc_now(),
+    }
+    write_json(output.expanduser().resolve(), result)
+    return result
+
+
 def create_base_record(
     run_id: str,
     backend: str,
@@ -468,6 +551,7 @@ def create_base_record(
         "input_width": None,
         "input_height": None,
         "actual_input_pixels": None,
+        "input_image_sha256": None,
         "render_seconds": None,
         "image_preprocess_seconds": None,
         "image_preprocess_scope": (
@@ -516,6 +600,7 @@ def run_one_transformers_request(
         image = resize_for_budget(rendered, record["visual_pixel_budget"])
         record["input_width"], record["input_height"] = image.size
         record["actual_input_pixels"] = image.width * image.height
+        record["input_image_sha256"] = image_content_sha256(image)
         messages = [{
             "role": "user",
             "content": [
@@ -629,6 +714,7 @@ def run_one_vllm_request(
         image = resize_for_budget(rendered, record["visual_pixel_budget"])
         record["input_width"], record["input_height"] = image.size
         record["actual_input_pixels"] = image.width * image.height
+        record["input_image_sha256"] = image_content_sha256(image)
         data_url = image_to_data_url(image)
         record["image_preprocess_seconds"] = round(
             time.perf_counter() - preprocess_started, 4
@@ -744,11 +830,18 @@ def run_benchmark(args: argparse.Namespace) -> None:
         "backend": args.command,
         "benchmark_name": manifest["benchmark_name"],
         "manifest_path": str(manifest["manifest_path"]),
+        "manifest_sha256": file_sha256(manifest["manifest_path"]),
         "selected_pages": len(manifest["pages"]),
         "pixel_budgets": list(args.pixel_budgets),
         "max_new_tokens": args.max_new_tokens,
         "render_dpi": args.render_dpi,
         "prompt": PROMPT,
+        "generation_settings": {
+            "strategy": "greedy",
+            "do_sample": False,
+            "temperature": 0.0,
+            "max_new_tokens": args.max_new_tokens,
+        },
         "warmup_requests": 1,
         "warmup_excluded_from_statistics": True,
         "model": model_metadata,
@@ -756,10 +849,20 @@ def run_benchmark(args: argparse.Namespace) -> None:
         "started_at": utc_now(),
         "model_load_seconds": None,
         "server_startup_seconds": None,
-        "cpu_peak_rss_mib": None,
+        "process_peak_rss_mib": None,
+        "process_role": (
+            "model_and_benchmark"
+            if args.command == "transformers"
+            else "http_client_and_benchmark"
+        ),
         "slurm_max_rss": None,
         "peak_gpu_memory_used_mib": None,
         "server_out_of_memory": False,
+        "measured_requests": 0,
+        "failed_measured_requests": 0,
+        "failed_warmup_requests": 0,
+        "benchmark_status": "initializing",
+        "fatal_error": None,
         "completed": False,
     }
     if args.command == "vllm":
@@ -767,70 +870,110 @@ def run_benchmark(args: argparse.Namespace) -> None:
         run_metadata["server_startup_seconds"] = float(startup) if startup else None
     write_json(metadata_path, run_metadata)
 
-    request_function: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
-    load_started = time.perf_counter()
-    if args.command == "transformers":
-        import torch
-        from qwen_vl_utils import process_vision_info
-        from transformers import AutoModelForImageTextToText, AutoProcessor
+    measured_failures = 0
+    warmup_failures = 0
+    measured_requests = 0
+    try:
+        request_function: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+        load_started = time.perf_counter()
+        if args.command == "transformers":
+            import torch
+            from qwen_vl_utils import process_vision_info
+            from transformers import AutoModelForImageTextToText, AutoProcessor
 
-        if not torch.cuda.is_available():
-            raise RuntimeError("CUDA is required for the Transformers benchmark")
-        processor = AutoProcessor.from_pretrained(str(args.model_path))
-        model = AutoModelForImageTextToText.from_pretrained(
-            str(args.model_path),
-            dtype=torch.bfloat16,
-            device_map="cuda",
-        )
-        model.eval()
-        torch.cuda.synchronize()
-        run_metadata["model_load_seconds"] = round(
-            time.perf_counter() - load_started, 4
-        )
-
-        def request_function(page: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-            return run_one_transformers_request(
-                model, processor, process_vision_info, page, record
+            if not torch.cuda.is_available():
+                raise RuntimeError("CUDA is required for the Transformers benchmark")
+            processor = AutoProcessor.from_pretrained(str(args.model_path))
+            model = AutoModelForImageTextToText.from_pretrained(
+                str(args.model_path),
+                dtype=torch.bfloat16,
+                device_map="cuda",
+            )
+            model.eval()
+            torch.cuda.synchronize()
+            run_metadata["model_load_seconds"] = round(
+                time.perf_counter() - load_started, 4
             )
 
-    else:
-        from openai import OpenAI
+            def request_function(
+                page: dict[str, Any], record: dict[str, Any]
+            ) -> dict[str, Any]:
+                return run_one_transformers_request(
+                    model, processor, process_vision_info, page, record
+                )
 
-        client = OpenAI(base_url=args.base_url, api_key=args.api_key)
+        else:
+            from openai import OpenAI
 
-        def request_function(page: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-            return run_one_vllm_request(client, page, record)
+            client = OpenAI(base_url=args.base_url, api_key=args.api_key)
 
-    write_json(metadata_path, run_metadata)
-    first_page = manifest["pages"][0]
-    requests = [(first_page, args.pixel_budgets[0], True)]
-    requests.extend(
-        (page, budget, False)
-        for budget in args.pixel_budgets
-        for page in manifest["pages"]
-    )
+            def request_function(
+                page: dict[str, Any], record: dict[str, Any]
+            ) -> dict[str, Any]:
+                return run_one_vllm_request(client, page, record)
 
-    for page, budget, is_warmup in requests:
-        record = create_base_record(
-            run_id,
-            args.command,
-            model_metadata,
-            page,
-            budget,
-            args.render_dpi,
-            args.max_new_tokens,
-            is_warmup,
+        run_metadata["benchmark_status"] = "running"
+        write_json(metadata_path, run_metadata)
+        first_page = manifest["pages"][0]
+        requests = [(first_page, args.pixel_budgets[0], True)]
+        requests.extend(
+            (page, budget, False)
+            for budget in args.pixel_budgets
+            for page in manifest["pages"]
         )
-        result = request_function(page, record)
-        append_jsonl(raw_path, result)
-        status = "failed" if result["error"] else "completed"
-        label = "warm-up" if is_warmup else "measured"
-        print(f"{args.command} {label} {page['id']} at {budget} pixels: {status}")
 
-    run_metadata["cpu_peak_rss_mib"] = peak_cpu_rss_mib()
+        for page, budget, is_warmup in requests:
+            record = create_base_record(
+                run_id,
+                args.command,
+                model_metadata,
+                page,
+                budget,
+                args.render_dpi,
+                args.max_new_tokens,
+                is_warmup,
+            )
+            result = request_function(page, record)
+            append_jsonl(raw_path, result)
+            if is_warmup:
+                warmup_failures += int(bool(result["error"]))
+            else:
+                measured_requests += 1
+                measured_failures += int(bool(result["error"]))
+            status = "failed" if result["error"] else "completed"
+            label = "warm-up" if is_warmup else "measured"
+            print(
+                f"{args.command} {label} {page['id']} at {budget} pixels: {status}"
+            )
+    except Exception as error:
+        run_metadata["benchmark_status"] = "fatal_error"
+        run_metadata["fatal_error"] = exception_details(error)
+        run_metadata["process_peak_rss_mib"] = peak_cpu_rss_mib()
+        run_metadata["measured_requests"] = measured_requests
+        run_metadata["failed_measured_requests"] = measured_failures
+        run_metadata["failed_warmup_requests"] = warmup_failures
+        run_metadata["finished_at"] = utc_now()
+        write_json(metadata_path, run_metadata)
+        raise
+
+    run_metadata["process_peak_rss_mib"] = peak_cpu_rss_mib()
+    run_metadata["measured_requests"] = measured_requests
+    run_metadata["failed_measured_requests"] = measured_failures
+    run_metadata["failed_warmup_requests"] = warmup_failures
     run_metadata["finished_at"] = utc_now()
-    run_metadata["completed"] = True
+    if measured_failures or warmup_failures:
+        run_metadata["benchmark_status"] = "completed_with_failures"
+        run_metadata["completed"] = False
+    else:
+        run_metadata["benchmark_status"] = "success"
+        run_metadata["completed"] = True
     write_json(metadata_path, run_metadata)
+
+    if measured_failures or warmup_failures:
+        raise RuntimeError(
+            f"Benchmark completed with {measured_failures} measured failures "
+            f"and {warmup_failures} warm-up failures"
+        )
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -885,6 +1028,18 @@ def numeric_values(records: list[dict[str, Any]], field: str) -> list[float]:
     ]
 
 
+def attempted_numeric_values(
+    records: list[dict[str, Any]], field: str
+) -> list[float]:
+    """Collect durations from successful and failed measured attempts."""
+
+    return [
+        float(record[field])
+        for record in records
+        if record.get(field) is not None
+    ]
+
+
 def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Summarize warm page inference for one backend and budget."""
 
@@ -895,7 +1050,9 @@ def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
     oom_failures = sum(
         bool((record.get("error") or {}).get("out_of_memory")) for record in measured
     )
-    total_seconds = sum(numeric_values(successes, "total_page_seconds"))
+    total_attempt_seconds = sum(
+        attempted_numeric_values(measured, "total_page_seconds")
+    )
     output_rates = numeric_values(successes, "output_tokens_per_second")
     return {
         "attempted_pages": len(measured),
@@ -904,7 +1061,10 @@ def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
         "out_of_memory_failures": oom_failures,
         "failure_rate": round(failures / len(measured), 6) if measured else None,
         "truncated_pages": truncated,
-        "truncation_rate": round(truncated / len(measured), 6) if measured else None,
+        "truncation_rate": (
+            round(truncated / len(successes), 6) if successes else None
+        ),
+        "measured_attempt_seconds": round(total_attempt_seconds, 4),
         "total_page_latency_seconds": metric_summary(
             numeric_values(successes, "total_page_seconds")
         ),
@@ -915,9 +1075,9 @@ def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
             numeric_values(successes, "time_to_first_token_seconds")
         ),
         "output_tokens_per_second": metric_summary(output_rates),
-        "pages_per_hour": (
-            round(len(successes) * 3600 / total_seconds, 4)
-            if total_seconds > 0
+        "successful_requests_per_hour": (
+            round(len(successes) * 3600 / total_attempt_seconds, 4)
+            if total_attempt_seconds > 0
             else None
         ),
         "peak_allocated_vram_mib": max(
@@ -929,9 +1089,124 @@ def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def comparison_record_key(record: dict[str, Any]) -> tuple[str, int, int]:
+    """Return the page and configuration key shared by both backends."""
+
+    return (
+        str(record.get("page_id")),
+        int(record.get("page_number")),
+        int(record.get("visual_pixel_budget")),
+    )
+
+
+def comparison_value_missing(value: Any) -> bool:
+    """Return whether a required comparison invariant is unavailable."""
+
+    return value is None or value == "" or value == [] or value == {}
+
+
+def validate_comparison(
+    records_by_backend: dict[str, list[dict[str, Any]]],
+    metadata_by_backend: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Return reasons that backend outputs cannot support a fair comparison."""
+
+    issues: list[str] = []
+    required_backends = {"transformers", "vllm"}
+    missing_records = required_backends - records_by_backend.keys()
+    missing_metadata = required_backends - metadata_by_backend.keys()
+    if missing_records:
+        issues.append(
+            "missing raw results for: " + ", ".join(sorted(missing_records))
+        )
+    if missing_metadata:
+        issues.append(
+            "missing run metadata for: " + ", ".join(sorted(missing_metadata))
+        )
+    if missing_records or missing_metadata:
+        return issues
+
+    transformers_metadata = metadata_by_backend["transformers"]
+    vllm_metadata = metadata_by_backend["vllm"]
+    for backend, value in metadata_by_backend.items():
+        if value.get("benchmark_status") != "success" or not value.get("completed"):
+            issues.append(f"{backend} benchmark did not complete successfully")
+
+    metadata_fields = (
+        ("checkpoint revision", ("model", "checkpoint_revision")),
+        ("model ID", ("model", "model_id")),
+        ("manifest hash", ("manifest_sha256",)),
+        ("prompt", ("prompt",)),
+        ("render DPI", ("render_dpi",)),
+        ("pixel budgets", ("pixel_budgets",)),
+        ("maximum output tokens", ("max_new_tokens",)),
+        ("generation settings", ("generation_settings",)),
+        ("GPU and driver", ("environment", "nvidia_smi_gpu_query")),
+        ("Python version", ("environment", "versions", "python")),
+        ("PyTorch version", ("environment", "versions", "pytorch")),
+        ("Transformers version", ("environment", "versions", "transformers")),
+        ("qwen-vl-utils version", ("environment", "versions", "qwen_vl_utils")),
+    )
+    for label, path in metadata_fields:
+        first: Any = transformers_metadata
+        second: Any = vllm_metadata
+        for field in path:
+            first = first.get(field) if isinstance(first, dict) else None
+            second = second.get(field) if isinstance(second, dict) else None
+        if comparison_value_missing(first) or comparison_value_missing(second):
+            issues.append(f"backend {label} value is unavailable")
+        elif first != second:
+            issues.append(f"backend {label} values differ")
+
+    record_maps: dict[str, dict[tuple[str, int, int], dict[str, Any]]] = {}
+    for backend, records in records_by_backend.items():
+        measured = [record for record in records if not record.get("is_warmup")]
+        mapped: dict[tuple[str, int, int], dict[str, Any]] = {}
+        for record in measured:
+            key = comparison_record_key(record)
+            if key in mapped:
+                issues.append(f"{backend} has duplicate measured record {key}")
+            mapped[key] = record
+        record_maps[backend] = mapped
+
+    transformers_keys = set(record_maps["transformers"])
+    vllm_keys = set(record_maps["vllm"])
+    if transformers_keys != vllm_keys:
+        issues.append("backend page and pixel-budget request sets differ")
+
+    record_fields = (
+        "pdf_manifest_value",
+        "category",
+        "language",
+        "prompt",
+        "render_dpi",
+        "max_new_tokens",
+        "input_width",
+        "input_height",
+        "actual_input_pixels",
+        "input_image_sha256",
+        "input_tokens",
+    )
+    for key in sorted(transformers_keys & vllm_keys):
+        first = record_maps["transformers"][key]
+        second = record_maps["vllm"][key]
+        for field in record_fields:
+            first_value = first.get(field)
+            second_value = second.get(field)
+            if comparison_value_missing(first_value) or comparison_value_missing(
+                second_value
+            ):
+                issues.append(f"record {key} has unavailable {field}")
+            elif first_value != second_value:
+                issues.append(f"record {key} differs in {field}")
+
+    return issues
+
+
 def build_summary(
     records_by_backend: dict[str, list[dict[str, Any]]],
     metadata_by_backend: dict[str, dict[str, Any]],
+    comparison_issues: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build backend and pixel-budget comparisons."""
 
@@ -943,6 +1218,9 @@ def build_summary(
             if not record.get("is_warmup")
         })
         overall = summarize_records(records)
+        overall["successful_request_configurations_per_hour"] = overall.pop(
+            "successful_requests_per_hour"
+        )
         by_budget = {
             str(budget): summarize_records([
                 record for record in records
@@ -950,10 +1228,18 @@ def build_summary(
             ])
             for budget in budgets
         }
+        for budget_data in by_budget.values():
+            budget_data["successful_pages_per_hour"] = budget_data.pop(
+                "successful_requests_per_hour"
+            )
         metadata_value = metadata_by_backend.get(backend, {})
         overall["model_load_seconds"] = metadata_value.get("model_load_seconds")
         overall["server_startup_seconds"] = metadata_value.get("server_startup_seconds")
-        overall["cpu_peak_rss_mib"] = metadata_value.get("cpu_peak_rss_mib")
+        overall["process_peak_rss_mib"] = metadata_value.get(
+            "process_peak_rss_mib"
+        )
+        overall["process_role"] = metadata_value.get("process_role")
+        overall["benchmark_status"] = metadata_value.get("benchmark_status")
         overall["slurm_max_rss"] = metadata_value.get("slurm_max_rss")
         overall["peak_gpu_memory_used_mib"] = metadata_value.get(
             "peak_gpu_memory_used_mib"
@@ -964,21 +1250,54 @@ def build_summary(
         overall["by_pixel_budget"] = by_budget
         backends[backend] = overall
 
+    comparison_issues = comparison_issues or []
     acceptance: dict[str, Any] = {}
-    for backend, summary in backends.items():
+    for backend, backend_summary in backends.items():
+        metadata_value = metadata_by_backend.get(backend, {})
+        run_complete = (
+            metadata_value.get("benchmark_status") == "success"
+            and bool(metadata_value.get("completed"))
+        )
+        budget_checks: dict[str, Any] = {}
+        for budget, budget_summary in backend_summary["by_pixel_budget"].items():
+            no_failures = (
+                budget_summary["attempted_pages"] > 0
+                and budget_summary["failed_pages"] == 0
+            )
+            no_oom = (
+                budget_summary["out_of_memory_failures"] == 0
+                and not backend_summary["server_out_of_memory"]
+            )
+            latency_pass = (
+                budget_summary["total_page_latency_seconds"]["median"] is not None
+                and budget_summary["total_page_latency_seconds"]["median"] <= 30
+            )
+            truncation_pass = (
+                budget_summary["truncation_rate"] is not None
+                and budget_summary["truncation_rate"] < 0.05
+            )
+            measurement_eligible = (
+                not comparison_issues
+                and run_complete
+                and no_failures
+                and no_oom
+            )
+            budget_checks[budget] = {
+                "measurement_eligible": measurement_eligible,
+                "automated_thresholds_pass": (
+                    measurement_eligible
+                    and latency_pass
+                    and truncation_pass
+                ),
+                "all_pages_completed": no_failures,
+                "no_out_of_memory_failures": no_oom,
+                "median_warm_page_latency_at_most_30_seconds": latency_pass,
+                "truncation_rate_below_5_percent": truncation_pass,
+            }
         acceptance[backend] = {
-            "no_out_of_memory_failures": (
-                summary["out_of_memory_failures"] == 0
-                and not summary["server_out_of_memory"]
-            ),
-            "median_warm_page_latency_at_most_30_seconds": (
-                summary["total_page_latency_seconds"]["median"] is not None
-                and summary["total_page_latency_seconds"]["median"] <= 30
-            ),
-            "truncation_rate_below_5_percent": (
-                summary["truncation_rate"] is not None
-                and summary["truncation_rate"] < 0.05
-            ),
+            "comparison_eligible": not comparison_issues,
+            "run_complete": run_complete,
+            "by_pixel_budget": budget_checks,
             "quality_review": None,
             "memory_headroom_review": None,
         }
@@ -987,6 +1306,10 @@ def build_summary(
         "schema_version": 1,
         "created_at": utc_now(),
         "prompt": PROMPT,
+        "comparison": {
+            "complete": not comparison_issues,
+            "issues": comparison_issues,
+        },
         "backends": backends,
         "acceptance_checks": acceptance,
         "manual_review_required": [
@@ -1019,11 +1342,23 @@ def create_markdown_report(summary: dict[str, Any]) -> str:
         "Raw transcription is preserved in each backend's `raw_results.jsonl`. ",
         "Warm-up requests are present there but excluded from every table below.",
         "",
+    ]
+    comparison = summary["comparison"]
+    if comparison["complete"]:
+        lines.extend(["Comparison validation: PASS", ""])
+    else:
+        lines.extend([
+            "Comparison validation: INCOMPLETE",
+            "",
+            *[f"- {issue}" for issue in comparison["issues"]],
+            "",
+        ])
+    lines.extend([
         "## Backend comparison",
         "",
-        "| Backend | Pages | Failure rate | Truncation rate | Median page s | P90 page s | Max page s | Pages/hour | Median tok/s | Peak GPU MiB | CPU peak MiB | SLURM MaxRSS | Cold start s |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
+        "| Backend | Request configs | Failure rate | Truncation rate | Median page s | P90 page s | Max page s | Successful configs/hour | Median tok/s | Peak GPU MiB | Process peak MiB | Process role | SLURM MaxRSS | Cold start s |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |",
+    ])
     for backend, data in summary["backends"].items():
         latency = data["total_page_latency_seconds"]
         token_rate = data["output_tokens_per_second"]
@@ -1036,17 +1371,18 @@ def create_markdown_report(summary: dict[str, Any]) -> str:
             f"{format_value(data['truncation_rate'])} | "
             f"{format_value(latency['median'])} | "
             f"{format_value(latency['p90'])} | {format_value(latency['maximum'])} | "
-            f"{format_value(data['pages_per_hour'])} | "
+            f"{format_value(data['successful_request_configurations_per_hour'])} | "
             f"{format_value(token_rate['median'])} | "
             f"{format_value(data.get('peak_gpu_memory_used_mib'))} | "
-            f"{format_value(data.get('cpu_peak_rss_mib'))} | "
+            f"{format_value(data.get('process_peak_rss_mib'))} | "
+            f"{format_value(data.get('process_role'))} | "
             f"{format_value(data.get('slurm_max_rss'))} | "
             f"{format_value(cold_start)} |"
         )
 
     lines.extend(["", "## Pixel-budget comparison", ""])
     lines.extend([
-        "| Backend | Pixel budget | Pages | Median page s | P90 page s | Pages/hour | Median tok/s | Failure rate | Truncation rate |",
+        "| Backend | Pixel budget | Pages | Median page s | P90 page s | Successful pages/hour | Median tok/s | Failure rate | Truncation rate |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
     for backend, data in summary["backends"].items():
@@ -1056,7 +1392,7 @@ def create_markdown_report(summary: dict[str, Any]) -> str:
             lines.append(
                 f"| {backend} | {budget} | {budget_data['attempted_pages']} | "
                 f"{format_value(latency['median'])} | {format_value(latency['p90'])} | "
-                f"{format_value(budget_data['pages_per_hour'])} | "
+                f"{format_value(budget_data['successful_pages_per_hour'])} | "
                 f"{format_value(token_rate['median'])} | "
                 f"{format_value(budget_data['failure_rate'])} | "
                 f"{format_value(budget_data['truncation_rate'])} |"
@@ -1066,15 +1402,20 @@ def create_markdown_report(summary: dict[str, Any]) -> str:
     for backend, checks in summary["acceptance_checks"].items():
         lines.append(f"### {backend}")
         lines.append("")
-        for name, passed in checks.items():
+        for name in ("comparison_eligible", "run_complete"):
+            passed = checks[name]
             label = name.replace("_", " ")
-            if passed is True:
-                value = "PASS"
-            elif passed is False:
-                value = "FAIL"
-            else:
-                value = "REVIEW"
+            value = "PASS" if passed else "FAIL"
             lines.append(f"- {label}: {value}")
+        for budget, budget_checks in checks["by_pixel_budget"].items():
+            lines.extend(["", f"#### Pixel budget {budget}", ""])
+            for name, passed in budget_checks.items():
+                label = name.replace("_", " ")
+                value = "PASS" if passed else "FAIL"
+                lines.append(f"- {label}: {value}")
+        for name in ("quality_review", "memory_headroom_review"):
+            label = name.replace("_", " ")
+            lines.append(f"- {label}: REVIEW")
         lines.append("")
 
     lines.extend(["## Manual review checklist", ""])
@@ -1088,7 +1429,7 @@ def create_markdown_report(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def write_reports(run_dir: Path) -> dict[str, Any]:
+def write_reports(run_dir: Path, allow_partial: bool = False) -> dict[str, Any]:
     """Read available backend outputs and create combined reports."""
 
     root = run_dir.expanduser().resolve()
@@ -1103,9 +1444,25 @@ def write_reports(run_dir: Path) -> dict[str, Any]:
         if metadata_path.is_file():
             metadata_by_backend[backend] = read_json_object(metadata_path)
 
-    if not records_by_backend:
-        raise FileNotFoundError(f"No backend raw results found under {root}")
-    summary = build_summary(records_by_backend, metadata_by_backend)
+    if not records_by_backend and not metadata_by_backend:
+        raise FileNotFoundError(f"No backend results found under {root}")
+    comparison_issues = validate_comparison(
+        records_by_backend, metadata_by_backend
+    )
+    if comparison_issues and not allow_partial:
+        formatted = "\n- ".join(comparison_issues)
+        raise ValueError(
+            "Cannot create a comparable backend report:\n- " + formatted
+        )
+    summary_records = dict(records_by_backend)
+    if allow_partial:
+        for backend in metadata_by_backend:
+            summary_records.setdefault(backend, [])
+    summary = build_summary(
+        summary_records,
+        metadata_by_backend,
+        comparison_issues=comparison_issues,
+    )
     write_json(root / "summary.json", summary)
     (root / "report.md").write_text(
         create_markdown_report(summary), encoding="utf-8"
@@ -1118,12 +1475,63 @@ def record_job_metrics(
     slurm_max_rss: str | None,
     gpu_samples: Path | None,
     server_log: Path | None,
+    job_exit_code: int | None,
 ) -> None:
     """Merge metrics that are only available from the SLURM wrapper."""
 
-    metadata_path = backend_dir.expanduser().resolve() / "run_metadata.json"
-    value = read_json_object(metadata_path)
-    value["slurm_max_rss"] = slurm_max_rss or None
+    resolved_backend_dir = backend_dir.expanduser().resolve()
+    metadata_path = resolved_backend_dir / "run_metadata.json"
+    if metadata_path.is_file():
+        value = read_json_object(metadata_path)
+    else:
+        model_metadata_path = resolved_backend_dir / "model_metadata.json"
+        model_value = (
+            read_json_object(model_metadata_path)
+            if model_metadata_path.is_file()
+            else {}
+        )
+        value = {
+            "schema_version": 1,
+            "backend": resolved_backend_dir.name,
+            "model": model_value,
+            "started_at": None,
+            "finished_at": utc_now(),
+            "benchmark_status": "worker_startup_failure",
+            "completed": False,
+            "fatal_error": {
+                "type": "WorkerStartupError",
+                "message": "Worker exited before the benchmark client initialized",
+                "out_of_memory": False,
+            },
+            "process_peak_rss_mib": None,
+            "process_role": (
+                "model_and_benchmark"
+                if resolved_backend_dir.name == "transformers"
+                else "http_client_and_benchmark"
+            ),
+        }
+    if slurm_max_rss is not None:
+        value["slurm_max_rss"] = slurm_max_rss or None
+    value["wrapper_exit_code"] = job_exit_code
+    if (
+        job_exit_code not in (None, 0)
+        and value.get("benchmark_status") in {None, "initializing", "running"}
+    ):
+        interrupted = job_exit_code in {130, 143}
+        value["benchmark_status"] = (
+            "interrupted" if interrupted else "worker_failure"
+        )
+        value["completed"] = False
+        fatal_error = value.get("fatal_error") or {}
+        fatal_error.setdefault(
+            "type", "WorkerInterrupted" if interrupted else "WorkerFailure"
+        )
+        fatal_error.setdefault(
+            "message", f"Worker wrapper exited with status {job_exit_code}"
+        )
+        fatal_error.setdefault("out_of_memory", False)
+        fatal_error["wrapper_exit_code"] = job_exit_code
+        value["fatal_error"] = fatal_error
     if gpu_samples and gpu_samples.is_file():
         samples: list[float] = []
         for line in gpu_samples.read_text(encoding="utf-8").splitlines():
@@ -1138,6 +1546,22 @@ def record_job_metrics(
         value["server_out_of_memory"] = (
             "out of memory" in server_text or "outofmemoryerror" in server_text
         )
+        if value["server_out_of_memory"]:
+            value["completed"] = False
+            if value.get("benchmark_status") in {
+                None,
+                "initializing",
+                "running",
+                "success",
+            }:
+                value["benchmark_status"] = "server_out_of_memory"
+            fatal_error = value.get("fatal_error") or {}
+            fatal_error["out_of_memory"] = True
+            fatal_error.setdefault("type", "ServerOutOfMemoryError")
+            fatal_error.setdefault(
+                "message", "The vLLM server log contains an out-of-memory error"
+            )
+            value["fatal_error"] = fatal_error
     write_json(metadata_path, value)
 
 
@@ -1158,6 +1582,9 @@ def main() -> None:
     elif args.command == "prepare-model":
         result = prepare_model(args.model, args.revision, args.output)
         print(result["snapshot_path"])
+    elif args.command == "reuse-model":
+        result = reuse_model_snapshot(args.source, args.output, args.model)
+        print(result["snapshot_path"])
     elif args.command in {"transformers", "vllm"}:
         run_benchmark(args)
     elif args.command == "record-job-metrics":
@@ -1166,9 +1593,10 @@ def main() -> None:
             args.slurm_max_rss,
             args.gpu_samples,
             args.server_log,
+            args.job_exit_code,
         )
     elif args.command == "report":
-        write_reports(args.run_dir)
+        write_reports(args.run_dir, allow_partial=args.allow_partial)
 
 
 if __name__ == "__main__":

@@ -61,15 +61,27 @@ mkdir -p "$PROJECT_ROOT/logs/qwen3-vl"
 
 common_export="ALL,MANIFEST_PATH=$MANIFEST_PATH,RUN_NAME=$RUN_NAME,OUTPUT_ROOT=$OUTPUT_ROOT,QWEN_PYTHON=$QWEN_PYTHON,MODEL_ID=$MODEL_ID,MODEL_REVISION=$MODEL_REVISION"
 
-TRANSFORMERS_JOB="$(
+parse_job_id() {
+    local raw_submission="$1"
+    local job_id="${raw_submission%%;*}"
+
+    if [[ ! "$job_id" =~ ^[0-9]+$ ]]; then
+        echo "Invalid SLURM submission response: $raw_submission" >&2
+        return 1
+    fi
+    printf '%s\n' "$job_id"
+}
+
+TRANSFORMERS_SUBMISSION="$(
     sbatch \
         --parsable \
         --clusters="$QWEN_CLUSTER" \
         --export="$common_export" \
         "$TRANSFORMERS_WORKER"
 )"
+TRANSFORMERS_JOB="$(parse_job_id "$TRANSFORMERS_SUBMISSION")"
 
-VLLM_JOB="$(
+VLLM_SUBMISSION="$(
     sbatch \
         --parsable \
         --clusters="$QWEN_CLUSTER" \
@@ -77,6 +89,7 @@ VLLM_JOB="$(
         --export="$common_export" \
         "$VLLM_WORKER"
 )"
+VLLM_JOB="$(parse_job_id "$VLLM_SUBMISSION")"
 
 echo "Qwen3-VL handwriting pilot submitted sequentially on $QWEN_CLUSTER."
 echo "Transformers job: $TRANSFORMERS_JOB"

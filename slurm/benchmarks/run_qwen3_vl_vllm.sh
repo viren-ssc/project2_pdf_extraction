@@ -29,7 +29,8 @@ MODEL_REVISION="${MODEL_REVISION:-}"
 PIXEL_BUDGETS="${PIXEL_BUDGETS:-1300000,2600000}"
 MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-4096}"
 RENDER_DPI="${RENDER_DPI:-200}"
-VLLM_PORT="${VLLM_PORT:-8000}"
+VLLM_PORT="${VLLM_PORT:-$((20000 + SLURM_JOB_ID % 20000))}"
+VLLM_API_KEY="${VLLM_API_KEY:-qwen3vl-${SLURM_JOB_ID}}"
 VLLM_STARTUP_TIMEOUT_SECONDS="${VLLM_STARTUP_TIMEOUT_SECONDS:-1200}"
 
 if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
@@ -88,18 +89,29 @@ if [[ -n "$MODEL_REVISION" ]]; then
     revision_arguments=(--revision "$MODEL_REVISION")
 fi
 
-MODEL_PATH="$(
-    "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" prepare-model \
-        --model "$MODEL_ID" \
-        "${revision_arguments[@]}" \
-        --output "$MODEL_METADATA"
-)"
+TRANSFORMERS_MODEL_METADATA="$RUN_DIR/transformers/model_metadata.json"
+if [[ -f "$TRANSFORMERS_MODEL_METADATA" ]]; then
+    MODEL_PATH="$(
+        "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" reuse-model \
+            --source "$TRANSFORMERS_MODEL_METADATA" \
+            --output "$MODEL_METADATA" \
+            --model "$MODEL_ID"
+    )"
+else
+    MODEL_PATH="$(
+        "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" prepare-model \
+            --model "$MODEL_ID" \
+            "${revision_arguments[@]}" \
+            --output "$MODEL_METADATA"
+    )"
+fi
 
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 
 SERVER_PID=""
 MONITOR_PID=""
+FINALIZED=0
 cleanup() {
     if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
         kill "$SERVER_PID" 2>/dev/null || true
@@ -112,9 +124,39 @@ cleanup() {
     SERVER_PID=""
     MONITOR_PID=""
 }
-trap cleanup EXIT
-trap 'cleanup; exit 130' INT
-trap 'cleanup; exit 143' TERM
+finalize_job() {
+    local job_exit_code="$1"
+    local slurm_max_rss=""
+
+    if (( FINALIZED )); then
+        return
+    fi
+    FINALIZED=1
+    cleanup
+    slurm_max_rss="$(
+        sstat \
+            --jobs="${SLURM_JOB_ID}.batch" \
+            --format=MaxRSS \
+            --noheader \
+            --parsable2 2>/dev/null | awk -F'|' 'NF {print $1; exit}'
+    )" || slurm_max_rss=""
+    if [[ -f "$MODEL_METADATA" ]]; then
+        "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
+            --backend-dir "$BACKEND_DIR" \
+            --slurm-max-rss "$slurm_max_rss" \
+            --gpu-samples "$GPU_SAMPLES" \
+            --server-log "$SERVER_LOG" \
+            --job-exit-code "$job_exit_code" || true
+        if (( job_exit_code != 0 )); then
+            "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" report \
+                --run-dir "$RUN_DIR" \
+                --allow-partial || true
+        fi
+    fi
+}
+trap 'status=$?; finalize_job "$status"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 nvidia-smi
 GPU_QUERY_ID="${CUDA_VISIBLE_DEVICES:-0}"
@@ -137,6 +179,7 @@ SECONDS=0
     --served-model-name "$MODEL_ID" \
     --host 127.0.0.1 \
     --port "$VLLM_PORT" \
+    --api-key "$VLLM_API_KEY" \
     --dtype bfloat16 \
     --gpu-memory-utilization 0.90 \
     --max-model-len 16384 \
@@ -145,12 +188,20 @@ SECONDS=0
     > "$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
 
-while ! curl -fsS "http://127.0.0.1:${VLLM_PORT}/v1/models" >/dev/null
+MODELS_RESPONSE=""
+while true
 do
     if ! kill -0 "$SERVER_PID" 2>/dev/null; then
         echo "vLLM server stopped before becoming ready" >&2
         tail -n 100 "$SERVER_LOG" >&2 || true
         exit 1
+    fi
+    if MODELS_RESPONSE="$(
+        curl -fsS \
+            -H "Authorization: Bearer $VLLM_API_KEY" \
+            "http://127.0.0.1:${VLLM_PORT}/v1/models"
+    )"; then
+        break
     fi
     if (( SECONDS >= VLLM_STARTUP_TIMEOUT_SECONDS )); then
         echo "vLLM server readiness timed out" >&2
@@ -159,6 +210,19 @@ do
     fi
     sleep 5
 done
+if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    echo "vLLM server stopped after its readiness response" >&2
+    tail -n 100 "$SERVER_LOG" >&2 || true
+    exit 1
+fi
+if ! printf '%s' "$MODELS_RESPONSE" | \
+    "$QWEN_PYTHON" -c \
+    'import json, sys; value = json.load(sys.stdin); expected = sys.argv[1]; ids = {item.get("id") for item in value.get("data", [])}; raise SystemExit(0 if expected in ids else 1)' \
+    "$MODEL_ID"
+then
+    echo "vLLM readiness response did not identify the expected model" >&2
+    exit 1
+fi
 export VLLM_SERVER_STARTUP_SECONDS="$SECONDS"
 
 "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" vllm \
@@ -170,23 +234,22 @@ export VLLM_SERVER_STARTUP_SECONDS="$SECONDS"
     --pixel-budgets "$PIXEL_BUDGETS" \
     --max-new-tokens "$MAX_NEW_TOKENS" \
     --render-dpi "$RENDER_DPI" \
-    --base-url "http://127.0.0.1:${VLLM_PORT}/v1"
+    --base-url "http://127.0.0.1:${VLLM_PORT}/v1" \
+    --api-key "$VLLM_API_KEY"
 
-cleanup
-SLURM_MAX_RSS="$(
-    sstat \
-        --jobs="${SLURM_JOB_ID}.batch" \
-        --format=MaxRSS \
-        --noheader \
-        --parsable2 2>/dev/null | awk -F'|' 'NF {print $1; exit}'
-)" || SLURM_MAX_RSS=""
-
-"$QWEN_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
-    --backend-dir "$BACKEND_DIR" \
-    --slurm-max-rss "$SLURM_MAX_RSS" \
-    --gpu-samples "$GPU_SAMPLES" \
-    --server-log "$SERVER_LOG"
-"$QWEN_PYTHON" "$BENCHMARK_SCRIPT" report --run-dir "$RUN_DIR"
+finalize_job 0
+if ! "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" report --run-dir "$RUN_DIR"
+then
+    "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
+        --backend-dir "$BACKEND_DIR" \
+        --gpu-samples "$GPU_SAMPLES" \
+        --server-log "$SERVER_LOG" \
+        --job-exit-code 1 || true
+    "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" report \
+        --run-dir "$RUN_DIR" \
+        --allow-partial || true
+    exit 1
+fi
 
 echo "vLLM benchmark complete: $BACKEND_DIR"
 echo "Combined report: $RUN_DIR/report.md"

@@ -20,9 +20,11 @@ The default interpreter is:
 Create or update that environment outside this repository. It needs Python,
 PyTorch with CUDA, PyMuPDF, Pillow, Transformers 4.57.0 or newer, vLLM,
 `qwen-vl-utils` 0.0.14 or newer, `huggingface_hub`, and the OpenAI Python
-client. Both workers source `$HOME/shared_cache_env.sh`. Model weights resolve
-through the existing shared Hugging Face cache and are downloaded only when
-the requested snapshot is absent.
+client. Use a vLLM release that supports Qwen3-VL and per-request multimodal
+processor arguments. Both workers source `$HOME/shared_cache_env.sh`. The
+Transformers worker resolves the shared Hugging Face snapshot and downloads it
+only when absent. The vLLM worker reuses that exact snapshot instead of
+resolving the model repository a second time.
 
 You can use another shared interpreter without editing the scripts:
 
@@ -69,8 +71,9 @@ bash slurm/benchmarks/submit_qwen3_vl_handwriting_benchmark.sh \
 The submitter validates the manifest first. It submits the Transformers job,
 then submits the vLLM job with an `afterany` dependency. Sequential execution
 avoids benchmark contention on the same GPU pool. The vLLM worker starts one
-server, waits for readiness, runs the warm-up and all measured requests, and
-stops the server only after the page set completes.
+server on a job-derived local port with a job-specific API key. It verifies the
+server process and expected model identity, runs the warm-up and all measured
+requests, and stops the server only after the page set completes.
 
 Optional settings are inherited from the submission shell:
 
@@ -114,28 +117,57 @@ throughput, failure, and truncation statistics.
 The raw JSONL records the prompt and unmodified transcription, provenance,
 render and preprocessing time, client-observed inference time, token counts,
 termination reason, truncation, dimensions, pixel budget, errors, and direct
-Transformers VRAM allocation. Transformers does not expose time to first token
-through the non-streaming `generate` call, so that field is null. The vLLM
-client uses streaming and records time to the first non-empty content chunk.
+Transformers VRAM allocation. Each prepared image also has a SHA-256 hash so
+the final report can prove that both backends received the same rendered
+pixels. Transformers does not expose time to first token through the
+non-streaming `generate` call, so that field is null. The vLLM client uses
+streaming and records time to the first non-empty content chunk.
 For Transformers, `image_preprocess_seconds` includes Qwen processor work. For
 vLLM, it includes client resizing and PNG encoding; server-side multimodal
 preprocessing is part of the request and first-token interval because the HTTP
 API does not expose it as a separate per-request duration.
 
 Run metadata records checkpoint resolution and cache status, cold model load
-or server startup, package versions, GPU and driver information, process CPU
-RAM, sampled total GPU memory, and SLURM MaxRSS when `sstat` makes it available
-inside the allocation. Use the `sacct` command printed by the submitter as the
-authoritative post-job allocation check.
+or server startup, package versions, GPU and driver information, benchmark
+process CPU RAM, sampled total GPU memory, and SLURM MaxRSS when `sstat` makes
+it available inside the allocation. The Transformers process includes the
+model, while the vLLM benchmark process is only the HTTP client. Use SLURM
+MaxRSS and the `sacct` command printed by the submitter for the comparable
+allocation-level CPU-memory check.
 
 ## Review
 
-The Markdown report compares median, p90, and maximum page latency,
+The Markdown report compares median, p90, and maximum page latency, successful
 pages/hour, output tokens/second, failures, truncation, cold start, and peak
-memory. It also separates both pixel budgets for each backend.
+memory. Failed-attempt time remains in the throughput denominator. The overall
+rate is labeled successful request configurations/hour because each PDF page
+is run once per pixel budget. Per-budget rows report successful pages/hour.
 
-The automated acceptance section covers measurable thresholds only. Manually
-inspect corresponding raw transcriptions for:
+The combined report is written only after both successful backends pass strict
+comparison checks for checkpoint, manifest, prompt, generation settings,
+software versions, GPU characteristics, page/configuration keys, input
+dimensions, and prepared-image hashes. A failed or partial run does not create
+a valid-looking comparison. For diagnosis only, explicitly create a report
+labeled incomplete:
+
+```bash
+$QWEN_PYTHON \
+  scripts/benchmarks/qwen3_vl_handwriting_benchmark.py \
+  report \
+  --run-dir outputs/qwen3-vl-handwriting/<run-name> \
+  --allow-partial
+```
+
+Request failures are preserved in raw JSONL, set `benchmark_status` to
+`completed_with_failures`, leave `completed` false, and make the worker exit
+nonzero. Startup and model-load failures also retain available GPU, SLURM, and
+OOM evidence through worker finalization. Failure paths create the same
+explicitly incomplete diagnostic report when enough metadata is available.
+
+Acceptance is reported separately for every backend and pixel budget. An
+incomplete run, request failure, comparison mismatch, or OOM makes that setting
+ineligible. The automated acceptance section covers measurable thresholds
+only. Manually inspect corresponding raw transcriptions for:
 
 - Faithfulness versus plausible correction.
 - Missing handwritten fields.

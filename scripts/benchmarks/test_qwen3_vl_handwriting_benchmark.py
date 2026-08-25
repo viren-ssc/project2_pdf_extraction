@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,6 +63,61 @@ def successful_record(
     }
 
 
+def comparable_metadata(backend: str) -> dict[str, object]:
+    """Create metadata containing every enforced comparison invariant."""
+
+    return {
+        "backend": backend,
+        "benchmark_status": "success",
+        "completed": True,
+        "model": {
+            "model_id": BENCHMARK.MODEL_ID,
+            "checkpoint_revision": "abc123",
+        },
+        "manifest_sha256": "manifest-hash",
+        "prompt": BENCHMARK.PROMPT,
+        "render_dpi": 200,
+        "pixel_budgets": [1_300_000],
+        "max_new_tokens": 4096,
+        "generation_settings": {
+            "strategy": "greedy",
+            "do_sample": False,
+            "temperature": 0.0,
+            "max_new_tokens": 4096,
+        },
+        "environment": {
+            "nvidia_smi_gpu_query": "NVIDIA A100, 81920, 580.1",
+            "versions": {
+                "python": "3.11.0",
+                "pytorch": "2.8.0",
+                "transformers": "4.57.0",
+                "qwen_vl_utils": "0.0.14",
+            },
+        },
+    }
+
+
+def comparable_record(backend: str, image_hash: str = "image-hash") -> dict[str, object]:
+    """Create one measured record with matching backend inputs."""
+
+    return {
+        **successful_record(backend, 1_300_000, 5.0),
+        "page_id": "page-01",
+        "page_number": 1,
+        "pdf_manifest_value": "sample.pdf",
+        "category": "complete_handwritten",
+        "language": "en",
+        "prompt": BENCHMARK.PROMPT,
+        "render_dpi": 200,
+        "max_new_tokens": 4096,
+        "input_width": 928,
+        "input_height": 1376,
+        "actual_input_pixels": 1_276_928,
+        "input_image_sha256": image_hash,
+        "input_tokens": 1200,
+    }
+
+
 class QwenBenchmarkTests(unittest.TestCase):
     """Verify manifest validation, sizing, and summary behavior."""
 
@@ -80,6 +137,12 @@ class QwenBenchmarkTests(unittest.TestCase):
         width, height = BENCHMARK.fit_dimensions(640, 960, 2_600_000)
 
         self.assertEqual((width, height), (640, 960))
+
+    def test_pixel_budget_rejects_less_than_one_image_factor(self) -> None:
+        """An impossible budget fails before a worker requests a GPU."""
+
+        with self.assertRaisesRegex(Exception, "at least 1024"):
+            BENCHMARK.parse_pixel_budgets("1023")
 
     def test_manifest_resolves_paths_relative_to_manifest(self) -> None:
         """Relative PDF paths are portable with the manifest file."""
@@ -109,6 +172,21 @@ class QwenBenchmarkTests(unittest.TestCase):
             )
 
             with self.assertRaisesRegex(ValueError, "missing"):
+                BENCHMARK.load_manifest(manifest_path, check_files=False)
+
+    def test_manifest_rejects_duplicate_pdf_page(self) -> None:
+        """Different IDs cannot cause one page to bias the small pilot."""
+
+        pages = manifest_pages()
+        pages[1]["pdf"] = pages[0]["pdf"]
+        pages[1]["page_number"] = pages[0]["page_number"]
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            manifest_path = Path(temporary_folder) / "pages.json"
+            manifest_path.write_text(
+                json.dumps({"pages": pages}), encoding="utf-8"
+            )
+
+            with self.assertRaisesRegex(ValueError, "Duplicate PDF page"):
                 BENCHMARK.load_manifest(manifest_path, check_files=False)
 
     def test_summary_excludes_warmup_and_reports_p90(self) -> None:
@@ -148,7 +226,21 @@ class QwenBenchmarkTests(unittest.TestCase):
         self.assertEqual(summary["failed_pages"], 1)
         self.assertEqual(summary["out_of_memory_failures"], 1)
         self.assertEqual(summary["failure_rate"], 0.25)
-        self.assertEqual(summary["truncation_rate"], 0.25)
+        self.assertEqual(summary["truncation_rate"], 0.333333)
+
+    def test_throughput_includes_failed_attempt_time(self) -> None:
+        """Slow failures reduce achieved successful-page throughput."""
+
+        success = successful_record("transformers", 1_300_000, 1.0)
+        failure = {
+            **successful_record("transformers", 1_300_000, 100.0),
+            "error": {"out_of_memory": False},
+        }
+
+        summary = BENCHMARK.summarize_records([success, failure])
+
+        self.assertEqual(summary["measured_attempt_seconds"], 101.0)
+        self.assertEqual(summary["successful_requests_per_hour"], 35.6436)
 
     def test_combined_report_contains_both_backends(self) -> None:
         """The Markdown report exposes a direct backend comparison."""
@@ -219,7 +311,13 @@ class QwenBenchmarkTests(unittest.TestCase):
             4096,
             False,
         )
-        image = SimpleNamespace(size=(928, 1376), width=928, height=1376)
+        image = SimpleNamespace(
+            size=(928, 1376),
+            width=928,
+            height=1376,
+            mode="RGB",
+            tobytes=lambda: b"prepared pixels",
+        )
 
         with (
             mock.patch.object(BENCHMARK, "render_pdf_page", return_value=image),
@@ -261,6 +359,7 @@ class QwenBenchmarkTests(unittest.TestCase):
                 "1234M",
                 gpu_samples,
                 server_log,
+                1,
             )
             result = json.loads(
                 (backend_dir / "run_metadata.json").read_text(encoding="utf-8")
@@ -269,6 +368,261 @@ class QwenBenchmarkTests(unittest.TestCase):
         self.assertEqual(result["slurm_max_rss"], "1234M")
         self.assertEqual(result["peak_gpu_memory_used_mib"], 250.0)
         self.assertTrue(result["server_out_of_memory"])
+        self.assertEqual(result["wrapper_exit_code"], 1)
+
+    def test_job_metrics_create_startup_failure_metadata(self) -> None:
+        """A server failure before client startup still produces metadata."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            backend_dir = Path(temporary_folder) / "vllm"
+            backend_dir.mkdir()
+            (backend_dir / "model_metadata.json").write_text(
+                json.dumps({
+                    "model_id": BENCHMARK.MODEL_ID,
+                    "checkpoint_revision": "abc123",
+                }),
+                encoding="utf-8",
+            )
+            server_log = backend_dir / "server.log"
+            server_log.write_text(
+                "torch.cuda.OutOfMemoryError\n", encoding="utf-8"
+            )
+
+            BENCHMARK.record_job_metrics(
+                backend_dir,
+                "2G",
+                None,
+                server_log,
+                1,
+            )
+            result = json.loads(
+                (backend_dir / "run_metadata.json").read_text(encoding="utf-8")
+            )
+            partial = BENCHMARK.write_reports(
+                backend_dir.parent, allow_partial=True
+            )
+
+        self.assertFalse(result["completed"])
+        self.assertEqual(result["benchmark_status"], "worker_startup_failure")
+        self.assertTrue(result["fatal_error"]["out_of_memory"])
+        self.assertEqual(
+            partial["backends"]["vllm"]["benchmark_status"],
+            "worker_startup_failure",
+        )
+
+    def test_job_metrics_make_running_signal_terminal(self) -> None:
+        """An interrupted client cannot leave ambiguous running metadata."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            backend_dir = Path(temporary_folder)
+            (backend_dir / "run_metadata.json").write_text(
+                json.dumps({
+                    "benchmark_status": "running",
+                    "completed": False,
+                    "fatal_error": None,
+                }),
+                encoding="utf-8",
+            )
+
+            BENCHMARK.record_job_metrics(
+                backend_dir,
+                None,
+                None,
+                None,
+                143,
+            )
+            result = json.loads(
+                (backend_dir / "run_metadata.json").read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(result["benchmark_status"], "interrupted")
+        self.assertEqual(result["fatal_error"]["wrapper_exit_code"], 143)
+
+    def test_reuse_model_snapshot_preserves_revision(self) -> None:
+        """The second backend receives the first backend's exact checkpoint."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            snapshot = root / "abc123"
+            snapshot.mkdir()
+            source = root / "source.json"
+            output = root / "reused.json"
+            source.write_text(
+                json.dumps({
+                    "model_id": BENCHMARK.MODEL_ID,
+                    "checkpoint_revision": "abc123",
+                    "snapshot_path": str(snapshot),
+                }),
+                encoding="utf-8",
+            )
+
+            result = BENCHMARK.reuse_model_snapshot(
+                source, output, BENCHMARK.MODEL_ID
+            )
+
+        self.assertEqual(result["checkpoint_revision"], "abc123")
+        self.assertEqual(
+            result["model_download_status"], "reused_transformers_snapshot"
+        )
+
+    def test_comparison_rejects_different_prepared_image(self) -> None:
+        """Matching page labels cannot hide different rendered inputs."""
+
+        records = {
+            "transformers": [comparable_record("transformers", "first")],
+            "vllm": [comparable_record("vllm", "second")],
+        }
+        metadata = {
+            backend: comparable_metadata(backend)
+            for backend in records
+        }
+
+        issues = BENCHMARK.validate_comparison(records, metadata)
+
+        self.assertIn(
+            "record ('page-01', 1, 1300000) differs in input_image_sha256",
+            issues,
+        )
+
+    def test_comparable_runs_receive_per_budget_acceptance(self) -> None:
+        """Acceptance is evaluated for one quality setting at a time."""
+
+        records = {
+            "transformers": [comparable_record("transformers")],
+            "vllm": [comparable_record("vllm")],
+        }
+        metadata = {
+            backend: comparable_metadata(backend)
+            for backend in records
+        }
+
+        issues = BENCHMARK.validate_comparison(records, metadata)
+        summary = BENCHMARK.build_summary(records, metadata, issues)
+        checks = summary["acceptance_checks"]["vllm"]["by_pixel_budget"][
+            "1300000"
+        ]
+
+        self.assertEqual(issues, [])
+        self.assertTrue(checks["measurement_eligible"])
+        self.assertTrue(checks["automated_thresholds_pass"])
+
+    def test_comparison_rejects_two_unknown_gpu_values(self) -> None:
+        """Two missing hardware signatures do not count as equal hardware."""
+
+        records = {
+            "transformers": [comparable_record("transformers")],
+            "vllm": [comparable_record("vllm")],
+        }
+        metadata = {
+            backend: comparable_metadata(backend)
+            for backend in records
+        }
+        for value in metadata.values():
+            value["environment"]["nvidia_smi_gpu_query"] = None
+
+        issues = BENCHMARK.validate_comparison(records, metadata)
+
+        self.assertIn("backend GPU and driver value is unavailable", issues)
+
+    def test_report_requires_both_backends_by_default(self) -> None:
+        """A partial backend result cannot become a valid comparison report."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            run_dir = Path(temporary_folder)
+            backend_dir = run_dir / "transformers"
+            backend_dir.mkdir()
+            (backend_dir / "raw_results.jsonl").write_text(
+                json.dumps(comparable_record("transformers")) + "\n",
+                encoding="utf-8",
+            )
+            (backend_dir / "run_metadata.json").write_text(
+                json.dumps(comparable_metadata("transformers")),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(ValueError, "missing raw results"):
+                BENCHMARK.write_reports(run_dir)
+
+            partial = BENCHMARK.write_reports(run_dir, allow_partial=True)
+
+        self.assertFalse(partial["comparison"]["complete"])
+
+    def test_run_benchmark_marks_request_failures_and_exits_nonzero(self) -> None:
+        """Preserved request errors produce a terminal unsuccessful run."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text("{}\n", encoding="utf-8")
+            model_metadata = root / "model.json"
+            model_metadata.write_text(
+                json.dumps({
+                    "model_id": BENCHMARK.MODEL_ID,
+                    "checkpoint_revision": "abc123",
+                }),
+                encoding="utf-8",
+            )
+            page = {
+                "id": "page-01",
+                "pdf_path": root / "unused.pdf",
+                "pdf_manifest_value": "unused.pdf",
+                "page_number": 1,
+                "category": "complete_handwritten",
+                "language": "en",
+                "notes": "",
+            }
+            manifest = {
+                "benchmark_name": "failure-test",
+                "manifest_path": manifest_path,
+                "pages": [page],
+            }
+            args = argparse.Namespace(
+                command="vllm",
+                manifest=manifest_path,
+                output_dir=root / "vllm",
+                model_path=root / "model",
+                model_id=BENCHMARK.MODEL_ID,
+                model_metadata=model_metadata,
+                pixel_budgets=(1_300_000,),
+                max_new_tokens=4096,
+                render_dpi=200,
+                min_pages=1,
+                max_pages=1,
+                base_url="http://127.0.0.1:9999/v1",
+                api_key="test-key",
+            )
+
+            def failed_request(client, selected_page, record):
+                record["error"] = {
+                    "type": "ConnectionError",
+                    "message": "server unavailable",
+                    "out_of_memory": False,
+                }
+                record["total_page_seconds"] = 2.0
+                return record
+
+            fake_openai = SimpleNamespace(OpenAI=lambda **kwargs: object())
+            with (
+                mock.patch.object(BENCHMARK, "load_manifest", return_value=manifest),
+                mock.patch.object(BENCHMARK, "validate_pdf_pages"),
+                mock.patch.object(BENCHMARK, "collect_environment", return_value={}),
+                mock.patch.object(
+                    BENCHMARK,
+                    "run_one_vllm_request",
+                    side_effect=failed_request,
+                ),
+                mock.patch.dict(sys.modules, {"openai": fake_openai}),
+                self.assertRaisesRegex(RuntimeError, "measured failures"),
+            ):
+                BENCHMARK.run_benchmark(args)
+
+            result = json.loads(
+                (root / "vllm" / "run_metadata.json").read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(result["benchmark_status"], "completed_with_failures")
+        self.assertFalse(result["completed"])
+        self.assertEqual(result["failed_measured_requests"], 1)
 
 
 if __name__ == "__main__":

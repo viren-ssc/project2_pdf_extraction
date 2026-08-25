@@ -95,6 +95,7 @@ export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 
 MONITOR_PID=""
+FINALIZED=0
 stop_monitor() {
     if [[ -n "$MONITOR_PID" ]] && kill -0 "$MONITOR_PID" 2>/dev/null; then
         kill "$MONITOR_PID" 2>/dev/null || true
@@ -102,9 +103,38 @@ stop_monitor() {
     fi
     MONITOR_PID=""
 }
-trap stop_monitor EXIT
-trap 'stop_monitor; exit 130' INT
-trap 'stop_monitor; exit 143' TERM
+finalize_job() {
+    local job_exit_code="$1"
+    local slurm_max_rss=""
+
+    if (( FINALIZED )); then
+        return
+    fi
+    FINALIZED=1
+    stop_monitor
+    slurm_max_rss="$(
+        sstat \
+            --jobs="${SLURM_JOB_ID}.batch" \
+            --format=MaxRSS \
+            --noheader \
+            --parsable2 2>/dev/null | awk -F'|' 'NF {print $1; exit}'
+    )" || slurm_max_rss=""
+    if [[ -f "$MODEL_METADATA" ]]; then
+        "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
+            --backend-dir "$BACKEND_DIR" \
+            --slurm-max-rss "$slurm_max_rss" \
+            --gpu-samples "$GPU_SAMPLES" \
+            --job-exit-code "$job_exit_code" || true
+        if (( job_exit_code != 0 )); then
+            "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" report \
+                --run-dir "$RUN_DIR" \
+                --allow-partial || true
+        fi
+    fi
+}
+trap 'status=$?; finalize_job "$status"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 nvidia-smi
 GPU_QUERY_ID="${CUDA_VISIBLE_DEVICES:-0}"
@@ -131,19 +161,6 @@ MONITOR_PID=$!
     --max-new-tokens "$MAX_NEW_TOKENS" \
     --render-dpi "$RENDER_DPI"
 
-stop_monitor
-SLURM_MAX_RSS="$(
-    sstat \
-        --jobs="${SLURM_JOB_ID}.batch" \
-        --format=MaxRSS \
-        --noheader \
-        --parsable2 2>/dev/null | awk -F'|' 'NF {print $1; exit}'
-)" || SLURM_MAX_RSS=""
-
-"$QWEN_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
-    --backend-dir "$BACKEND_DIR" \
-    --slurm-max-rss "$SLURM_MAX_RSS" \
-    --gpu-samples "$GPU_SAMPLES"
-"$QWEN_PYTHON" "$BENCHMARK_SCRIPT" report --run-dir "$RUN_DIR"
+finalize_job 0
 
 echo "Transformers benchmark complete: $BACKEND_DIR"
