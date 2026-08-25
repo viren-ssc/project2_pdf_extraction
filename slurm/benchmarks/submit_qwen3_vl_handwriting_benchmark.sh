@@ -1,0 +1,90 @@
+#!/bin/bash -l
+
+set -euo pipefail
+
+if (( $# != 2 )); then
+    echo "Usage: bash $0 <manifest.json> <run-name>" >&2
+    exit 2
+fi
+
+PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
+BENCHMARK_SCRIPT="$PROJECT_ROOT/scripts/benchmarks/qwen3_vl_handwriting_benchmark.py"
+TRANSFORMERS_WORKER="$PROJECT_ROOT/slurm/benchmarks/run_qwen3_vl_transformers.sh"
+VLLM_WORKER="$PROJECT_ROOT/slurm/benchmarks/run_qwen3_vl_vllm.sh"
+QWEN_PYTHON="${QWEN_PYTHON:-/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-qwen3-vl/bin/python}"
+QWEN_CLUSTER="${QWEN_CLUSTER:-gscp7}"
+OUTPUT_ROOT="${OUTPUT_ROOT:-$PROJECT_ROOT/outputs/qwen3-vl-handwriting}"
+MODEL_ID="${MODEL_ID:-Qwen/Qwen3-VL-8B-Instruct}"
+MODEL_REVISION="${MODEL_REVISION:-}"
+MANIFEST_PATH="$(realpath -- "$1")"
+RUN_NAME="$2"
+
+if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
+      ! "$RUN_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "Invalid run name: $RUN_NAME" >&2
+    exit 2
+fi
+if [[ ! -x "$QWEN_PYTHON" ]]; then
+    echo "Qwen Python was not found: $QWEN_PYTHON" >&2
+    exit 1
+fi
+for required_file in \
+    "$MANIFEST_PATH" \
+    "$BENCHMARK_SCRIPT" \
+    "$TRANSFORMERS_WORKER" \
+    "$VLLM_WORKER"
+do
+    if [[ ! -f "$required_file" ]]; then
+        echo "Required file not found: $required_file" >&2
+        exit 1
+    fi
+done
+
+OUTPUT_ROOT="$(realpath -m -- "$OUTPUT_ROOT")"
+RUN_DIR="$(realpath -m -- "$OUTPUT_ROOT/$RUN_NAME")"
+case "$RUN_DIR" in
+    "$OUTPUT_ROOT"/*) ;;
+    *)
+        echo "Run directory escapes the expected output root: $RUN_DIR" >&2
+        exit 2
+        ;;
+esac
+if [[ -e "$RUN_DIR" ]]; then
+    echo "Run directory already exists: $RUN_DIR" >&2
+    exit 1
+fi
+
+"$QWEN_PYTHON" "$BENCHMARK_SCRIPT" validate-manifest \
+    --manifest "$MANIFEST_PATH"
+
+mkdir -p "$PROJECT_ROOT/logs/qwen3-vl"
+
+common_export="ALL,MANIFEST_PATH=$MANIFEST_PATH,RUN_NAME=$RUN_NAME,OUTPUT_ROOT=$OUTPUT_ROOT,QWEN_PYTHON=$QWEN_PYTHON,MODEL_ID=$MODEL_ID,MODEL_REVISION=$MODEL_REVISION"
+
+TRANSFORMERS_JOB="$(
+    sbatch \
+        --parsable \
+        --clusters="$QWEN_CLUSTER" \
+        --export="$common_export" \
+        "$TRANSFORMERS_WORKER"
+)"
+
+VLLM_JOB="$(
+    sbatch \
+        --parsable \
+        --clusters="$QWEN_CLUSTER" \
+        --dependency="afterany:$TRANSFORMERS_JOB" \
+        --export="$common_export" \
+        "$VLLM_WORKER"
+)"
+
+echo "Qwen3-VL handwriting pilot submitted sequentially on $QWEN_CLUSTER."
+echo "Transformers job: $TRANSFORMERS_JOB"
+echo "vLLM job:         $VLLM_JOB"
+echo "Run directory:    $RUN_DIR"
+echo
+echo "Monitor jobs:"
+echo "squeue -M $QWEN_CLUSTER -j $TRANSFORMERS_JOB,$VLLM_JOB"
+echo
+echo "Inspect completed allocation metrics:"
+echo "sacct -M $QWEN_CLUSTER -j $TRANSFORMERS_JOB,$VLLM_JOB --format=JobID,JobName,State,Elapsed,MaxRSS,AllocTRES"
