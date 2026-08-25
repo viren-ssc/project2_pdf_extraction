@@ -86,8 +86,6 @@ cp -- "$PDF_PATH" "$OUTPUT_FOLDER/source.pdf"
     --output-folder "$OUTPUT_FOLDER" \
     --trusted-output-root "$OUTPUT_ROOT"
 
-# Build the Docling command as an array so the optional schema path is handled
-# safely even when a folder name contains spaces.
 EXTRACT_COMMAND=(
     "$DOCLING_PYTHON"
     "$PIPELINE_SCRIPT"
@@ -98,15 +96,5 @@ EXTRACT_COMMAND=(
     --inspection-json "$OUTPUT_FOLDER/pymupdf_inspection.json"
     --languages eng fra
 )
-
-# A form schema is optional. Use it only for a known form template.
-if [[ -n "${FORM_SCHEMA_PATH:-}" ]]; then
-    if [[ ! -f "$FORM_SCHEMA_PATH" ]]; then
-        echo "Form schema not found: $FORM_SCHEMA_PATH" >&2
-        exit 1
-    fi
-
-    EXTRACT_COMMAND+=(--form-schema "$FORM_SCHEMA_PATH")
-fi
 
 "${EXTRACT_COMMAND[@]}"

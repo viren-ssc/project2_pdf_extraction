@@ -451,6 +451,242 @@ class MulticlusterSummaryTests(unittest.TestCase):
             self.assertEqual(result["gpu_publication_errors"], 0)
             self.assertFalse(result["gpu_queue_complete"])
 
+    def test_streaming_finalization_metrics_separate_command_and_completeness(
+        self,
+    ) -> None:
+        """Early finalization and expected cleanup remain distinct outcomes."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            experiment, runs = self.make_experiment(root, 2)
+            (experiment / "successful_run_folders.txt").write_text(
+                "".join(f"{run}\n" for run in runs), encoding="utf-8"
+            )
+            queue_root = experiment / "gpu-queue"
+            (queue_root / "worker-shell-status").mkdir(parents=True)
+            (queue_root / "queue_metadata.json").write_text(
+                json.dumps({"max_attempts": 3, "lease_seconds": 900}),
+                encoding="utf-8",
+            )
+            (queue_root / "cpu_production_complete.json").write_text(
+                json.dumps({"completed_epoch": 170}), encoding="utf-8"
+            )
+
+            for index, run in enumerate(runs, start=1):
+                self.write_committed_publication(queue_root, index, run, [])
+                (experiment / "cpu-status" / f"{index:06d}.status").write_text(
+                    "success\n", encoding="utf-8"
+                )
+                (experiment / "cpu-timing" / f"{index:06d}.tsv").write_text(
+                    f"{index}\tgpsc5\tnode\t10\t100\t{110 + index}\tsuccess\n",
+                    encoding="utf-8",
+                )
+                (experiment / "final-status" / f"{index:06d}.status").write_text(
+                    "success\n", encoding="utf-8"
+                )
+                (experiment / "final-timing" / f"{index:06d}.tsv").write_text(
+                    f"{index}\tgpsc6\tnode\t20\t{120 + index}\t"
+                    f"{125 + index}\tsuccess\n",
+                    encoding="utf-8",
+                )
+                (run / "routing_manifest.json").write_text(
+                    json.dumps({"source_pdf": f"/public/{index}.pdf"}),
+                    encoding="utf-8",
+                )
+                (run / "run_summary.json").write_text(
+                    json.dumps({
+                        "pipeline_complete": index == 1,
+                        "pages": 1,
+                    }),
+                    encoding="utf-8",
+                )
+
+            final_root = experiment / "finalize-queue"
+            submission = final_root / "submissions" / "batch-test"
+            submission.mkdir(parents=True)
+            (submission / "submission.json").write_text(
+                json.dumps({
+                    "document_indices": [1, 2],
+                    "submission_epoch": 118,
+                }),
+                encoding="utf-8",
+            )
+
+            for index in (1, 2):
+                batch = final_root / "batches" / "batch-000000"
+                task = batch / "tasks" / f"{index:06d}.task"
+                terminal = batch / "terminal"
+                attempts = batch / "attempts" / f"{index:06d}"
+                task.mkdir(parents=True, exist_ok=True)
+                terminal.mkdir(parents=True, exist_ok=True)
+                attempts.mkdir(parents=True, exist_ok=True)
+                readiness = {
+                    "document_index": index,
+                    "readiness_epoch": 115 + index,
+                    "gpu_terminal_epoch": 115 + index,
+                    "readiness_reason": "cpu_publication_committed_zero_gpu_tasks",
+                    "terminally_failed_gpu_tasks": 0,
+                }
+                (task / "task.json").write_text(
+                    json.dumps(readiness), encoding="utf-8"
+                )
+                (terminal / f"{index:06d}.json").write_text(
+                    json.dumps({
+                        **readiness,
+                        "terminal_status": "success",
+                        "finalization_command_success": True,
+                        "pipeline_complete": index == 1,
+                    }),
+                    encoding="utf-8",
+                )
+                (attempts / "attempt-0001.json").write_text(
+                    json.dumps({
+                        "document_index": index,
+                        "outcome": "success",
+                    }),
+                    encoding="utf-8",
+                )
+
+            (queue_root / "worker-shell-status" / "worker.tsv").write_text(
+                "worker\tgpsc7\ta100\t30\t0\tnode\t140\t171\t"
+                "expected_cleanup\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(SUMMARY.time, "time", return_value=180):
+                result = SUMMARY.summarize(argparse.Namespace(
+                    experiment_root=experiment,
+                    run_folder_list=experiment / "run_folders.txt",
+                    original_records=2,
+                    submitted_epoch=100,
+                    partial=False,
+                ))
+
+            self.assertEqual(result["finalization_command_successes"], 2)
+            self.assertEqual(result["pipeline_complete"], 1)
+            self.assertEqual(result["finalization_attempts"], 2)
+            self.assertEqual(result["gpu_worker_expected_cleanup_count"], 1)
+            self.assertEqual(result["gpu_worker_failure_count"], 0)
+            self.assertEqual(
+                result["documents_finalized_before_global_gpu_completion"],
+                2,
+            )
+            self.assertEqual(
+                result["zero_picture_documents_finalized_before_gpu_allocation"],
+                2,
+            )
+
+    def test_cpu_failure_is_not_counted_as_finalization_command_failure(
+        self,
+    ) -> None:
+        """No command outcome is invented when CPU production failed."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            experiment, runs = self.make_experiment(root, 1)
+            (experiment / "successful_run_folders.txt").write_text(
+                "", encoding="utf-8"
+            )
+            (experiment / "cpu-status" / "000001.status").write_text(
+                "failed\n", encoding="utf-8"
+            )
+            (experiment / "cpu-timing" / "000001.tsv").write_text(
+                "1\tgpsc5\tnode\t10\t100\t110\tfailed\n",
+                encoding="utf-8",
+            )
+            queue_root = experiment / "gpu-queue"
+            (queue_root / "producers").mkdir(parents=True)
+            (queue_root / "producers" / "000001.json").write_text(
+                json.dumps({
+                    "document_index": 1,
+                    "status": "failed",
+                    "publication_state": "aborted",
+                }),
+                encoding="utf-8",
+            )
+            (queue_root / "cpu_production_complete.json").write_text(
+                json.dumps({"completed_epoch": 110}), encoding="utf-8"
+            )
+            terminal_folder = (
+                experiment
+                / "finalize-queue"
+                / "batches"
+                / "batch-000000"
+                / "terminal"
+            )
+            terminal_folder.mkdir(parents=True)
+            (terminal_folder / "000001.json").write_text(
+                json.dumps({
+                    "document_index": 1,
+                    "terminal_status": "cpu_producer_failed",
+                    "finalization_command_success": None,
+                    "pipeline_complete": False,
+                }),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(SUMMARY.time, "time", return_value=120):
+                result = SUMMARY.summarize(argparse.Namespace(
+                    experiment_root=experiment,
+                    run_folder_list=experiment / "run_folders.txt",
+                    original_records=1,
+                    submitted_epoch=100,
+                    partial=False,
+                ))
+
+            self.assertEqual(result["finalization_command_successes"], 0)
+            self.assertEqual(result["finalization_command_failures"], 0)
+            self.assertEqual(result["pipeline_complete"], 0)
+
+    def test_coordinator_cutoff_is_reported_separately(self) -> None:
+        """Cutoff terminals remain visible without becoming command failures."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            experiment, _ = self.make_experiment(root, 1)
+            terminal_folder = (
+                experiment
+                / "finalize-queue"
+                / "batches"
+                / "batch-000000"
+                / "terminal"
+            )
+            terminal_folder.mkdir(parents=True)
+            (terminal_folder / "000001.json").write_text(
+                json.dumps({
+                    "document_index": 1,
+                    "terminal_status": "coordinator_cutoff",
+                    "finalization_command_success": None,
+                    "pipeline_complete": False,
+                    "error": "workers did not settle before cutoff",
+                }),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(SUMMARY.time, "time", return_value=120):
+                result = SUMMARY.summarize(argparse.Namespace(
+                    experiment_root=experiment,
+                    run_folder_list=experiment / "run_folders.txt",
+                    original_records=1,
+                    submitted_epoch=100,
+                    partial=True,
+                ))
+
+            with (experiment / "multicluster_documents.csv").open(
+                encoding="utf-8", newline=""
+            ) as report:
+                row = next(csv.DictReader(report))
+
+            self.assertEqual(result["finalization_coordinator_cutoffs"], 1)
+            self.assertEqual(result["finalization_command_failures"], 0)
+            self.assertEqual(
+                row["finalization_terminal_status"], "coordinator_cutoff"
+            )
+            self.assertEqual(
+                row["finalization_terminal_error"],
+                "workers did not settle before cutoff",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

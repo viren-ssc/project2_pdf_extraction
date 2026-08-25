@@ -46,7 +46,7 @@ scripts/text-extraction/document-routing/final/pipeline.py
 Its current version is:
 
 ```text
-final-1.8
+final-1.9
 ```
 
 ---
@@ -71,7 +71,7 @@ digital interactive form
 
 scanned or flattened form
   → generic structural form detection + OCR/Docling
-  → optional schema only for a known template
+  → successful extraction with explicit field-coverage uncertainty
 
 table
   → Docling TableFormer
@@ -573,9 +573,9 @@ Scanned or flattened form
   → OCR + Docling
 ```
 
-A form schema was later added for reconstructing one known flattened template,
-but it was made optional. A synthetic schema must never be applied to unrelated
-real WARC documents.
+An early experiment reconstructed one known flattened template from a supplied
+schema. That approach was removed from the production pipeline because a
+heterogeneous corpus cannot know form templates before extraction.
 
 The original form detector also used fixed terms such as `applicant`. This was
 rejected because arbitrary forms can use different terminology and languages.
@@ -589,7 +589,9 @@ The final generic form detector instead uses layout signals:
 - High short-line ratio
 - Low long-paragraph ratio
 
-Known schemas remain optional enhancements, not general form detection logic.
+General extraction reports whether processing succeeded separately from
+whether exhaustive field coverage is knowable. Generic forms therefore use
+`status: success` with `field_completeness: unknown`.
 
 ---
 
@@ -709,10 +711,9 @@ The integration successfully created:
 The first MVP only marked unknown flattened forms as candidates. Additional
 form reconstruction work added:
 
-- Optional schema-based reconstruction for a known form
 - Readable form output
 - Structured JSON form output
-- Generic partial candidates when no schema matched
+- General form candidates with explicit field-coverage uncertainty
 
 ### 13.4 Conclusion and decision
 
@@ -754,7 +755,7 @@ Runs in `canai-docling` and uses Docling/Tesseract to:
 - Classify informative picture candidates
 - Generate typed `picture_tasks.jsonl` and chart-only `chart_tasks.jsonl`
 - Detect generic form candidates
-- Apply an optional known form schema
+- Preserve unknown field completeness separately from extraction status
 
 ### 14.3 `charts`
 
@@ -1131,7 +1132,7 @@ It also contains:
 - Widget normalization
 - Scan-candidate signals
 - Generic form-layout detection
-- Optional known-schema reconstruction
+- General schema-free form reconstruction
 - Table CSV export
 - CSV-to-embedded-HTML conversion
 - Markdown table replacement
@@ -1159,7 +1160,6 @@ Runs on the standard CPU partition. It:
 1. Removes an old output folder for the same run name.
 2. Runs `inspect` with `canai-rag`.
 3. Runs `extract` with `canai-docling`.
-4. Passes the optional form schema only when one was supplied.
 
 Typical resources:
 
@@ -1420,7 +1420,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-1.8"
+PIPELINE_VERSION = "final-1.9"
 ```
 
 ---
@@ -1446,21 +1446,6 @@ GPU job:      <job-id>
 Finalize job: <job-id>
 Output:       .../outputs/final/warc_test_344fcb320826_liberal_2009
 ```
-
-### Run with an optional known-template form schema
-
-The repository does not currently include a maintained example schema. If a
-reviewed schema is supplied externally for a known template, pass it as the
-third argument:
-
-```bash
-bash slurm/final/submit_final_pipeline.sh \
-  path/to/input.pdf \
-  known_form_run \
-  path/to/reviewed_schema.json
-```
-
-Do not supply the schema for unrelated forms.
 
 ### Monitor one submission
 
@@ -1766,7 +1751,7 @@ PyMuPDF widgets
 
 ```text
 Docling OCR + generic structural detection
-+ optional schema for a known template
++ field completeness recorded as unknown when it cannot be proven
 ```
 
 ### Tables

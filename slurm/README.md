@@ -115,6 +115,9 @@ GPU_TASK_MAX_ATTEMPTS=3 \
 GPU_CLAIM_LEASE_SECONDS=900 \
 GPU_WORKER_IDLE_SECONDS=30 \
 GPU_WORKER_MAX_TASKS=1000 \
+FINALIZATION_BATCH_SIZE=100 \
+FINALIZATION_MAX_ATTEMPTS=3 \
+FINALIZATION_CLAIM_LEASE_SECONDS=900 \
 PDF_ROOT="$PWD/local-data/warc-pdfs-20k/pdfs" \
 SOURCE_PDF_LIST="$MANIFEST_ROOT/picture_scale_100_v2_records.txt" \
 RUN_PREFIX="multicluster_100_shared_queue_v1" \
@@ -151,8 +154,53 @@ Workers do not interpret an initially empty queue as completion. They stop
 only after `cpu_production_complete.json` exists and every published task is
 terminal, or after the coordinator writes a stop marker. Once the queue is
 terminal, the coordinator cancels only the exact GPU pool job IDs recorded in
-`job_ids.tsv`, waits for those jobs to leave `squeue`, and submits
-finalization across all four CPU clusters.
+`job_ids.tsv` and waits for those jobs to leave `squeue`. Coordinator-requested
+cleanup is reported separately from unexpected worker failure.
+
+Finalization does not wait for the global GPU queue. The coordinator
+continuously reconciles each committed CPU publication. A zero-picture
+document becomes ready immediately. A document with picture work becomes
+ready when all of its own tasks are terminal, including explicit terminal
+failures that permit partial finalization. Ready documents enter a second
+sharded queue:
+
+```text
+outputs/scale-manifests/<run-prefix>/finalize-queue/
+  submissions/
+  submission-attempts/
+  batches/batch-000000/
+    tasks/
+    pending/
+    submission-claims/
+    claims/
+    attempts/
+    terminal/
+```
+
+The coordinator reserves newly ready documents in bounded batches and submits
+arrays across GPSC5 through GPSC8. Finalization claims are atomic and leased.
+A crashed task can be retried after lease recovery, while a successful
+terminal result prevents stale work from running again.
+
+The GPU deadline does not end finalization. After open GPU tasks receive
+terminal failure records, the coordinator continues reconciling and submitting
+ready documents until the separate finalization cutoff. Submitted reservations
+remain active while their exact recorded SLURM job is pending or running. When
+that job leaves `squeue`, only its unfinished document reservations are
+released for retry. On normal completion, finalization arrays settle without
+cancellation so their status and timing sidecars remain authoritative.
+At the finalization cutoff, open documents receive cutoff terminals only after
+the exact recorded finalization jobs are confirmed absent from `squeue`. If
+settlement cannot be confirmed, live claims are preserved and the coordinator
+does not publish a report that could race active workers. The final failure TSV
+comes from queue terminal records, so CPU producer failures, finalization
+command failures, and coordinator cutoffs remain distinct.
+
+Open GPU tasks receive deadline failure terminals only after every exact GPU
+worker job is confirmed absent from `squeue`. Failed settlement checks are
+retried. If the workers cannot be confirmed stopped before the coordinator
+buffer ends, their claims are preserved and no potentially racing final report
+is written.
 
 If one GPU pool submission fails, the other pool can drain the complete
 queue. If both submissions fail, or the queue reaches the coordinator
@@ -173,13 +221,14 @@ outputs/scale-manifests/<run-prefix>/multicluster_documents.csv
 outputs/scale-manifests/<run-prefix>/multicluster_summary.json
 ```
 
-The summary separates original, valid, excluded, failed, finalized, and
-pipeline-complete document counts. It also reports actual task and attempt
-counts by cluster and GPU type, retries, recovered stale claims, worker
-submission failures, queue wait, allocation lifetime, model loading,
-inference, stage wall time, makespan, completed PDFs per hour, and completed
-pages per hour. Existing `picture_scale_100_v2_*` outputs are never reused or
-overwritten.
+The summary separates original, valid, excluded, failed, finalization-command
+success, and pipeline-complete document counts. Per-document records include
+CPU completion, GPU readiness, finalization readiness, submission, queue wait,
+start, end, attempts, stale recovery, and terminal GPU failures. Aggregate
+metrics report documents finalized before global GPU completion, zero-picture
+documents finalized before GPU allocation, expected worker cleanup, retries,
+allocation lifetime, model loading, inference, makespan, and throughput.
+Existing `picture_scale_100_v2_*` outputs are never reused or overwritten.
 
 ## Stage 1 CPU benchmark
 

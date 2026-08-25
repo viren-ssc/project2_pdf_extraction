@@ -85,9 +85,6 @@ RUN_NAME="$(
 export PDF_PATH
 export RUN_NAME
 
-# No synthetic form schema is used for unknown WARC documents.
-unset FORM_SCHEMA_PATH
-
 echo "Array task:   $SLURM_ARRAY_TASK_ID"
 echo "Sample:       $SAMPLE_NUMBER"
 echo "PDF:          $PDF_NAME"

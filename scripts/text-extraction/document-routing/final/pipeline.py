@@ -33,7 +33,7 @@ from typing import Any
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-1.8"
+PIPELINE_VERSION = "final-1.9"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 
 # Docling's picture classifier uses these labels for chart-like pictures.
@@ -784,15 +784,6 @@ def build_parser() -> argparse.ArgumentParser:
     extract_parser.add_argument("--output-folder", type=Path, required=True)
     extract_parser.add_argument("--trusted-output-root", type=Path, required=True)
     extract_parser.add_argument("--inspection-json", type=Path, required=True)
-    extract_parser.add_argument(
-        "--form-schema",
-        type=Path,
-        default=None,
-        help=(
-            "Optional JSON schema for reconstructing a known flattened form. "
-            "Interactive PDF widgets do not require a schema."
-        ),
-    )
     extract_parser.add_argument(
         "--languages",
         nargs="+",
@@ -1658,207 +1649,6 @@ def checkbox_label(line: str) -> str:
     return cleaned.strip(" |")
 
 
-def find_label(
-    lines: list[str],
-    labels: list[str],
-) -> tuple[int | None, str | None]:
-    compact_labels = [(label, compact_text(label)) for label in labels]
-
-    # First try an exact normalized match.
-    for index, line in enumerate(lines):
-        line_compact = compact_text(line)
-
-        for label, label_compact in compact_labels:
-            if line_compact == label_compact:
-                return index, label
-
-    # Then allow containment. This handles small OCR differences such as a
-    # missing first character in a long declaration sentence.
-    for index, line in enumerate(lines):
-        line_compact = compact_text(line)
-
-        for label, label_compact in compact_labels:
-            if not line_compact or not label_compact:
-                continue
-
-            if label_compact in line_compact or line_compact in label_compact:
-                return index, label
-
-    return None, None
-
-
-def extract_inline_value(line: str, labels: list[str]) -> str | None:
-    for label in labels:
-        pattern = re.compile(
-            rf"^\s*{re.escape(label)}\s*[:\-]\s*(.+?)\s*$",
-            re.IGNORECASE,
-        )
-        match = pattern.match(line)
-
-        if match:
-            return match.group(1).strip()
-
-    return None
-
-
-def parse_text_field(
-    lines: list[str],
-    labels: list[str],
-    all_labels: set[str],
-) -> dict[str, Any]:
-    index, matched_label = find_label(lines, labels)
-
-    if index is None:
-        return {
-            "label_found": False,
-            "matched_label": None,
-            "value": None,
-            "source_line": None,
-        }
-
-    inline_value = extract_inline_value(lines[index], labels)
-
-    if inline_value:
-        return {
-            "label_found": True,
-            "matched_label": matched_label,
-            "value": inline_value,
-            "source_line": lines[index],
-        }
-
-    # Most flattened forms put the value on one of the next few lines.
-    for candidate_index in range(index + 1, min(index + 5, len(lines))):
-        candidate = lines[candidate_index].strip()
-
-        if not candidate or candidate.startswith("#"):
-            continue
-
-        if is_checkbox_line(candidate):
-            continue
-
-        if compact_text(candidate) in all_labels:
-            continue
-
-        if normalize_text(candidate) in {
-            "project categories",
-            "categories",
-            "declaration",
-        }:
-            continue
-
-        return {
-            "label_found": True,
-            "matched_label": matched_label,
-            "value": candidate,
-            "source_line": candidate,
-        }
-
-    return {
-        "label_found": True,
-        "matched_label": matched_label,
-        "value": None,
-        "source_line": None,
-    }
-
-
-def parse_checkbox_field(
-    lines: list[str],
-    labels: list[str],
-) -> dict[str, Any]:
-    compact_labels = [(label, compact_text(label)) for label in labels]
-
-    for line in lines:
-        if not is_checkbox_line(line):
-            continue
-
-        visible_label = checkbox_label(line)
-        visible_compact = compact_text(visible_label)
-
-        for label, label_compact in compact_labels:
-            if (
-                visible_compact == label_compact
-                or label_compact in visible_compact
-                or visible_compact in label_compact
-            ):
-                return {
-                    "label_found": True,
-                    "matched_label": label,
-                    "value": checkbox_state(line),
-                    "source_line": line,
-                }
-
-    # The label can remain readable even if OCR loses the box symbol.
-    index, matched_label = find_label(lines, labels)
-
-    return {
-        "label_found": index is not None,
-        "matched_label": matched_label,
-        "value": None,
-        "source_line": lines[index] if index is not None else None,
-    }
-
-
-def parse_schema_form(text: str, schema: dict[str, Any]) -> dict[str, Any]:
-    """Extract a known flattened form using labels from a small JSON schema."""
-
-    lines = nonempty_lines(text)
-    fields = schema.get("fields", [])
-    all_labels = {
-        compact_text(label)
-        for field in fields
-        for label in field.get("labels", [])
-    }
-    extracted_fields: dict[str, dict[str, Any]] = {}
-
-    for field in fields:
-        field_name = field["name"]
-        field_type = field.get("type", "text")
-        labels = field.get("labels", [])
-
-        if field_type == "checkbox":
-            result = parse_checkbox_field(lines, labels)
-        else:
-            result = parse_text_field(lines, labels, all_labels)
-
-        value_found = result["value"] is not None
-        extracted_fields[field_name] = {
-            "field_name": field_name,
-            "field_type": field_type,
-            "labels": labels,
-            "label_found": result["label_found"],
-            "matched_label": result["matched_label"],
-            "value": result["value"],
-            "value_found": value_found,
-            "source_line": result["source_line"],
-        }
-
-    expected_count = len(extracted_fields)
-    labels_found = sum(
-        bool(field["label_found"]) for field in extracted_fields.values()
-    )
-    values_found = sum(
-        bool(field["value_found"]) for field in extracted_fields.values()
-    )
-
-    return {
-        "schema_name": schema.get("schema_name", "unnamed_form_schema"),
-        "fields": extracted_fields,
-        "metrics": {
-            "expected_fields": expected_count,
-            "labels_found": labels_found,
-            "values_found": values_found,
-            "label_coverage_rate": round(
-                labels_found / expected_count if expected_count else 1.0,
-                4,
-            ),
-            "value_coverage_rate": round(
-                values_found / expected_count if expected_count else 1.0,
-                4,
-            ),
-        },
-    }
-
-
 def generic_form_candidates(text: str) -> list[dict[str, Any]]:
     """
     Collect form fields that can be extracted without knowing the template.
@@ -2000,124 +1790,6 @@ def normalized_output_language(value: Any) -> str:
     return language if language in {"en", "fr"} else "en"
 
 
-def localized_schema_text(
-    container: dict[str, Any],
-    key: str,
-    language: str,
-) -> str:
-    """Read a localized schema value while remaining backward compatible."""
-
-    language = normalized_output_language(language)
-    mapping = container.get(f"{key}s")
-
-    if isinstance(mapping, dict):
-        localized = str(mapping.get(language) or "").strip()
-
-        if localized:
-            return localized
-
-    localized = str(container.get(f"{key}_{language}") or "").strip()
-
-    if localized:
-        return localized
-
-    return str(container.get(key) or "").strip()
-
-
-def schema_display_label(
-    schema_field: dict[str, Any],
-    result_field: dict[str, Any] | None,
-    language: str,
-) -> str:
-    """Choose a source-language label from schema or extracted metadata."""
-
-    explicit_label = localized_schema_text(
-        schema_field,
-        "display_label",
-        language,
-    )
-
-    if explicit_label:
-        return explicit_label
-
-    if result_field:
-        for key in ("field_label", "matched_label"):
-            extracted_label = str(result_field.get(key) or "").strip()
-
-            if extracted_label:
-                return extracted_label
-
-    labels_by_language = schema_field.get("labels_by_language")
-
-    if isinstance(labels_by_language, dict):
-        localized_labels = labels_by_language.get(language, [])
-
-        if localized_labels:
-            return str(localized_labels[0])
-
-    labels = schema_field.get("labels", [])
-
-    if labels:
-        return str(labels[0])
-
-    field_name = str(schema_field.get("name") or "").replace("_", " ")
-    return field_name.title()
-
-
-def render_schema_form(
-    schema: dict[str, Any],
-    result_fields: dict[str, dict[str, Any]],
-    language: str,
-) -> str:
-    """Create a readable schema form using the PDF page language."""
-
-    language = normalized_output_language(language)
-    labels = FORM_TEXT_LABELS[language]
-    lines: list[str] = []
-    title = localized_schema_text(schema, "title", language)
-
-    if title:
-        lines.extend([title, ""])
-
-    current_section: str | None = None
-
-    for schema_field in schema.get("fields", []):
-        field_name = schema_field["name"]
-        field_type = schema_field.get("type", "text")
-        section = localized_schema_text(schema_field, "section", language)
-        result_field = result_fields.get(field_name)
-        label = schema_display_label(schema_field, result_field, language)
-        value = result_field.get("value") if result_field else None
-
-        if section and section != current_section:
-            if lines and lines[-1] != "":
-                lines.append("")
-
-            lines.append(section)
-            current_section = section
-
-        if field_type == "checkbox":
-            marker = "[x]" if value is True else "[ ]" if value is False else "[?]"
-            lines.append(f"{marker} {label}")
-            continue
-
-        rendered_value = (
-            str(value).strip()
-            if value is not None
-            else labels["not_extracted"]
-        )
-
-        if schema_field.get("multiline", False):
-            lines.extend([f"{label}:", rendered_value])
-        else:
-            lines.append(f"{label}: {rendered_value}")
-
-    while lines and lines[-1] == "":
-        lines.pop()
-
-    return "\n".join(lines) + "\n"
-
-
 def readable_fallback_field_label(
     field_name: str,
     field: dict[str, Any],
@@ -2185,25 +1857,16 @@ def render_generic_form(
 
 def run_form_processing(
     output_folder: Path,
-    schema_path: Path | None,
 ) -> None:
-    """Structure digital widgets or OCR form text and create readable forms."""
+    """Structure digital widgets or general form text into readable forms."""
 
     manifest_path = output_folder / "routing_manifest.json"
     markdown_path = output_folder / "document.md"
     widgets_path = output_folder / "forms" / "native_widgets.json"
     require_files(manifest_path, markdown_path, widgets_path)
 
-    schema: dict[str, Any] | None = None
-
-    if schema_path is not None:
-        schema_path = schema_path.expanduser().resolve()
-        require_files(schema_path)
-        schema = read_json(schema_path)
-
     manifest = read_json(manifest_path)
     all_widgets = read_json(widgets_path)
-    full_markdown = markdown_path.read_text(encoding="utf-8")
     forms_folder = output_folder / "forms"
     forms_folder.mkdir(parents=True, exist_ok=True)
 
@@ -2238,6 +1901,8 @@ def run_form_processing(
                 "page_number": page_number,
                 "status": "success",
                 "method": "pymupdf_native_widgets",
+                "field_completeness": "complete",
+                "schema_applied": False,
                 **structured,
             }
             page["routes"] = replace_route(
@@ -2246,38 +1911,10 @@ def run_form_processing(
                 "pymupdf_native_widgets_structured",
             )
 
-        elif page.get("form_candidate") and schema is not None:
-            # Use only this page's text in a multi-page document.
-            if manifest.get("page_count") == 1:
-                source_text = full_markdown
-            else:
-                source_text = Path(page["docling_text_file"]).read_text(
-                    encoding="utf-8"
-                )
-
-            structured = parse_schema_form(source_text, schema)
-            values_found = structured["metrics"]["values_found"]
-            expected_fields = structured["metrics"]["expected_fields"]
-            status = "success" if values_found == expected_fields else "partial"
-
-            page_result = {
-                "page_number": page_number,
-                "status": status,
-                "method": "docling_ocr_schema_parser",
-                **structured,
-                "generic_form_candidates": generic_form_candidates(
-                    source_text
-                ),
-            }
-            page["routes"] = replace_route(
-                page.get("routes", []),
-                "docling_ocr_form_candidate",
-                "docling_ocr_form_structured",
-            )
-
         elif page.get("form_candidate"):
-            # Without a known schema, preserve generic candidates but mark the
-            # result partial because field completeness cannot be guaranteed.
+            # A heterogeneous corpus cannot assume a known form template.
+            # Preserve explicit candidates and record coverage uncertainty
+            # separately from whether extraction executed successfully.
             source_text = Path(page["docling_text_file"]).read_text(
                 encoding="utf-8"
             )
@@ -2295,8 +1932,10 @@ def run_form_processing(
             }
             page_result = {
                 "page_number": page_number,
-                "status": "partial",
+                "status": "success",
                 "method": "docling_generic_form_parser",
+                "field_completeness": "unknown",
+                "schema_applied": False,
                 "fields": generic_fields,
                 "metrics": {
                     "candidate_count": len(candidates),
@@ -2306,7 +1945,7 @@ def run_form_processing(
             page["routes"] = replace_route(
                 page.get("routes", []),
                 "docling_ocr_form_candidate",
-                "docling_generic_form_partial",
+                "docling_generic_form_extracted",
             )
 
         else:
@@ -2315,18 +1954,11 @@ def run_form_processing(
         page_result["output_language"] = output_language
         page_result["language_source"] = language_source
 
-        if schema is not None:
-            readable_text = render_schema_form(
-                schema,
-                page_result.get("fields", {}),
-                output_language,
-            )
-        else:
-            readable_text = render_generic_form(
-                fields=page_result.get("fields", {}),
-                method=page_result["method"],
-                language=output_language,
-            )
+        readable_text = render_generic_form(
+            fields=page_result.get("fields", {}),
+            method=page_result["method"],
+            language=output_language,
+        )
 
         readable_path = (
             forms_folder / f"page_{page_number:03d}_form_readable.txt"
@@ -2384,10 +2016,7 @@ def run_extraction(args: argparse.Namespace) -> None:
         inspection_path=inspection_path,
         languages=args.languages,
     )
-    run_form_processing(
-        output_folder=output_folder,
-        schema_path=args.form_schema,
-    )
+    run_form_processing(output_folder=output_folder)
 
     print(f"Output folder: {output_folder}")
 
@@ -2913,6 +2542,16 @@ def prepare_forms_for_finalize(
             form["language_source"] = "finalize_backfill"
 
         method = str(form.get("method") or "")
+
+        if method == "docling_generic_form_parser":
+            # Older final-1.8 runs used "partial" to mean that exhaustive
+            # field coverage was unknowable without a template. Treat those
+            # records as successful extraction while preserving uncertainty.
+            if form.get("status") == "partial":
+                form["status"] = "success"
+
+            form.setdefault("field_completeness", "unknown")
+            form.setdefault("schema_applied", False)
 
         if method in {
             "pymupdf_native_widgets",
@@ -4455,6 +4094,9 @@ def run_finalize(args: argparse.Namespace) -> None:
     structured_forms["forms"] = forms
     successful_forms = sum(form.get("status") == "success" for form in forms)
     partial_forms = sum(form.get("status") == "partial" for form in forms)
+    uncertain_forms = sum(
+        form.get("field_completeness") == "unknown" for form in forms
+    )
     charts_complete = completed_charts == manifest.get("chart_task_count", 0)
     photographs_complete = completed_photographs == manifest.get(
         "photograph_task_count", 0
@@ -4659,6 +4301,7 @@ def run_finalize(args: argparse.Namespace) -> None:
         "form_pages_structured": len(forms),
         "form_pages_successful": successful_forms,
         "form_pages_partial": partial_forms,
+        "form_pages_field_completeness_unknown": uncertain_forms,
         "form_fields_extracted": form_fields_extracted,
         "readable_form_pages": readable_form_pages,
         "forms_inserted_inline": form_placement[
