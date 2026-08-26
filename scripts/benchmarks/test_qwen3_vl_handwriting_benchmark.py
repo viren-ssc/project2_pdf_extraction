@@ -174,6 +174,48 @@ class QwenBenchmarkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing"):
                 BENCHMARK.load_manifest(manifest_path, check_files=False)
 
+    def test_manifest_accepts_explicit_unlabeled_scale_run(self) -> None:
+        """A larger scale run preserves its lack of manual page labels."""
+
+        pages = [
+            {
+                "id": f"scale-{index:03d}",
+                "pdf": f"sample-{index:03d}.pdf",
+                "page_number": 1,
+                "category": "unlabeled_scale",
+                "language": "unknown",
+            }
+            for index in range(1, 100)
+        ]
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            manifest_path = Path(temporary_folder) / "scale-pages.json"
+            manifest_path.write_text(
+                json.dumps({"pages": pages}), encoding="utf-8"
+            )
+
+            result = BENCHMARK.load_manifest(
+                manifest_path,
+                max_pages=99,
+                check_files=False,
+            )
+
+            self.assertEqual(len(result["pages"]), 99)
+            self.assertEqual(result["pages"][0]["category"], "unlabeled_scale")
+
+    def test_manifest_rejects_mixed_scale_and_pilot_categories(self) -> None:
+        """Unreviewed pages cannot inherit the curated pilot interpretation."""
+
+        pages = manifest_pages()
+        pages[0]["category"] = "unlabeled_scale"
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            manifest_path = Path(temporary_folder) / "mixed-pages.json"
+            manifest_path.write_text(
+                json.dumps({"pages": pages}), encoding="utf-8"
+            )
+
+            with self.assertRaisesRegex(ValueError, "cannot be mixed"):
+                BENCHMARK.load_manifest(manifest_path, check_files=False)
+
     def test_manifest_rejects_duplicate_pdf_page(self) -> None:
         """Different IDs cannot cause one page to bias the small pilot."""
 

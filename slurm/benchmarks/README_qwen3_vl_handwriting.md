@@ -5,7 +5,7 @@ one persistent vLLM server. It does not change the production extraction
 pipeline and never passes ground truth or existing extraction text to the
 model.
 
-The scripts default to cluster name `gscp7`, as specified for this pilot. If
+The scripts default to cluster name `gpsc7`. If
 the scheduler uses a different spelling, set `QWEN_CLUSTER` when submitting.
 The jobs record the actual cluster, GPU model, VRAM, driver, and CUDA runtime.
 
@@ -44,6 +44,10 @@ Select 10 to 20 pages across all three categories:
 - `handwritten_form`
 - `negative_control`
 
+Larger throughput runs may instead use only the `unlabeled_scale` category.
+Do not mix that category with the three curated pilot categories. An unlabeled
+scale run measures performance and robustness, not handwriting quality.
+
 Use `en`, `fr`, `bilingual`, or `unknown` for language. Include both English
 and French wherever the available sample corpus permits it. Keep selection
 notes factual because they are copied into the raw result provenance.
@@ -62,7 +66,7 @@ $QWEN_PYTHON \
 Run from the repository root on the submission host:
 
 ```bash
-QWEN_CLUSTER=gscp7 \
+QWEN_CLUSTER=gpsc7 \
 bash slurm/benchmarks/submit_qwen3_vl_handwriting_benchmark.sh \
   /path/to/qwen3-vl-handwriting-pages.json \
   qwen3_vl_handwriting_01
@@ -88,6 +92,21 @@ export OUTPUT_ROOT=/path/to/ignored/output-root
 Keep the default 4,096 output-token limit and both pixel budgets for the
 planned comparison. Supplying `MODEL_REVISION` makes repeat runs independent
 of later changes to the model repository.
+
+The validated 99-PDF scale sample can be run as one first-page request per PDF
+after generating an `unlabeled_scale` manifest under ignored `outputs/`. This
+explicitly raises the page limit and worker time without changing pilot
+defaults:
+
+```bash
+export MAX_PAGES=99
+export QWEN_JOB_TIME=12:00:00
+export QWEN_CLUSTER=gpsc7
+
+bash slurm/benchmarks/submit_qwen3_vl_handwriting_benchmark.sh \
+  outputs/qwen3-vl-manifests/scale_99_first_pages.json \
+  qwen3_vl_scale_99_first_pages_01
+```
 
 ## Outputs
 

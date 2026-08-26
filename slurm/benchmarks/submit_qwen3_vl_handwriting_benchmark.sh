@@ -12,10 +12,12 @@ BENCHMARK_SCRIPT="$PROJECT_ROOT/scripts/benchmarks/qwen3_vl_handwriting_benchmar
 TRANSFORMERS_WORKER="$PROJECT_ROOT/slurm/benchmarks/run_qwen3_vl_transformers.sh"
 VLLM_WORKER="$PROJECT_ROOT/slurm/benchmarks/run_qwen3_vl_vllm.sh"
 QWEN_PYTHON="${QWEN_PYTHON:-/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-qwen3-vl/bin/python}"
-QWEN_CLUSTER="${QWEN_CLUSTER:-gscp7}"
+QWEN_CLUSTER="${QWEN_CLUSTER:-gpsc7}"
+QWEN_JOB_TIME="${QWEN_JOB_TIME:-03:00:00}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-$PROJECT_ROOT/outputs/qwen3-vl-handwriting}"
 MODEL_ID="${MODEL_ID:-Qwen/Qwen3-VL-8B-Instruct}"
 MODEL_REVISION="${MODEL_REVISION:-}"
+MAX_PAGES="${MAX_PAGES:-20}"
 MANIFEST_PATH="$(realpath -- "$1")"
 RUN_NAME="$2"
 
@@ -27,6 +29,10 @@ fi
 if [[ ! -x "$QWEN_PYTHON" ]]; then
     echo "Qwen Python was not found: $QWEN_PYTHON" >&2
     exit 1
+fi
+if [[ ! "$MAX_PAGES" =~ ^[1-9][0-9]*$ ]]; then
+    echo "MAX_PAGES must be a positive integer: $MAX_PAGES" >&2
+    exit 2
 fi
 for required_file in \
     "$MANIFEST_PATH" \
@@ -55,11 +61,12 @@ if [[ -e "$RUN_DIR" ]]; then
 fi
 
 "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" validate-manifest \
-    --manifest "$MANIFEST_PATH"
+    --manifest "$MANIFEST_PATH" \
+    --max-pages "$MAX_PAGES"
 
 mkdir -p "$PROJECT_ROOT/logs/qwen3-vl"
 
-common_export="ALL,MANIFEST_PATH=$MANIFEST_PATH,RUN_NAME=$RUN_NAME,OUTPUT_ROOT=$OUTPUT_ROOT,QWEN_PYTHON=$QWEN_PYTHON,MODEL_ID=$MODEL_ID,MODEL_REVISION=$MODEL_REVISION"
+common_export="ALL,MANIFEST_PATH=$MANIFEST_PATH,RUN_NAME=$RUN_NAME,OUTPUT_ROOT=$OUTPUT_ROOT,QWEN_PYTHON=$QWEN_PYTHON,MODEL_ID=$MODEL_ID,MODEL_REVISION=$MODEL_REVISION,MAX_PAGES=$MAX_PAGES"
 
 parse_job_id() {
     local raw_submission="$1"
@@ -76,6 +83,7 @@ TRANSFORMERS_SUBMISSION="$(
     sbatch \
         --parsable \
         --clusters="$QWEN_CLUSTER" \
+        --time="$QWEN_JOB_TIME" \
         --export="$common_export" \
         "$TRANSFORMERS_WORKER"
 )"
@@ -85,6 +93,7 @@ VLLM_SUBMISSION="$(
     sbatch \
         --parsable \
         --clusters="$QWEN_CLUSTER" \
+        --time="$QWEN_JOB_TIME" \
         --dependency="afterany:$TRANSFORMERS_JOB" \
         --export="$common_export" \
         "$VLLM_WORKER"

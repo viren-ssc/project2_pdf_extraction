@@ -5,7 +5,7 @@
 #SBATCH --error=/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/logs/qwen3-vl/%x-%j.err
 #SBATCH --partition=gpu_a100
 #SBATCH --account=ssc_dsai__gpu_a100
-#SBATCH --clusters=gscp7
+#SBATCH --clusters=gpsc7
 #SBATCH --time=03:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -29,6 +29,7 @@ MODEL_REVISION="${MODEL_REVISION:-}"
 PIXEL_BUDGETS="${PIXEL_BUDGETS:-1300000,2600000}"
 MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-4096}"
 RENDER_DPI="${RENDER_DPI:-200}"
+MAX_PAGES="${MAX_PAGES:-20}"
 VLLM_PORT="${VLLM_PORT:-$((20000 + SLURM_JOB_ID % 20000))}"
 VLLM_API_KEY="${VLLM_API_KEY:-qwen3vl-${SLURM_JOB_ID}}"
 VLLM_STARTUP_TIMEOUT_SECONDS="${VLLM_STARTUP_TIMEOUT_SECONDS:-1200}"
@@ -234,6 +235,7 @@ export VLLM_SERVER_STARTUP_SECONDS="$SECONDS"
     --pixel-budgets "$PIXEL_BUDGETS" \
     --max-new-tokens "$MAX_NEW_TOKENS" \
     --render-dpi "$RENDER_DPI" \
+    --max-pages "$MAX_PAGES" \
     --base-url "http://127.0.0.1:${VLLM_PORT}/v1" \
     --api-key "$VLLM_API_KEY"
 

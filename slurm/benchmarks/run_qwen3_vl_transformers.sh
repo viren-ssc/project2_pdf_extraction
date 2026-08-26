@@ -5,7 +5,7 @@
 #SBATCH --error=/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/logs/qwen3-vl/%x-%j.err
 #SBATCH --partition=gpu_a100
 #SBATCH --account=ssc_dsai__gpu_a100
-#SBATCH --clusters=gscp7
+#SBATCH --clusters=gpsc7
 #SBATCH --time=03:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -29,6 +29,7 @@ MODEL_REVISION="${MODEL_REVISION:-}"
 PIXEL_BUDGETS="${PIXEL_BUDGETS:-1300000,2600000}"
 MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-4096}"
 RENDER_DPI="${RENDER_DPI:-200}"
+MAX_PAGES="${MAX_PAGES:-20}"
 
 if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
       ! "$RUN_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
@@ -159,7 +160,8 @@ MONITOR_PID=$!
     --model-metadata "$MODEL_METADATA" \
     --pixel-budgets "$PIXEL_BUDGETS" \
     --max-new-tokens "$MAX_NEW_TOKENS" \
-    --render-dpi "$RENDER_DPI"
+    --render-dpi "$RENDER_DPI" \
+    --max-pages "$MAX_PAGES"
 
 finalize_job 0
 

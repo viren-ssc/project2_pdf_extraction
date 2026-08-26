@@ -32,11 +32,13 @@ DEFAULT_PIXEL_BUDGETS = (1_300_000, 2_600_000)
 DEFAULT_MAX_NEW_TOKENS = 4096
 DEFAULT_RENDER_DPI = 200
 IMAGE_FACTOR = 32
-MANIFEST_CATEGORIES = {
+PILOT_CATEGORIES = {
     "complete_handwritten",
     "handwritten_form",
     "negative_control",
 }
+SCALE_CATEGORY = "unlabeled_scale"
+MANIFEST_CATEGORIES = PILOT_CATEGORIES | {SCALE_CATEGORY}
 PROMPT = """Faithfully transcribe all visible text on this page.
 
 Preserve the original language, spelling, capitalization, punctuation, accents, line breaks, and reading order. Include printed and handwritten text exactly as shown. Do not correct spelling or grammar. Do not complete partial words or blank fields. Do not infer missing content. Do not translate, summarize, explain, or describe the page. Do not invent text. When text is present but unreadable, write [ILLEGIBLE] at that location. Return only the transcription, with no commentary and no Markdown fences."""
@@ -243,10 +245,18 @@ def load_manifest(
         page_selections.add(selection)
         categories.add(category)
 
-    missing_categories = MANIFEST_CATEGORIES - categories
-    if missing_categories:
-        missing = ", ".join(sorted(missing_categories))
-        raise ValueError(f"Manifest must include every pilot category; missing: {missing}")
+    if SCALE_CATEGORY in categories:
+        if categories != {SCALE_CATEGORY}:
+            raise ValueError(
+                "Unlabeled scale pages cannot be mixed with curated pilot categories"
+            )
+    else:
+        missing_categories = PILOT_CATEGORIES - categories
+        if missing_categories:
+            missing = ", ".join(sorted(missing_categories))
+            raise ValueError(
+                f"Manifest must include every pilot category; missing: {missing}"
+            )
 
     return {
         "manifest_path": manifest_path,
