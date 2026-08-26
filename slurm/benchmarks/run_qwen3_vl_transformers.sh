@@ -164,5 +164,16 @@ MONITOR_PID=$!
     --max-pages "$MAX_PAGES"
 
 finalize_job 0
+if ! "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" publish-report --run-dir "$RUN_DIR"
+then
+    "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
+        --backend-dir "$BACKEND_DIR" \
+        --gpu-samples "$GPU_SAMPLES" \
+        --job-exit-code 1 || true
+    "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" report \
+        --run-dir "$RUN_DIR" \
+        --allow-partial || true
+    exit 1
+fi
 
 echo "Transformers benchmark complete: $BACKEND_DIR"

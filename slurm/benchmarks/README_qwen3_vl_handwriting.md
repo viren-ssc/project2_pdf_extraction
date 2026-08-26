@@ -166,8 +166,13 @@ The combined report is written only after both successful backends pass strict
 comparison checks for checkpoint, manifest, prompt, generation settings,
 software versions, GPU characteristics, page/configuration keys, input
 dimensions, and prepared-image hashes. A failed or partial run does not create
-a valid-looking comparison. For diagnosis only, explicitly create a report
-labeled incomplete:
+a valid-looking comparison. Either worker may finish first during a manual
+retry. That worker records its own success and leaves report creation to the
+last successful worker instead of turning the pending comparison into a job
+failure. Wrapper-finalized metadata prevents publication before GPU, SLURM,
+and server-log checks finish. An atomic lock prevents simultaneous manual
+retries from writing the shared report together. For diagnosis only,
+explicitly create a report labeled incomplete:
 
 ```bash
 $QWEN_PYTHON \

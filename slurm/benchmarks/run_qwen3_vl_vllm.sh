@@ -240,7 +240,7 @@ export VLLM_SERVER_STARTUP_SECONDS="$SECONDS"
     --api-key "$VLLM_API_KEY"
 
 finalize_job 0
-if ! "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" report --run-dir "$RUN_DIR"
+if ! "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" publish-report --run-dir "$RUN_DIR"
 then
     "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
         --backend-dir "$BACKEND_DIR" \
@@ -254,4 +254,3 @@ then
 fi
 
 echo "vLLM benchmark complete: $BACKEND_DIR"
-echo "Combined report: $RUN_DIR/report.md"

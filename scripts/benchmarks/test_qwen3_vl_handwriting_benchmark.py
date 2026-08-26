@@ -589,6 +589,52 @@ class QwenBenchmarkTests(unittest.TestCase):
 
         self.assertFalse(partial["comparison"]["complete"])
 
+    def test_report_publication_waits_for_wrapper_finalization(self) -> None:
+        """Backend completion alone cannot publish the shared report."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            run_dir = Path(temporary_folder)
+            for backend in ("transformers", "vllm"):
+                backend_dir = run_dir / backend
+                backend_dir.mkdir()
+                (backend_dir / "run_metadata.json").write_text(
+                    json.dumps(comparable_metadata(backend)), encoding="utf-8"
+                )
+
+            published = BENCHMARK.publish_report_if_ready(run_dir)
+
+        self.assertFalse(published)
+
+    def test_report_publication_requires_and_locks_finalized_backends(self) -> None:
+        """Final wrappers publish once and a concurrent publisher waits."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            run_dir = Path(temporary_folder)
+            for backend in ("transformers", "vllm"):
+                backend_dir = run_dir / backend
+                backend_dir.mkdir()
+                metadata_value = comparable_metadata(backend)
+                metadata_value.update({
+                    "wrapper_finalized": True,
+                    "wrapper_exit_code": 0,
+                })
+                (backend_dir / "run_metadata.json").write_text(
+                    json.dumps(metadata_value), encoding="utf-8"
+                )
+                (backend_dir / "raw_results.jsonl").write_text(
+                    json.dumps(comparable_record(backend)) + "\n", encoding="utf-8"
+                )
+
+            (run_dir / ".report.lock").write_text("busy\n", encoding="utf-8")
+            self.assertFalse(BENCHMARK.publish_report_if_ready(run_dir))
+            (run_dir / ".report.lock").unlink()
+
+            published = BENCHMARK.publish_report_if_ready(run_dir)
+
+            self.assertTrue(published)
+            self.assertTrue((run_dir / "summary.json").is_file())
+            self.assertFalse((run_dir / ".report.lock").exists())
+
     def test_run_benchmark_marks_request_failures_and_exits_nonzero(self) -> None:
         """Preserved request errors produce a terminal unsuccessful run."""
 
