@@ -1,0 +1,9 @@
+{
+  "model_id": "Qwen/Qwen3-VL-8B-Instruct",
+  "requested_revision": null,
+  "checkpoint_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+  "snapshot_path": "/gpfs/fs7/ssc/ssc_dsai/.cache/huggingface/hub/models--Qwen--Qwen3-VL-8B-Instruct/snapshots/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+  "model_download_status": "already_cached",
+  "model_resolution_seconds": 0.033,
+  "resolved_at": "2026-08-26T15:28:47.072339+00:00"
+}

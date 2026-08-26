@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "backend": "vllm",
+  "model": {
+    "model_id": "Qwen/Qwen3-VL-8B-Instruct",
+    "requested_revision": null,
+    "checkpoint_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "snapshot_path": "/gpfs/fs7/ssc/ssc_dsai/.cache/huggingface/hub/models--Qwen--Qwen3-VL-8B-Instruct/snapshots/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "model_download_status": "reused_transformers_snapshot",
+    "model_resolution_seconds": 0.0,
+    "resolved_at": "2026-08-26T16:01:37.592002+00:00",
+    "reused_from": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/qwen3-vl-handwriting/qwen3_vl_scale_99_first_pages_02/transformers/model_metadata.json"
+  },
+  "started_at": null,
+  "finished_at": "2026-08-26T16:21:41.481178+00:00",
+  "benchmark_status": "worker_startup_failure",
+  "completed": false,
+  "fatal_error": {
+    "type": "WorkerStartupError",
+    "message": "Worker exited before the benchmark client initialized",
+    "out_of_memory": false
+  },
+  "process_peak_rss_mib": null,
+  "process_role": "http_client_and_benchmark",
+  "slurm_max_rss": "5487132K",
+  "wrapper_exit_code": 1,
+  "peak_gpu_memory_used_mib": 34617.0,
+  "gpu_memory_sample_count": 1100,
+  "server_out_of_memory": false
+}

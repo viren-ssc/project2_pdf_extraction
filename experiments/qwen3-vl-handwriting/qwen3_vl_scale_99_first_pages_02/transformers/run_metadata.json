@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "run_id": "transformers-81214150e8ef",
+  "backend": "transformers",
+  "benchmark_name": "qwen3-vl-scale-99-first-pages",
+  "manifest_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction/outputs/qwen3-vl-manifests/scale_99_first_pages.json",
+  "manifest_sha256": "d695502ad54d4cb3d2ae56e9b904259345f328364e588bcf01641db98f5808db",
+  "selected_pages": 99,
+  "pixel_budgets": [
+    1300000,
+    2600000
+  ],
+  "max_new_tokens": 4096,
+  "render_dpi": 200,
+  "prompt": "Faithfully transcribe all visible text on this page.\n\nPreserve the original language, spelling, capitalization, punctuation, accents, line breaks, and reading order. Include printed and handwritten text exactly as shown. Do not correct spelling or grammar. Do not complete partial words or blank fields. Do not infer missing content. Do not translate, summarize, explain, or describe the page. Do not invent text. When text is present but unreadable, write [ILLEGIBLE] at that location. Return only the transcription, with no commentary and no Markdown fences.",
+  "generation_settings": {
+    "strategy": "greedy",
+    "do_sample": false,
+    "temperature": 0.0,
+    "max_new_tokens": 4096
+  },
+  "warmup_requests": 1,
+  "warmup_excluded_from_statistics": true,
+  "model": {
+    "model_id": "Qwen/Qwen3-VL-8B-Instruct",
+    "requested_revision": null,
+    "checkpoint_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "snapshot_path": "/gpfs/fs7/ssc/ssc_dsai/.cache/huggingface/hub/models--Qwen--Qwen3-VL-8B-Instruct/snapshots/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "model_download_status": "already_cached",
+    "model_resolution_seconds": 0.033,
+    "resolved_at": "2026-08-26T15:28:47.072339+00:00"
+  },
+  "environment": {
+    "platform": "Linux-5.15.0-1108-nvidia-x86_64-with-glibc2.39",
+    "versions": {
+      "python": "3.11.16",
+      "pytorch": "2.13.0",
+      "transformers": "5.16.0",
+      "vllm": "0.28.0",
+      "qwen_vl_utils": "0.0.14",
+      "pymupdf": "1.28.2",
+      "pillow": "12.3.0",
+      "openai": "3.3.1"
+    },
+    "cuda_runtime": "13.0",
+    "nvidia_smi_gpu_query": "NVIDIA A100-SXM4-40GB, 40960, 590.48.01",
+    "slurm": {
+      "slurm_cluster_name": "gpsc7",
+      "slurm_job_id": "8279947",
+      "slurm_job_name": "qwen3vl-transformers",
+      "slurm_job_nodelist": "ib14gpu-005",
+      "slurm_cpus_per_task": "18",
+      "slurm_mem_per_node": "65536"
+    }
+  },
+  "started_at": "2026-08-26T15:28:55.100133+00:00",
+  "model_load_seconds": 40.1349,
+  "server_startup_seconds": null,
+  "process_peak_rss_mib": 17578.465,
+  "process_role": "model_and_benchmark",
+  "slurm_max_rss": "6692784K",
+  "peak_gpu_memory_used_mib": 18755.0,
+  "server_out_of_memory": false,
+  "measured_requests": 198,
+  "failed_measured_requests": 0,
+  "failed_warmup_requests": 0,
+  "benchmark_status": "success",
+  "fatal_error": null,
+  "completed": true,
+  "finished_at": "2026-08-26T18:17:14.921588+00:00",
+  "wrapper_exit_code": 0,
+  "gpu_memory_sample_count": 9302
+}

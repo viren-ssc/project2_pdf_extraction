@@ -1,0 +1,316 @@
+{
+  "schema_version": 1,
+  "created_at": "2026-08-26T18:13:35.163658+00:00",
+  "prompt": "Faithfully transcribe all visible text on this page.\n\nPreserve the original language, spelling, capitalization, punctuation, accents, line breaks, and reading order. Include printed and handwritten text exactly as shown. Do not correct spelling or grammar. Do not complete partial words or blank fields. Do not infer missing content. Do not translate, summarize, explain, or describe the page. Do not invent text. When text is present but unreadable, write [ILLEGIBLE] at that location. Return only the transcription, with no commentary and no Markdown fences.",
+  "comparison": {
+    "complete": false,
+    "issues": [
+      "transformers benchmark did not complete successfully",
+      "backend page and pixel-budget request sets differ"
+    ]
+  },
+  "backends": {
+    "transformers": {
+      "attempted_pages": 184,
+      "successful_pages": 184,
+      "failed_pages": 0,
+      "out_of_memory_failures": 0,
+      "failure_rate": 0.0,
+      "truncated_pages": 49,
+      "truncation_rate": 0.266304,
+      "measured_attempt_seconds": 9806.6377,
+      "total_page_latency_seconds": {
+        "count": 184,
+        "median": 19.1069,
+        "p90": 146.7882,
+        "maximum": 147.4176
+      },
+      "inference_latency_seconds": {
+        "count": 184,
+        "median": 18.9486,
+        "p90": 146.3594,
+        "maximum": 146.9616
+      },
+      "time_to_first_token_seconds": {
+        "count": 0,
+        "median": null,
+        "p90": null,
+        "maximum": null
+      },
+      "output_tokens_per_second": {
+        "count": 184,
+        "median": 27.7065,
+        "p90": 28.0485,
+        "maximum": 28.1718
+      },
+      "peak_allocated_vram_mib": 17758.407,
+      "peak_reserved_vram_mib": 18238.0,
+      "successful_request_configurations_per_hour": 67.5461,
+      "model_load_seconds": 40.1349,
+      "server_startup_seconds": null,
+      "process_peak_rss_mib": null,
+      "process_role": "model_and_benchmark",
+      "benchmark_status": "running",
+      "slurm_max_rss": null,
+      "peak_gpu_memory_used_mib": null,
+      "server_out_of_memory": false,
+      "by_pixel_budget": {
+        "1300000": {
+          "attempted_pages": 99,
+          "successful_pages": 99,
+          "failed_pages": 0,
+          "out_of_memory_failures": 0,
+          "failure_rate": 0.0,
+          "truncated_pages": 25,
+          "truncation_rate": 0.252525,
+          "measured_attempt_seconds": 5029.9665,
+          "total_page_latency_seconds": {
+            "count": 99,
+            "median": 19.0345,
+            "p90": 146.3617,
+            "maximum": 147.2024
+          },
+          "inference_latency_seconds": {
+            "count": 99,
+            "median": 18.9155,
+            "p90": 146.0016,
+            "maximum": 146.8196
+          },
+          "time_to_first_token_seconds": {
+            "count": 0,
+            "median": null,
+            "p90": null,
+            "maximum": null
+          },
+          "output_tokens_per_second": {
+            "count": 99,
+            "median": 27.813,
+            "p90": 28.0844,
+            "maximum": 28.1718
+          },
+          "peak_allocated_vram_mib": 17546.511,
+          "peak_reserved_vram_mib": 17786.0,
+          "successful_pages_per_hour": 70.8553
+        },
+        "2600000": {
+          "attempted_pages": 85,
+          "successful_pages": 85,
+          "failed_pages": 0,
+          "out_of_memory_failures": 0,
+          "failure_rate": 0.0,
+          "truncated_pages": 24,
+          "truncation_rate": 0.282353,
+          "measured_attempt_seconds": 4776.6712,
+          "total_page_latency_seconds": {
+            "count": 85,
+            "median": 19.4495,
+            "p90": 146.9382,
+            "maximum": 147.4176
+          },
+          "inference_latency_seconds": {
+            "count": 85,
+            "median": 19.3043,
+            "p90": 146.4964,
+            "maximum": 146.9616
+          },
+          "time_to_first_token_seconds": {
+            "count": 0,
+            "median": null,
+            "p90": null,
+            "maximum": null
+          },
+          "output_tokens_per_second": {
+            "count": 85,
+            "median": 27.4542,
+            "p90": 27.9787,
+            "maximum": 28.0352
+          },
+          "peak_allocated_vram_mib": 17758.407,
+          "peak_reserved_vram_mib": 18238.0,
+          "successful_pages_per_hour": 64.0613
+        }
+      }
+    },
+    "vllm": {
+      "attempted_pages": 198,
+      "successful_pages": 198,
+      "failed_pages": 0,
+      "out_of_memory_failures": 0,
+      "failure_rate": 0.0,
+      "truncated_pages": 49,
+      "truncation_rate": 0.247475,
+      "measured_attempt_seconds": 3922.4983,
+      "total_page_latency_seconds": {
+        "count": 198,
+        "median": 7.7672,
+        "p90": 57.3157,
+        "maximum": 57.4001
+      },
+      "inference_latency_seconds": {
+        "count": 198,
+        "median": 7.4164,
+        "p90": 56.3437,
+        "maximum": 56.3698
+      },
+      "time_to_first_token_seconds": {
+        "count": 198,
+        "median": 0.4528,
+        "p90": 0.5328,
+        "maximum": 0.5918
+      },
+      "output_tokens_per_second": {
+        "count": 198,
+        "median": 72.4496,
+        "p90": 73.7977,
+        "maximum": 74.6899
+      },
+      "peak_allocated_vram_mib": null,
+      "peak_reserved_vram_mib": null,
+      "successful_request_configurations_per_hour": 181.7209,
+      "model_load_seconds": null,
+      "server_startup_seconds": 141.0,
+      "process_peak_rss_mib": 984.457,
+      "process_role": "http_client_and_benchmark",
+      "benchmark_status": "success",
+      "slurm_max_rss": "9030624K",
+      "peak_gpu_memory_used_mib": 36255.0,
+      "server_out_of_memory": false,
+      "by_pixel_budget": {
+        "1300000": {
+          "attempted_pages": 99,
+          "successful_pages": 99,
+          "failed_pages": 0,
+          "out_of_memory_failures": 0,
+          "failure_rate": 0.0,
+          "truncated_pages": 25,
+          "truncation_rate": 0.252525,
+          "measured_attempt_seconds": 1944.081,
+          "total_page_latency_seconds": {
+            "count": 99,
+            "median": 7.3998,
+            "p90": 56.1987,
+            "maximum": 56.4317
+          },
+          "inference_latency_seconds": {
+            "count": 99,
+            "median": 7.1804,
+            "p90": 55.5031,
+            "maximum": 55.5471
+          },
+          "time_to_first_token_seconds": {
+            "count": 99,
+            "median": 0.2192,
+            "p90": 0.2549,
+            "maximum": 0.4346
+          },
+          "output_tokens_per_second": {
+            "count": 99,
+            "median": 73.0336,
+            "p90": 73.8069,
+            "maximum": 74.6899
+          },
+          "peak_allocated_vram_mib": null,
+          "peak_reserved_vram_mib": null,
+          "successful_pages_per_hour": 183.3257
+        },
+        "2600000": {
+          "attempted_pages": 99,
+          "successful_pages": 99,
+          "failed_pages": 0,
+          "out_of_memory_failures": 0,
+          "failure_rate": 0.0,
+          "truncated_pages": 24,
+          "truncation_rate": 0.242424,
+          "measured_attempt_seconds": 1978.4173,
+          "total_page_latency_seconds": {
+            "count": 99,
+            "median": 7.8944,
+            "p90": 57.3467,
+            "maximum": 57.4001
+          },
+          "inference_latency_seconds": {
+            "count": 99,
+            "median": 7.5465,
+            "p90": 56.3602,
+            "maximum": 56.3698
+          },
+          "time_to_first_token_seconds": {
+            "count": 99,
+            "median": 0.4992,
+            "p90": 0.5401,
+            "maximum": 0.5918
+          },
+          "output_tokens_per_second": {
+            "count": 99,
+            "median": 69.8339,
+            "p90": 72.6835,
+            "maximum": 72.7075
+          },
+          "peak_allocated_vram_mib": null,
+          "peak_reserved_vram_mib": null,
+          "successful_pages_per_hour": 180.144
+        }
+      }
+    }
+  },
+  "acceptance_checks": {
+    "transformers": {
+      "comparison_eligible": false,
+      "run_complete": false,
+      "by_pixel_budget": {
+        "1300000": {
+          "measurement_eligible": false,
+          "automated_thresholds_pass": false,
+          "all_pages_completed": true,
+          "no_out_of_memory_failures": true,
+          "median_warm_page_latency_at_most_30_seconds": true,
+          "truncation_rate_below_5_percent": false
+        },
+        "2600000": {
+          "measurement_eligible": false,
+          "automated_thresholds_pass": false,
+          "all_pages_completed": true,
+          "no_out_of_memory_failures": true,
+          "median_warm_page_latency_at_most_30_seconds": true,
+          "truncation_rate_below_5_percent": false
+        }
+      },
+      "quality_review": null,
+      "memory_headroom_review": null
+    },
+    "vllm": {
+      "comparison_eligible": false,
+      "run_complete": true,
+      "by_pixel_budget": {
+        "1300000": {
+          "measurement_eligible": false,
+          "automated_thresholds_pass": false,
+          "all_pages_completed": true,
+          "no_out_of_memory_failures": true,
+          "median_warm_page_latency_at_most_30_seconds": true,
+          "truncation_rate_below_5_percent": false
+        },
+        "2600000": {
+          "measurement_eligible": false,
+          "automated_thresholds_pass": false,
+          "all_pages_completed": true,
+          "no_out_of_memory_failures": true,
+          "median_warm_page_latency_at_most_30_seconds": true,
+          "truncation_rate_below_5_percent": false
+        }
+      },
+      "quality_review": null,
+      "memory_headroom_review": null
+    }
+  },
+  "manual_review_required": [
+    "Faithful transcription versus plausible correction",
+    "Missing handwritten fields",
+    "Printed and handwritten text confusion",
+    "French accents and proper nouns",
+    "Reading order",
+    "Repeated or invented passages",
+    "Higher pixel budget improvement for small handwriting",
+    "Comparison with the existing extraction"
+  ]
+}
