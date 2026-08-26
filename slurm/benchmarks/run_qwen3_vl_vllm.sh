@@ -155,22 +155,6 @@ finalize_job() {
         fi
     fi
 }
-other_backend_succeeded() {
-    local metadata_path="$RUN_DIR/transformers/run_metadata.json"
-
-    [[ -f "$metadata_path" ]] && \
-        "$QWEN_PYTHON" -c \
-        'import json, sys; value = json.load(open(sys.argv[1], encoding="utf-8")); raise SystemExit(0 if value.get("completed") is True and value.get("benchmark_status") == "success" else 1)' \
-        "$metadata_path"
-}
-write_combined_report_if_ready() {
-    if ! other_backend_succeeded; then
-        echo "Combined report pending: Transformers has not completed successfully."
-        return
-    fi
-    "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" report --run-dir "$RUN_DIR"
-    echo "Combined report: $RUN_DIR/report.md"
-}
 trap 'status=$?; finalize_job "$status"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -256,6 +240,17 @@ export VLLM_SERVER_STARTUP_SECONDS="$SECONDS"
     --api-key "$VLLM_API_KEY"
 
 finalize_job 0
-write_combined_report_if_ready
+if ! "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" publish-report --run-dir "$RUN_DIR"
+then
+    "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
+        --backend-dir "$BACKEND_DIR" \
+        --gpu-samples "$GPU_SAMPLES" \
+        --server-log "$SERVER_LOG" \
+        --job-exit-code 1 || true
+    "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" report \
+        --run-dir "$RUN_DIR" \
+        --allow-partial || true
+    exit 1
+fi
 
 echo "vLLM benchmark complete: $BACKEND_DIR"

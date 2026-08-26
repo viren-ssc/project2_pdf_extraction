@@ -116,6 +116,12 @@ def parse_args() -> argparse.Namespace:
     report_parser.add_argument("--run-dir", type=Path, required=True)
     report_parser.add_argument("--allow-partial", action="store_true")
 
+    publish_parser = subparsers.add_parser(
+        "publish-report",
+        description="Publish a report after both wrappers finalize successfully.",
+    )
+    publish_parser.add_argument("--run-dir", type=Path, required=True)
+
     return parser.parse_args()
 
 
@@ -1480,6 +1486,43 @@ def write_reports(run_dir: Path, allow_partial: bool = False) -> dict[str, Any]:
     return summary
 
 
+def publish_report_if_ready(run_dir: Path) -> bool:
+    """Publish one strict report after both backend wrappers are final."""
+
+    root = run_dir.expanduser().resolve()
+    for backend in ("transformers", "vllm"):
+        metadata_path = root / backend / "run_metadata.json"
+        if not metadata_path.is_file():
+            return False
+        metadata_value = read_json_object(metadata_path)
+        if not (
+            metadata_value.get("wrapper_finalized") is True
+            and metadata_value.get("wrapper_exit_code") == 0
+            and metadata_value.get("benchmark_status") == "success"
+            and metadata_value.get("completed") is True
+        ):
+            return False
+
+    # Manual retries can finish together. Only one wrapper may publish the
+    # shared files while the other exits successfully.
+    lock_path = root / ".report.lock"
+    try:
+        lock_descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    os.close(lock_descriptor)
+    try:
+        try:
+            write_reports(root)
+        except Exception:
+            # Replace any older PASS report with an explicitly incomplete one.
+            write_reports(root, allow_partial=True)
+            raise
+    finally:
+        lock_path.unlink(missing_ok=True)
+    return True
+
+
 def record_job_metrics(
     backend_dir: Path,
     slurm_max_rss: str | None,
@@ -1572,6 +1615,7 @@ def record_job_metrics(
                 "message", "The vLLM server log contains an out-of-memory error"
             )
             value["fatal_error"] = fatal_error
+    value["wrapper_finalized"] = True
     write_json(metadata_path, value)
 
 
@@ -1607,6 +1651,11 @@ def main() -> None:
         )
     elif args.command == "report":
         write_reports(args.run_dir, allow_partial=args.allow_partial)
+    elif args.command == "publish-report":
+        if publish_report_if_ready(args.run_dir):
+            print(f"Combined report: {args.run_dir.resolve() / 'report.md'}")
+        else:
+            print("Combined report pending: backend wrappers are not both successful.")
 
 
 if __name__ == "__main__":

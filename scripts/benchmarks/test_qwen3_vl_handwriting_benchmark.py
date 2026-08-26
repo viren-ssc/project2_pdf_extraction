@@ -589,26 +589,51 @@ class QwenBenchmarkTests(unittest.TestCase):
 
         self.assertFalse(partial["comparison"]["complete"])
 
-    def test_workers_wait_for_the_other_backend_before_reporting(self) -> None:
-        """A successful worker does not fail while its peer is still active."""
+    def test_report_publication_waits_for_wrapper_finalization(self) -> None:
+        """Backend completion alone cannot publish the shared report."""
 
-        repository_root = Path(__file__).resolve().parents[2]
-        worker_paths = (
-            repository_root / "slurm/benchmarks/run_qwen3_vl_transformers.sh",
-            repository_root / "slurm/benchmarks/run_qwen3_vl_vllm.sh",
-        )
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            run_dir = Path(temporary_folder)
+            for backend in ("transformers", "vllm"):
+                backend_dir = run_dir / backend
+                backend_dir.mkdir()
+                (backend_dir / "run_metadata.json").write_text(
+                    json.dumps(comparable_metadata(backend)), encoding="utf-8"
+                )
 
-        for worker_path in worker_paths:
-            worker = worker_path.read_text(encoding="utf-8")
-            self.assertIn("other_backend_succeeded()", worker)
-            self.assertIn("write_combined_report_if_ready()", worker)
-            self.assertIn(
-                'value.get("benchmark_status") == "success"', worker
-            )
-            self.assertIn("write_combined_report_if_ready\n", worker)
+            published = BENCHMARK.publish_report_if_ready(run_dir)
 
-        vllm_worker = worker_paths[1].read_text(encoding="utf-8")
-        self.assertNotIn("--job-exit-code 1 || true", vllm_worker)
+        self.assertFalse(published)
+
+    def test_report_publication_requires_and_locks_finalized_backends(self) -> None:
+        """Final wrappers publish once and a concurrent publisher waits."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            run_dir = Path(temporary_folder)
+            for backend in ("transformers", "vllm"):
+                backend_dir = run_dir / backend
+                backend_dir.mkdir()
+                metadata_value = comparable_metadata(backend)
+                metadata_value.update({
+                    "wrapper_finalized": True,
+                    "wrapper_exit_code": 0,
+                })
+                (backend_dir / "run_metadata.json").write_text(
+                    json.dumps(metadata_value), encoding="utf-8"
+                )
+                (backend_dir / "raw_results.jsonl").write_text(
+                    json.dumps(comparable_record(backend)) + "\n", encoding="utf-8"
+                )
+
+            (run_dir / ".report.lock").write_text("busy\n", encoding="utf-8")
+            self.assertFalse(BENCHMARK.publish_report_if_ready(run_dir))
+            (run_dir / ".report.lock").unlink()
+
+            published = BENCHMARK.publish_report_if_ready(run_dir)
+
+            self.assertTrue(published)
+            self.assertTrue((run_dir / "summary.json").is_file())
+            self.assertFalse((run_dir / ".report.lock").exists())
 
     def test_run_benchmark_marks_request_failures_and_exits_nonzero(self) -> None:
         """Preserved request errors produce a terminal unsuccessful run."""
