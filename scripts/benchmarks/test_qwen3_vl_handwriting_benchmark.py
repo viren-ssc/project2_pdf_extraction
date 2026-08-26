@@ -589,6 +589,27 @@ class QwenBenchmarkTests(unittest.TestCase):
 
         self.assertFalse(partial["comparison"]["complete"])
 
+    def test_workers_wait_for_the_other_backend_before_reporting(self) -> None:
+        """A successful worker does not fail while its peer is still active."""
+
+        repository_root = Path(__file__).resolve().parents[2]
+        worker_paths = (
+            repository_root / "slurm/benchmarks/run_qwen3_vl_transformers.sh",
+            repository_root / "slurm/benchmarks/run_qwen3_vl_vllm.sh",
+        )
+
+        for worker_path in worker_paths:
+            worker = worker_path.read_text(encoding="utf-8")
+            self.assertIn("other_backend_succeeded()", worker)
+            self.assertIn("write_combined_report_if_ready()", worker)
+            self.assertIn(
+                'value.get("benchmark_status") == "success"', worker
+            )
+            self.assertIn("write_combined_report_if_ready\n", worker)
+
+        vllm_worker = worker_paths[1].read_text(encoding="utf-8")
+        self.assertNotIn("--job-exit-code 1 || true", vllm_worker)
+
     def test_run_benchmark_marks_request_failures_and_exits_nonzero(self) -> None:
         """Preserved request errors produce a terminal unsuccessful run."""
 

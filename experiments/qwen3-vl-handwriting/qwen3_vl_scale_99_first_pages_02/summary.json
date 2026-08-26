@@ -1,34 +1,31 @@
 {
   "schema_version": 1,
-  "created_at": "2026-08-26T18:13:35.163658+00:00",
+  "created_at": "2026-08-26T19:12:13.965937+00:00",
   "prompt": "Faithfully transcribe all visible text on this page.\n\nPreserve the original language, spelling, capitalization, punctuation, accents, line breaks, and reading order. Include printed and handwritten text exactly as shown. Do not correct spelling or grammar. Do not complete partial words or blank fields. Do not infer missing content. Do not translate, summarize, explain, or describe the page. Do not invent text. When text is present but unreadable, write [ILLEGIBLE] at that location. Return only the transcription, with no commentary and no Markdown fences.",
   "comparison": {
-    "complete": false,
-    "issues": [
-      "transformers benchmark did not complete successfully",
-      "backend page and pixel-budget request sets differ"
-    ]
+    "complete": true,
+    "issues": []
   },
   "backends": {
     "transformers": {
-      "attempted_pages": 184,
-      "successful_pages": 184,
+      "attempted_pages": 198,
+      "successful_pages": 198,
       "failed_pages": 0,
       "out_of_memory_failures": 0,
       "failure_rate": 0.0,
       "truncated_pages": 49,
-      "truncation_rate": 0.266304,
-      "measured_attempt_seconds": 9806.6377,
+      "truncation_rate": 0.247475,
+      "measured_attempt_seconds": 10032.118,
       "total_page_latency_seconds": {
-        "count": 184,
-        "median": 19.1069,
-        "p90": 146.7882,
+        "count": 198,
+        "median": 19.0557,
+        "p90": 146.7679,
         "maximum": 147.4176
       },
       "inference_latency_seconds": {
-        "count": 184,
-        "median": 18.9486,
-        "p90": 146.3594,
+        "count": 198,
+        "median": 18.9192,
+        "p90": 146.3503,
         "maximum": 146.9616
       },
       "time_to_first_token_seconds": {
@@ -38,21 +35,21 @@
         "maximum": null
       },
       "output_tokens_per_second": {
-        "count": 184,
-        "median": 27.7065,
-        "p90": 28.0485,
+        "count": 198,
+        "median": 27.6812,
+        "p90": 28.0422,
         "maximum": 28.1718
       },
       "peak_allocated_vram_mib": 17758.407,
       "peak_reserved_vram_mib": 18238.0,
-      "successful_request_configurations_per_hour": 67.5461,
+      "successful_request_configurations_per_hour": 71.0518,
       "model_load_seconds": 40.1349,
       "server_startup_seconds": null,
-      "process_peak_rss_mib": null,
+      "process_peak_rss_mib": 17578.465,
       "process_role": "model_and_benchmark",
-      "benchmark_status": "running",
-      "slurm_max_rss": null,
-      "peak_gpu_memory_used_mib": null,
+      "benchmark_status": "success",
+      "slurm_max_rss": "6692784K",
+      "peak_gpu_memory_used_mib": 18755.0,
       "server_out_of_memory": false,
       "by_pixel_budget": {
         "1300000": {
@@ -93,24 +90,24 @@
           "successful_pages_per_hour": 70.8553
         },
         "2600000": {
-          "attempted_pages": 85,
-          "successful_pages": 85,
+          "attempted_pages": 99,
+          "successful_pages": 99,
           "failed_pages": 0,
           "out_of_memory_failures": 0,
           "failure_rate": 0.0,
           "truncated_pages": 24,
-          "truncation_rate": 0.282353,
-          "measured_attempt_seconds": 4776.6712,
+          "truncation_rate": 0.242424,
+          "measured_attempt_seconds": 5002.1515,
           "total_page_latency_seconds": {
-            "count": 85,
-            "median": 19.4495,
-            "p90": 146.9382,
+            "count": 99,
+            "median": 19.1369,
+            "p90": 146.9306,
             "maximum": 147.4176
           },
           "inference_latency_seconds": {
-            "count": 85,
-            "median": 19.3043,
-            "p90": 146.4964,
+            "count": 99,
+            "median": 18.9743,
+            "p90": 146.4946,
             "maximum": 146.9616
           },
           "time_to_first_token_seconds": {
@@ -120,14 +117,14 @@
             "maximum": null
           },
           "output_tokens_per_second": {
-            "count": 85,
-            "median": 27.4542,
-            "p90": 27.9787,
+            "count": 99,
+            "median": 27.4527,
+            "p90": 27.9699,
             "maximum": 28.0352
           },
           "peak_allocated_vram_mib": 17758.407,
           "peak_reserved_vram_mib": 18238.0,
-          "successful_pages_per_hour": 64.0613
+          "successful_pages_per_hour": 71.2493
         }
       }
     },
@@ -255,11 +252,11 @@
   },
   "acceptance_checks": {
     "transformers": {
-      "comparison_eligible": false,
-      "run_complete": false,
+      "comparison_eligible": true,
+      "run_complete": true,
       "by_pixel_budget": {
         "1300000": {
-          "measurement_eligible": false,
+          "measurement_eligible": true,
           "automated_thresholds_pass": false,
           "all_pages_completed": true,
           "no_out_of_memory_failures": true,
@@ -267,7 +264,7 @@
           "truncation_rate_below_5_percent": false
         },
         "2600000": {
-          "measurement_eligible": false,
+          "measurement_eligible": true,
           "automated_thresholds_pass": false,
           "all_pages_completed": true,
           "no_out_of_memory_failures": true,
@@ -279,11 +276,11 @@
       "memory_headroom_review": null
     },
     "vllm": {
-      "comparison_eligible": false,
+      "comparison_eligible": true,
       "run_complete": true,
       "by_pixel_budget": {
         "1300000": {
-          "measurement_eligible": false,
+          "measurement_eligible": true,
           "automated_thresholds_pass": false,
           "all_pages_completed": true,
           "no_out_of_memory_failures": true,
@@ -291,7 +288,7 @@
           "truncation_rate_below_5_percent": false
         },
         "2600000": {
-          "measurement_eligible": false,
+          "measurement_eligible": true,
           "automated_thresholds_pass": false,
           "all_pages_completed": true,
           "no_out_of_memory_failures": true,
