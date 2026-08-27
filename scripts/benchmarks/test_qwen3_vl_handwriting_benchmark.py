@@ -14,6 +14,12 @@ from unittest import mock
 
 
 SCRIPT_PATH = Path(__file__).with_name("qwen3_vl_handwriting_benchmark.py")
+QWEN_VLLM_WORKER_PATH = (
+    SCRIPT_PATH.parent.parent.parent
+    / "slurm"
+    / "benchmarks"
+    / "run_qwen3_vl_vllm.sh"
+)
 SPEC = importlib.util.spec_from_file_location("qwen3_vl_benchmark", SCRIPT_PATH)
 assert SPEC and SPEC.loader
 BENCHMARK = importlib.util.module_from_spec(SPEC)
@@ -120,6 +126,18 @@ def comparable_record(backend: str, image_hash: str = "image-hash") -> dict[str,
 
 class QwenBenchmarkTests(unittest.TestCase):
     """Verify manifest validation, sizing, and summary behavior."""
+
+    def test_vllm_worker_bypasses_proxy_and_uses_shared_cache(self) -> None:
+        """The local API and compile cache stay off Squid and home storage."""
+
+        worker = QWEN_VLLM_WORKER_PATH.read_text(encoding="utf-8")
+
+        self.assertIn('export no_proxy="$NO_PROXY"', worker)
+        self.assertIn("--noproxy '*'", worker)
+        self.assertIn(
+            "/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000",
+            worker,
+        )
 
     def test_fit_dimensions_stays_within_budget_and_factor(self) -> None:
         """Preprocessing dimensions honor the Qwen patch alignment."""

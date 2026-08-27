@@ -13,6 +13,9 @@ from unittest import mock
 
 
 SCRIPT_DIR = Path(__file__).parent
+CHANDRA_WORKER_PATH = (
+    SCRIPT_DIR.parent.parent / "slurm" / "benchmarks" / "run_chandra_ocr2_vllm.sh"
+)
 sys.path.insert(0, str(SCRIPT_DIR))
 
 
@@ -150,6 +153,18 @@ class ChandraBenchmarkTests(unittest.TestCase):
 
         self.assertEqual(len(CHANDRA.MODEL_REVISION), 40)
         self.assertEqual(CHANDRA.DEFAULT_MAX_OUTPUT_TOKENS, 12_384)
+
+    def test_worker_bypasses_proxy_and_uses_shared_vllm_cache(self) -> None:
+        """Local readiness and inference cannot leak through the cluster proxy."""
+
+        worker = CHANDRA_WORKER_PATH.read_text(encoding="utf-8")
+
+        self.assertIn('export no_proxy="$NO_PROXY"', worker)
+        self.assertIn("--noproxy '*'", worker)
+        self.assertIn(
+            "/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000",
+            worker,
+        )
 
     def test_generate_attempt_preserves_finish_reason_and_raw_output(self) -> None:
         """One request retains server output before Markdown parsing."""

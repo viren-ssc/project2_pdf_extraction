@@ -55,13 +55,17 @@ source "$HOME/shared_cache_env.sh"
 
 export TOKENIZERS_PARALLELISM=false
 export HF_HUB_DISABLE_TELEMETRY=1
+# Cluster proxy settings must never intercept requests to the job-local server.
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost"
+export no_proxy="$NO_PROXY"
+export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000}"
 export OMP_NUM_THREADS=1
 export OMP_THREAD_LIMIT="$SLURM_CPUS_PER_TASK"
 export MKL_NUM_THREADS="$SLURM_CPUS_PER_TASK"
 export OPENBLAS_NUM_THREADS="$SLURM_CPUS_PER_TASK"
 export TMPDIR="/fs/vnas_Hssc/dsai/vib000/.tmp/chandra-ocr2-${SLURM_JOB_ID}"
 umask 0077
-mkdir -m 700 -p "$TMPDIR" "$BACKEND_DIR"
+mkdir -m 700 -p "$TMPDIR" "$BACKEND_DIR" "$VLLM_CACHE_ROOT"
 
 for required_file in \
     "$MANIFEST_PATH" \
@@ -184,6 +188,7 @@ do
     fi
     if MODELS_RESPONSE="$(
         curl -fsS \
+            --noproxy '*' \
             --connect-timeout 5 \
             --max-time 15 \
             -H "Authorization: Bearer $VLLM_API_KEY" \

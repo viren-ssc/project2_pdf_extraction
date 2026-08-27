@@ -86,6 +86,15 @@ mkdir -p \
 The worker sources `$HOME/shared_cache_env.sh`, resolves the pinned Hugging Face
 snapshot before enabling offline mode, and launches vLLM directly inside the
 SLURM allocation. It does not use Chandra's Docker-based `chandra_vllm` helper.
+It explicitly bypasses cluster HTTP proxies for `127.0.0.1` and `localhost` so
+readiness and inference requests reach the job-local vLLM server. vLLM compile
+artifacts are stored under:
+
+```text
+/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000
+```
+
+The cache can be overridden with `VLLM_CACHE_ROOT` before submission.
 
 ## Submit
 

@@ -26,6 +26,14 @@ Transformers worker resolves the shared Hugging Face snapshot and downloads it
 only when absent. The vLLM worker reuses that exact snapshot instead of
 resolving the model repository a second time.
 
+The vLLM worker bypasses cluster HTTP proxies for `127.0.0.1` and `localhost`.
+Without that bypass, Squid returns 503 while the local server remains healthy.
+vLLM compile artifacts default to the shared per-user cache:
+
+```text
+/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000
+```
+
 You can use another shared interpreter without editing the scripts:
 
 ```bash
