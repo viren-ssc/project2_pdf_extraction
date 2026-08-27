@@ -10,7 +10,7 @@ fi
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 BENCHMARK_SCRIPT="$PROJECT_ROOT/scripts/benchmarks/chandra_ocr2_benchmark.py"
 WORKER="$PROJECT_ROOT/slurm/benchmarks/run_chandra_ocr2_vllm.sh"
-CHANDRA_PYTHON="${CHANDRA_PYTHON:-/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-chandra-ocr2/bin/python}"
+CHANDRA_PYTHON="${CHANDRA_PYTHON:-/gpfs/fs7/ssc/ssc_dsai/vib000/.conda/envs/canai-chandra-ocr2/bin/python}"
 CHANDRA_CLUSTER="${CHANDRA_CLUSTER:-gpsc7}"
 CHANDRA_JOB_TIME="${CHANDRA_JOB_TIME:-12:00:00}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-$PROJECT_ROOT/outputs/chandra-ocr2}"

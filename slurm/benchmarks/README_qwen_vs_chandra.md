@@ -34,7 +34,7 @@ Create the environment on the cluster from a separate terminal. Codex must not
 SSH into the cluster. The scripts default to:
 
 ```text
-/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-chandra-ocr2/bin/python
+/gpfs/fs7/ssc/ssc_dsai/vib000/.conda/envs/canai-chandra-ocr2/bin/python
 ```
 
 Chandra OCR 2 requires Transformers 5.2 or newer. Its official server settings
@@ -43,10 +43,44 @@ rather than changing the existing Qwen environment. Confirm the installed
 versions before submission:
 
 ```bash
-export CHANDRA_PYTHON=/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-chandra-ocr2/bin/python
+source "$HOME/shared_cache_env.sh"
+
+test "$CONDA_ENVS_PATH" = "/gpfs/fs7/ssc/ssc_dsai/vib000/.conda/envs"
+
+conda create -y -n canai-chandra-ocr2 python=3.11 pip
+
+export CHANDRA_PYTHON="$CONDA_ENVS_PATH/canai-chandra-ocr2/bin/python"
+
+"$CHANDRA_PYTHON" -m pip install --upgrade pip
+"$CHANDRA_PYTHON" -m pip install \
+  "chandra-ocr==0.2.0" \
+  "vllm==0.17.0" \
+  PyMuPDF
 
 $CHANDRA_PYTHON -c \
   'import chandra, transformers, vllm; print(transformers.__version__, vllm.__version__)'
+```
+
+Do not pass a VNAS path with `conda create --prefix`; an explicit prefix
+overrides `CONDA_ENVS_PATH`. The shared cache configuration should contain:
+
+```bash
+export CONDA_ENVS_PATH="/gpfs/fs7/ssc/ssc_dsai/vib000/.conda/envs"
+export CONDA_PKGS_DIRS="/gpfs/fs7/ssc/ssc_dsai/vib000/.conda/pkgs"
+export PIP_CACHE_DIR="/gpfs/fs7/ssc/ssc_dsai/vib000/.cache/pip"
+export XDG_CACHE_HOME="/gpfs/fs7/ssc/ssc_dsai/vib000/.cache"
+export TRITON_CACHE_DIR="/gpfs/fs7/ssc/ssc_dsai/vib000/.cache/tmp"
+export TLDEXTRACT_CACHE="/gpfs/fs7/ssc/ssc_dsai/vib000/.cache/tmp"
+```
+
+Create those directories once before installing packages:
+
+```bash
+mkdir -p \
+  "$CONDA_ENVS_PATH" \
+  "$CONDA_PKGS_DIRS" \
+  "$PIP_CACHE_DIR" \
+  "$TRITON_CACHE_DIR"
 ```
 
 The worker sources `$HOME/shared_cache_env.sh`, resolves the pinned Hugging Face
