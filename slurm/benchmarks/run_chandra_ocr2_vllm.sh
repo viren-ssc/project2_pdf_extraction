@@ -87,6 +87,7 @@ fi
 
 SERVER_PID=""
 MONITOR_PID=""
+FINALIZED=0
 cleanup() {
     if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
         kill "$SERVER_PID" 2>/dev/null || true
@@ -101,8 +102,13 @@ cleanup() {
 }
 finalize_job() {
     local job_exit_code="$1"
+    local comparison_exit_code="${2:-}"
     local slurm_max_rss=""
+    local metrics_arguments=()
 
+    if (( FINALIZED )); then
+        return
+    fi
     cleanup
     slurm_max_rss="$(
         sstat \
@@ -111,12 +117,16 @@ finalize_job() {
             --noheader \
             --parsable2 2>/dev/null | awk -F'|' 'NF {print $1; exit}'
     )" || slurm_max_rss=""
+    if [[ -n "$comparison_exit_code" ]]; then
+        metrics_arguments=(--comparison-exit-code "$comparison_exit_code")
+    fi
     "$CHANDRA_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
         --backend-dir "$BACKEND_DIR" \
         --slurm-max-rss "$slurm_max_rss" \
         --gpu-samples "$GPU_SAMPLES" \
         --server-log "$SERVER_LOG" \
-        --job-exit-code "$job_exit_code" || true
+        --job-exit-code "$job_exit_code" \
+        "${metrics_arguments[@]}" || true
 }
 trap 'status=$?; finalize_job "$status"' EXIT
 trap 'exit 130' INT
@@ -227,7 +237,8 @@ FINAL_EXIT_CODE="$BENCHMARK_EXIT_CODE"
 if (( FINAL_EXIT_CODE == 0 && COMPARISON_EXIT_CODE != 0 )); then
     FINAL_EXIT_CODE="$COMPARISON_EXIT_CODE"
 fi
-finalize_job "$FINAL_EXIT_CODE"
+finalize_job "$FINAL_EXIT_CODE" "$COMPARISON_EXIT_CODE"
+FINALIZED=1
 if (( FINAL_EXIT_CODE != 0 )); then
     echo "Chandra benchmark or comparison failed with status $FINAL_EXIT_CODE" >&2
     exit "$FINAL_EXIT_CODE"

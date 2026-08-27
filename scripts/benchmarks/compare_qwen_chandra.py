@@ -284,6 +284,18 @@ def source_identity_summary(
     return {"status": "failed", "reason": "PDF SHA-256 values differ"}
 
 
+def qwen_wrapper_provenance(
+    metadata: dict[str, Any], legacy_attested: bool
+) -> str:
+    """Label valid finalized, valid legacy, and invalid wrapper evidence."""
+
+    if metadata.get("wrapper_finalized") and metadata.get("wrapper_exit_code") == 0:
+        return "finalized_wrapper_metadata"
+    if legacy_attested:
+        return "corrected_parent_summary_attestation"
+    return "invalid_or_unattested_wrapper_metadata"
+
+
 def paired_rows(
     qwen_records: list[dict[str, Any]], chandra_records: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -340,11 +352,12 @@ def markdown_report(summary: dict[str, Any]) -> str:
         "",
         "Qwen wrapper provenance: " + summary["qwen_wrapper_provenance"] + ".",
         "",
-        "Both models received the same PDF pages rendered at the same DPI. Each model "
-        "then used its native image resizing. Qwen used a 1.3M visual-pixel budget and "
-        "4,096 output tokens. Chandra used its official preprocessing, 12,384 output "
-        "tokens, and repetition retries. These are model-native operating points, not "
-        "identical generation constraints.",
+        "The records identify the same manifest paths, page numbers, render DPI, and "
+        "render dimensions; historical PDF-byte identity remains subject to the status "
+        "above. Each model then used its native image resizing. Qwen used a 1.3M "
+        "visual-pixel budget and 4,096 output tokens. Chandra used its official "
+        "preprocessing, 12,384 output tokens, and repetition retries. These are "
+        "model-native operating points, not identical generation constraints.",
         "",
         "| Metric | Qwen vLLM 1.3M | Chandra vLLM |",
         "|---|---:|---:|",
@@ -411,14 +424,8 @@ def compare(qwen_dir: Path, chandra_dir: Path, output_dir: Path) -> dict[str, An
         "comparison": "qwen3-vl-8b-vllm-1.3m-vs-chandra-ocr-2-vllm",
         "validation_errors": validation_errors,
         "source_identity": source_identity,
-        "qwen_wrapper_provenance": (
-            "corrected_parent_summary_attestation"
-            if legacy_qwen_attested
-            and not (
-                qwen_metadata.get("wrapper_finalized")
-                and qwen_metadata.get("wrapper_exit_code") == 0
-            )
-            else "finalized_wrapper_metadata"
+        "qwen_wrapper_provenance": qwen_wrapper_provenance(
+            qwen_metadata, legacy_qwen_attested
         ),
         "backends": {
             "qwen_vllm_1.3m": summarize(qwen_records, "raw_transcription"),

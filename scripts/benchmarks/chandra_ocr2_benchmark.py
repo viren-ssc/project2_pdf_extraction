@@ -100,6 +100,7 @@ def parse_args() -> argparse.Namespace:
     metrics.add_argument("--gpu-samples", type=Path)
     metrics.add_argument("--server-log", type=Path)
     metrics.add_argument("--job-exit-code", type=int)
+    metrics.add_argument("--comparison-exit-code", type=int)
     return parser.parse_args()
 
 
@@ -522,9 +523,21 @@ def record_job_metrics(args: argparse.Namespace) -> None:
         metadata["sampled_peak_gpu_memory_mib"] = max(values) if values else None
     metadata["slurm_max_rss"] = args.slurm_max_rss or None
     metadata["wrapper_exit_code"] = args.job_exit_code
+    metadata["comparison_exit_code"] = args.comparison_exit_code
     if args.job_exit_code not in (None, 0):
-        metadata["completed"] = False
-        if metadata.get("benchmark_status") in {None, "running", "success"}:
+        comparison_only_failure = (
+            metadata.get("benchmark_status") == "success"
+            and metadata.get("completed") is True
+            and args.comparison_exit_code not in (None, 0)
+        )
+        if comparison_only_failure:
+            metadata["wrapper_status"] = "comparison_failure"
+        else:
+            metadata["completed"] = False
+        if (
+            not comparison_only_failure
+            and metadata.get("benchmark_status") in {None, "running", "success"}
+        ):
             interrupted = args.job_exit_code in {130, 143}
             metadata["benchmark_status"] = (
                 "interrupted" if interrupted else "worker_failure"
@@ -535,6 +548,8 @@ def record_job_metrics(args: argparse.Namespace) -> None:
                 "out_of_memory": False,
                 "wrapper_exit_code": args.job_exit_code,
             }
+    elif args.job_exit_code == 0:
+        metadata["wrapper_status"] = "success"
     if args.server_log and args.server_log.is_file():
         server_bytes = args.server_log.read_bytes()
         metadata["server_log_sha256"] = hashlib.sha256(server_bytes).hexdigest()

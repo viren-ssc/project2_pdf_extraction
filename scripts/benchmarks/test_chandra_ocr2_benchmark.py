@@ -298,6 +298,7 @@ class ChandraBenchmarkTests(unittest.TestCase):
                 gpu_samples=None,
                 server_log=None,
                 job_exit_code=1,
+                comparison_exit_code=None,
             )
 
             CHANDRA.record_job_metrics(arguments)
@@ -308,6 +309,38 @@ class ChandraBenchmarkTests(unittest.TestCase):
         self.assertEqual(metadata["benchmark_status"], "worker_startup_failure")
         self.assertFalse(metadata["completed"])
         self.assertTrue(metadata["wrapper_finalized"])
+
+    def test_comparison_failure_preserves_successful_benchmark(self) -> None:
+        """Report validation failure does not relabel successful extraction."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            backend_dir = Path(temporary_folder) / "chandra_vllm"
+            backend_dir.mkdir()
+            (backend_dir / "run_metadata.json").write_text(
+                json.dumps({
+                    "benchmark_status": "success",
+                    "completed": True,
+                }),
+                encoding="utf-8",
+            )
+            arguments = SimpleNamespace(
+                backend_dir=backend_dir,
+                slurm_max_rss=None,
+                gpu_samples=None,
+                server_log=None,
+                job_exit_code=1,
+                comparison_exit_code=1,
+            )
+
+            CHANDRA.record_job_metrics(arguments)
+            metadata = json.loads(
+                (backend_dir / "run_metadata.json").read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(metadata["benchmark_status"], "success")
+        self.assertTrue(metadata["completed"])
+        self.assertEqual(metadata["wrapper_status"], "comparison_failure")
+        self.assertEqual(metadata["comparison_exit_code"], 1)
 
 
 class ComparisonTests(unittest.TestCase):
@@ -371,6 +404,17 @@ class ComparisonTests(unittest.TestCase):
         )
 
         self.assertNotIn("Qwen wrapper finalization is not valid", errors)
+
+    def test_invalid_qwen_wrapper_provenance_is_explicit(self) -> None:
+        """Failed wrapper evidence cannot be labeled as finalized metadata."""
+
+        qwen = qwen_metadata()
+        qwen["wrapper_finalized"] = False
+        qwen["wrapper_exit_code"] = 1
+
+        provenance = COMPARE.qwen_wrapper_provenance(qwen, False)
+
+        self.assertEqual(provenance, "invalid_or_unattested_wrapper_metadata")
 
     def test_duplicate_page_records_are_rejected(self) -> None:
         """Dictionary indexing cannot silently hide repeated measurements."""
