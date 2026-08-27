@@ -1,0 +1,100 @@
+# Qwen3-VL versus Chandra OCR 2
+
+This benchmark runs Chandra OCR 2 on the same 99 first pages used by the
+existing Qwen3-VL scale experiment. It compares Chandra with the provisional
+Qwen vLLM configuration at a 1.3M visual-pixel budget. It does not modify the
+production extraction pipeline and never passes ground truth or prior OCR text
+to either model.
+
+## Comparison design
+
+Both backends use the same manifest, PDF page, and 200 DPI source render. Model
+preprocessing remains native:
+
+- Qwen resizes each render to its 1.3M visual-pixel budget.
+- Chandra uses `scale_to_fit` from the installed `chandra-ocr` package and the
+  package's `ocr_layout` prompt.
+
+Chandra uses its official 12,384-token limit and up to six repetition retries.
+Qwen retains the existing 4,096-token limit. Reports label this as a comparison
+of recommended operating points, not identical generation constraints. Every
+Chandra attempt is preserved so retries do not hide reliability or compute
+cost.
+
+The model revision is pinned by default:
+
+```text
+datalab-to/chandra-ocr-2
+af93b47dba1b47b6640c86ccf487ed2260ab9a09
+```
+
+## Environment
+
+Create the environment on the cluster from a separate terminal. Codex must not
+SSH into the cluster. The scripts default to:
+
+```text
+/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-chandra-ocr2/bin/python
+```
+
+Chandra OCR 2 requires Transformers 5.2 or newer. Its official server settings
+use vLLM 0.17.0. Install the Chandra package and vLLM in a dedicated environment
+rather than changing the existing Qwen environment. Confirm the installed
+versions before submission:
+
+```bash
+$CHANDRA_PYTHON -c \
+  'import chandra, transformers, vllm; print(transformers.__version__, vllm.__version__)'
+```
+
+The worker sources `$HOME/shared_cache_env.sh`, resolves the pinned Hugging Face
+snapshot before enabling offline mode, and launches vLLM directly inside the
+SLURM allocation. It does not use Chandra's Docker-based `chandra_vllm` helper.
+
+## Submit
+
+Run from the repository root. The third argument is the completed Qwen vLLM
+directory containing `raw_results.jsonl` and `run_metadata.json`:
+
+```bash
+export MAX_PAGES=99
+export CHANDRA_JOB_TIME=12:00:00
+export CHANDRA_CLUSTER=gpsc7
+
+bash slurm/benchmarks/submit_chandra_ocr2_benchmark.sh \
+  outputs/qwen3-vl-manifests/scale_99_first_pages.json \
+  chandra_ocr2_scale_99_first_pages_01 \
+  outputs/qwen3-vl-handwriting/qwen3_vl_scale_99_first_pages_02/vllm
+```
+
+The input manifest must select exactly the same page IDs and source pages as the
+Qwen run. The comparison rejects differences in page ID, PDF manifest value,
+page number, render DPI, or rendered dimensions.
+
+## Outputs
+
+Generated artifacts remain under the ignored output root:
+
+```text
+outputs/chandra-ocr2/<run-name>/
+  chandra_vllm/
+    model_metadata.json
+    raw_results.jsonl
+    run_metadata.json
+    gpu_memory_samples_mib.txt
+    vllm_server.log
+  comparison/
+    summary.json
+    report.md
+```
+
+Each raw Chandra record contains the unmodified model output, parsed Markdown,
+source and prepared image hashes, timings, token counts, finish reason,
+repetition decision, and all retry attempts. The comparison reports failures,
+truncation, repetition, retries, latency, throughput, output length, and
+page-level normalized sequence agreement.
+
+Agreement between two OCR systems is not accuracy. Review transcriptions
+against human-reviewed pages or ground truth only after extraction. Check
+handwritten fields, French accents and proper nouns, forms, reading order,
+invented content, and repeated passages before selecting a production model.
