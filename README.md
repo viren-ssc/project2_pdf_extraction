@@ -56,13 +56,15 @@ Generated `outputs/`, `logs/`, model caches, and benchmark results are intention
 
 ## Requirements
 
-The checked-in scripts assume the SSC SLURM filesystem and three pre-existing Conda environments:
+The checked-in scripts assume the SSC SLURM filesystem and pre-existing Conda environments stored under `/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000`:
 
 - `canai-rag`: PyMuPDF, Tesseract-related tooling, WARC dependencies.
 - `canai-docling`: Docling 2.x, layout models, TableFormer, and Tesseract CLI integration.
 - `canai-granite-v100`: PyTorch, Transformers, Pillow, and Granite Vision on a V100 GPU.
+- `canai-qwen3-vl`: Qwen3-VL benchmark dependencies.
+- `canai-chandra-ocr2`: Chandra OCR 2 benchmark dependencies.
 
-Before Docling or Granite runs, source `$HOME/shared_cache_env.sh`; `DOCLING_ARTIFACTS_PATH` is mandatory. Cluster account names, container images, absolute project paths, and Python locations are currently embedded in `slurm/*.sh` and must be adapted for another environment. There is no lockfile or automated installer in this repository.
+Before using these environments, source `$HOME/shared_cache_env.sh`; `DOCLING_ARTIFACTS_PATH` is mandatory for Docling. Generated outputs and SLURM logs remain under this repository, while environments and model caches use GPFS to avoid the smaller VNAS user quota. Cluster account names, container images, absolute project paths, and Python locations are currently embedded in the SLURM scripts and must be adapted for another environment. There is no lockfile or automated installer in this repository.
 
 ## Run the active pipeline
 

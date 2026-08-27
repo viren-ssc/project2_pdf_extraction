@@ -44,10 +44,18 @@ case "$OUTPUT_FOLDER" in
         ;;
 esac
 
-RAG_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-rag/bin/python"
-DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+RAG_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python"
+DOCLING_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
 
 source "$HOME/shared_cache_env.sh"
+
+for python_path in "$RAG_PYTHON" "$DOCLING_PYTHON"
+do
+    if [[ ! -x "$python_path" ]]; then
+        echo "Shared Python is missing or not executable: $python_path" >&2
+        exit 1
+    fi
+done
 
 export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK"
 export OMP_THREAD_LIMIT="$SLURM_CPUS_PER_TASK"

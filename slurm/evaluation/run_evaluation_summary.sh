@@ -16,7 +16,12 @@
 set -euo pipefail
 
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
-PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
+
+if [[ ! -x "$PYTHON" ]]; then
+    echo "Shared Docling Python is missing or not executable: $PYTHON" >&2
+    exit 1
+fi
 
 EVALUATOR="$PROJECT_ROOT/scripts/evaluation/evaluate_unified_outputs.py"
 MANIFEST="$PROJECT_ROOT/scripts/evaluation/evaluation_manifest.json"

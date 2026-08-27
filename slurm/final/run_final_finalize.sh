@@ -33,7 +33,12 @@ case "$OUTPUT_FOLDER" in
     *) echo "Output folder escapes the expected root: $OUTPUT_FOLDER" >&2; exit 2 ;;
 esac
 PIPELINE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
-PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
+
+if [[ ! -x "$PYTHON" ]]; then
+    echo "Shared Docling Python is missing or not executable: $PYTHON" >&2
+    exit 1
+fi
 
 if [[ ! -f "$PIPELINE_SCRIPT" ]]; then
     echo "Pipeline script not found: $PIPELINE_SCRIPT" >&2

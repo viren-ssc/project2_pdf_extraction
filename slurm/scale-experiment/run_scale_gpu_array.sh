@@ -47,9 +47,15 @@ trap write_gpu_status EXIT
 
 TASKS_FILE="$(printf '%s/picture_tasks_%03d.jsonl' "$SHARD_FOLDER" "$SLURM_ARRAY_TASK_ID")"
 PIPELINE="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
-GRANITE_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
+GRANITE_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-granite-v100/bin/python"
 
 source "$HOME/shared_cache_env.sh"
+
+if [[ ! -x "$GRANITE_PYTHON" ]]; then
+    echo "Shared Granite Python is missing or not executable: $GRANITE_PYTHON" >&2
+    exit 1
+fi
+
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export TOKENIZERS_PARALLELISM=false

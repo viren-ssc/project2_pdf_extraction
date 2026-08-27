@@ -1393,7 +1393,7 @@ cd ~/canai_projects/project2_pdf_extraction
 Validate Python:
 
 ```bash
-DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+DOCLING_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
 PIPELINE="scripts/text-extraction/document-routing/final/pipeline.py"
 
 "$DOCLING_PYTHON" -m py_compile "$PIPELINE"
@@ -1477,9 +1477,9 @@ PDF="$PROJECT_ROOT/samples/warc_pdf_samples/all/344fcb320826_liberal_2009.pdf"
 RUN_NAME="manual_344fcb320826_liberal_2009"
 OUTPUT_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
 
-RAG_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-rag/bin/python"
-DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
-GRANITE_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
+RAG_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python"
+DOCLING_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
+GRANITE_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-granite-v100/bin/python"
 OUTPUT_ROOT="$PROJECT_ROOT/outputs/final"
 
 rm -rf "$OUTPUT_FOLDER"
@@ -1656,7 +1656,7 @@ sbatch slurm/warc-pilot/refinalize_warc_html.sh
 Or run finalization directly for one folder:
 
 ```bash
-DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+DOCLING_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
 RUN_FOLDER="outputs/final/<existing-run-name>"
 
 "$DOCLING_PYTHON" \

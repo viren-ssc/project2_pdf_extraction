@@ -95,9 +95,9 @@ mkdir -p "$RUN_OUTPUT"
 # Activate the Conda environment
 # ---------------------------------------------------------
 
+source "$HOME/shared_cache_env.sh"
 source /fs/ssm/main/opt/anaconda/anaconda3_2023.09/anaconda_2023.09_all/x/etc/profile.d/conda.sh
-
-conda activate canai-rag
+conda activate /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag
 
 
 # Prevent Tesseract from using more CPU threads than SLURM

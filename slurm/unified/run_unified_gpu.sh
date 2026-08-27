@@ -22,10 +22,15 @@ PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 OUTPUT_FOLDER="$PROJECT_ROOT/outputs/unified/$RUN_NAME"
 TASKS="$OUTPUT_FOLDER/chart_tasks.jsonl"
 
-PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
+PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-granite-v100/bin/python"
 SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/unified/process_charts.py"
 
 source "$HOME/shared_cache_env.sh"
+
+if [[ ! -x "$PYTHON" ]]; then
+    echo "Shared Granite Python is missing or not executable: $PYTHON" >&2
+    exit 1
+fi
 
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1

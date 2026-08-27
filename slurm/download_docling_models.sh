@@ -20,13 +20,10 @@
 set -euo pipefail
 
 
-# Load the project Conda environment.
-source /fs/ssm/main/opt/anaconda/anaconda3_2023.09/anaconda_2023.09_all/x/etc/profile.d/conda.sh
-conda activate canai-rag
-
-
-# Load the shared Hugging Face and Docling cache paths.
+# Load shared environment and model-cache paths before activating Conda.
 source "$HOME/shared_cache_env.sh"
+source /fs/ssm/main/opt/anaconda/anaconda3_2023.09/anaconda_2023.09_all/x/etc/profile.d/conda.sh
+conda activate /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag
 
 
 # Proxy settings used for external package and model downloads.

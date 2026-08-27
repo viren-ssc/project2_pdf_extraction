@@ -20,8 +20,13 @@ set -euo pipefail
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 OUTPUT_FOLDER="$PROJECT_ROOT/outputs/unified/$RUN_NAME"
 
-PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
 UNIFIED_ROOT="$PROJECT_ROOT/scripts/text-extraction/document-routing/unified"
+
+if [[ ! -x "$PYTHON" ]]; then
+    echo "Shared Docling Python is missing or not executable: $PYTHON" >&2
+    exit 1
+fi
 
 FINALIZE_SCRIPT="$UNIFIED_ROOT/finalize_output.py"
 APPEND_SCRIPT="$UNIFIED_ROOT/append_readable_forms.py"

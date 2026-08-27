@@ -18,7 +18,7 @@ set -euo pipefail
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 OUTPUT_ROOT="$PROJECT_ROOT/local-data/warc-pdfs-20k"
 COLLECTOR="$PROJECT_ROOT/scripts/warc-extraction/collect_balanced_pdf_corpus.py"
-RAG_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-rag/bin/python"
+RAG_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python"
 
 WARC_ROOT_10408="/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_10408"
 WARC_ROOT_7084="/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_7084"

@@ -17,15 +17,18 @@ printf 'VLLM_CACHE_ROOT=%s\n' \
   "${VLLM_CACHE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000}"
 ```
 
-The confirmed benchmark environment paths are:
+The confirmed shared environment paths are:
 
 ```text
-Qwen:    /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl
-Chandra: /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-chandra-ocr2
+RAG:      /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag
+Docling:  /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling
+Granite:  /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-granite-v100
+Qwen:     /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl
+Chandra:  /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-chandra-ocr2
 ```
 
-Docling, Granite, and RAG remain in their existing VNAS environments. Do not
-move or recreate them as part of a vLLM benchmark.
+Generated benchmark outputs and SLURM logs remain under the repository. Only
+environments, model files, package caches, and compilation caches use GPFS.
 
 Confirm the requested interpreter before submission:
 

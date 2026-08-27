@@ -43,9 +43,14 @@ if [[ ! -f "$TASKS_FILE" ]]; then
     TASKS_FILE="$OUTPUT_FOLDER/chart_tasks.jsonl"
 fi
 PIPELINE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
-GRANITE_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-granite-v100/bin/python"
+GRANITE_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-granite-v100/bin/python"
 
 source "$HOME/shared_cache_env.sh"
+
+if [[ ! -x "$GRANITE_PYTHON" ]]; then
+    echo "Shared Granite Python is missing or not executable: $GRANITE_PYTHON" >&2
+    exit 1
+fi
 
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1

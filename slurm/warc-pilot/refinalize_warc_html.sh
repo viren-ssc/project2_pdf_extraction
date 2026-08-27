@@ -13,7 +13,7 @@ set -euo pipefail
 
 PROJECT_ROOT="$HOME/canai_projects/project2_pdf_extraction"
 
-DOCLING_PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+DOCLING_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
 
 PIPELINE="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
 

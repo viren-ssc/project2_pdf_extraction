@@ -22,13 +22,16 @@ PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 
 PYTHON_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/download_granite.py"
 
-PYTHON="/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-docling/bin/python"
+PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
 
+if [[ ! -x "$PYTHON" ]]; then
+    echo "Shared Docling Python is missing or not executable: $PYTHON" >&2
+    exit 1
+fi
 
-source /fs/ssm/main/opt/anaconda/anaconda3_2023.09/anaconda_2023.09_all/x/etc/profile.d/conda.sh
-
-conda activate canai-docling
 source "$HOME/shared_cache_env.sh"
+source /fs/ssm/main/opt/anaconda/anaconda3_2023.09/anaconda_2023.09_all/x/etc/profile.d/conda.sh
+conda activate /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling
 
 
 export http_proxy="http://webproxy.science.gc.ca:8888/"
