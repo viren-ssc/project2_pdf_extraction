@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import os
 import time
 from pathlib import Path
@@ -37,6 +36,25 @@ DEFAULT_MAX_OUTPUT_TOKENS = 12_384
 DEFAULT_RENDER_DPI = 200
 DEFAULT_MAX_RETRIES = 6
 PROMPT_TYPE = "ocr_layout"
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 1800.0
+
+
+def positive_int(value: str) -> int:
+    """Parse a strictly positive CLI integer."""
+
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("Value must be a positive integer")
+    return parsed
+
+
+def nonnegative_int(value: str) -> int:
+    """Parse a CLI integer that permits zero."""
+
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("Value must be a nonnegative integer")
+    return parsed
 
 
 def parse_args() -> argparse.Namespace:
@@ -63,11 +81,18 @@ def parse_args() -> argparse.Namespace:
     run.add_argument("--base-url", required=True)
     run.add_argument("--api-key", required=True)
     run.add_argument("--model-id", default=MODEL_ID)
-    run.add_argument("--max-output-tokens", type=int, default=DEFAULT_MAX_OUTPUT_TOKENS)
-    run.add_argument("--max-retries", type=int, default=DEFAULT_MAX_RETRIES)
-    run.add_argument("--render-dpi", type=int, default=DEFAULT_RENDER_DPI)
-    run.add_argument("--min-pages", type=int, default=10)
-    run.add_argument("--max-pages", type=int, default=20)
+    run.add_argument(
+        "--max-output-tokens", type=positive_int, default=DEFAULT_MAX_OUTPUT_TOKENS
+    )
+    run.add_argument("--max-retries", type=nonnegative_int, default=DEFAULT_MAX_RETRIES)
+    run.add_argument("--render-dpi", type=positive_int, default=DEFAULT_RENDER_DPI)
+    run.add_argument("--min-pages", type=positive_int, default=10)
+    run.add_argument("--max-pages", type=positive_int, default=20)
+    run.add_argument(
+        "--request-timeout-seconds",
+        type=float,
+        default=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    )
 
     metrics = commands.add_parser("record-job-metrics")
     metrics.add_argument("--backend-dir", type=Path, required=True)
@@ -119,42 +144,87 @@ def generate_attempt(
     temperature: float,
     top_p: float,
 ) -> dict[str, Any]:
-    """Send one request and retain timing, finish reason, and unmodified output."""
+    """Send one request and retain timing, failure, and unmodified output."""
 
     from chandra.model.vllm import image_to_base64
 
     started = time.perf_counter()
-    completion = client.chat.completions.create(
-        model=model_id,
-        messages=[{
-            "role": "user",
-            "content": [
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": f"data:image/png;base64,{image_to_base64(image)}"
+    try:
+        completion = client.chat.completions.create(
+            model=model_id,
+            messages=[{
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/png;base64,{image_to_base64(image)}"
+                        },
                     },
-                },
-                {"type": "text", "text": prompt},
-            ],
-        }],
-        max_tokens=max_output_tokens,
-        temperature=temperature,
-        top_p=top_p,
-    )
-    elapsed = time.perf_counter() - started
-    choice = completion.choices[0]
-    output = choice.message.content or ""
-    output_tokens = int(completion.usage.completion_tokens or 0)
-    return {
-        "raw_output": output,
-        "output_tokens": output_tokens,
-        "inference_seconds": round(elapsed, 6),
-        "finish_reason": choice.finish_reason or "unknown",
-        "repetition_detected": repeated_output(output),
-        "temperature": temperature,
-        "top_p": top_p,
-    }
+                    {"type": "text", "text": prompt},
+                ],
+            }],
+            max_tokens=max_output_tokens,
+            temperature=temperature,
+            top_p=top_p,
+        )
+        elapsed = time.perf_counter() - started
+        choice = completion.choices[0]
+        output = choice.message.content or ""
+        output_tokens = int(completion.usage.completion_tokens or 0)
+        return {
+            "raw_output": output,
+            "output_tokens": output_tokens,
+            "inference_seconds": round(elapsed, 6),
+            "finish_reason": choice.finish_reason or "unknown",
+            "repetition_detected": repeated_output(output),
+            "temperature": temperature,
+            "top_p": top_p,
+            "error": None,
+        }
+    except Exception as error:
+        return {
+            "raw_output": "",
+            "output_tokens": 0,
+            "inference_seconds": round(time.perf_counter() - started, 6),
+            "finish_reason": "error",
+            "repetition_detected": False,
+            "temperature": temperature,
+            "top_p": top_p,
+            "error": exception_details(error),
+        }
+
+
+def run_generation_attempts(
+    client: Any,
+    model_id: str,
+    image: Any,
+    prompt: str,
+    max_output_tokens: int,
+    max_retries: int,
+) -> list[dict[str, Any]]:
+    """Run Chandra's bounded repetition and request-failure retry policy."""
+
+    attempts = []
+    for attempt_index in range(max_retries + 1):
+        temperature = min(0.2 * attempt_index, 0.8)
+        top_p = 0.1 if attempt_index == 0 else 0.95
+        attempt = generate_attempt(
+            client,
+            model_id,
+            image,
+            prompt,
+            max_output_tokens,
+            temperature,
+            top_p,
+        )
+        attempt["attempt"] = attempt_index + 1
+        attempts.append(attempt)
+        if not attempt["error"] and not attempt["repetition_detected"]:
+            break
+        if attempt["error"] and attempt_index < max_retries:
+            time.sleep(2 * (attempt_index + 1))
+    return attempts
 
 
 def run_page(
@@ -211,38 +281,14 @@ def run_page(
         record["actual_input_pixels"] = prepared_image.width * prepared_image.height
         record["input_image_sha256"] = image_content_sha256(prepared_image)
 
-        attempts = []
-        for attempt_index in range(max_retries + 1):
-            temperature = min(0.2 * attempt_index, 0.8)
-            top_p = 0.1 if attempt_index == 0 else 0.95
-            try:
-                attempt = generate_attempt(
-                    client,
-                    model_id,
-                    prepared_image,
-                    prompt,
-                    max_output_tokens,
-                    temperature,
-                    top_p,
-                )
-                attempt["error"] = None
-            except Exception as error:
-                attempt = {
-                    "raw_output": "",
-                    "output_tokens": 0,
-                    "inference_seconds": None,
-                    "finish_reason": "error",
-                    "repetition_detected": False,
-                    "temperature": temperature,
-                    "top_p": top_p,
-                    "error": exception_details(error),
-                }
-            attempt["attempt"] = attempt_index + 1
-            attempts.append(attempt)
-            if not attempt["error"] and not attempt["repetition_detected"]:
-                break
-            if attempt["error"] and attempt_index < max_retries:
-                time.sleep(2 * (attempt_index + 1))
+        attempts = run_generation_attempts(
+            client,
+            model_id,
+            prepared_image,
+            prompt,
+            max_output_tokens,
+            max_retries,
+        )
 
         final_attempt = attempts[-1]
         record["attempts"] = attempts
@@ -281,12 +327,62 @@ def run_page(
     return record
 
 
+def finalize_run_metadata(
+    metadata: dict[str, Any],
+    expected_measured_requests: int,
+    measured_requests: int,
+    warmup_requests: int,
+    failures: int,
+    warmup_failures: int,
+    loop_completed: bool,
+) -> None:
+    """Finalize counts without turning partial or interrupted runs into success."""
+
+    metadata["process_peak_rss_mib"] = peak_cpu_rss_mib()
+    metadata["measured_requests"] = measured_requests
+    metadata["warmup_requests"] = warmup_requests
+    metadata["expected_measured_requests"] = expected_measured_requests
+    metadata["expected_warmup_requests"] = 1
+    metadata["failed_measured_requests"] = failures
+    metadata["failed_warmup_requests"] = warmup_failures
+    metadata["finished_at"] = utc_now()
+    counts_complete = (
+        measured_requests == expected_measured_requests and warmup_requests == 1
+    )
+    if metadata["benchmark_status"] == "running":
+        if not loop_completed or not counts_complete:
+            metadata["benchmark_status"] = "incomplete"
+        elif failures or warmup_failures:
+            metadata["benchmark_status"] = "completed_with_failures"
+        else:
+            metadata["benchmark_status"] = "success"
+        metadata["completed"] = (
+            loop_completed
+            and counts_complete
+            and failures == 0
+            and warmup_failures == 0
+        )
+
+
+def create_openai_client(base_url: str, api_key: str, timeout_seconds: float) -> Any:
+    """Create one client without hidden retries that would distort attempt counts."""
+
+    from openai import OpenAI
+
+    return OpenAI(
+        api_key=api_key,
+        base_url=base_url,
+        max_retries=0,
+        timeout=timeout_seconds,
+    )
+
+
 def run_benchmark(args: argparse.Namespace) -> None:
     """Run a warm-up followed by one measured Chandra request per page."""
 
     from chandra.prompts import PROMPT_MAPPING
-    from openai import OpenAI
-
+    if args.request_timeout_seconds <= 0:
+        raise ValueError("--request-timeout-seconds must be positive")
     manifest = load_manifest(args.manifest, args.min_pages, args.max_pages)
     model_metadata = read_json_object(args.model_metadata)
     if model_metadata.get("model_id") != args.model_id:
@@ -313,11 +409,13 @@ def run_benchmark(args: argparse.Namespace) -> None:
         "prompt": prompt,
         "max_output_tokens": args.max_output_tokens,
         "max_retries": args.max_retries,
+        "request_timeout_seconds": args.request_timeout_seconds,
         "generation_settings": {
             "initial_temperature": 0.0,
             "initial_top_p": 0.1,
             "retry_temperature_increment": 0.2,
             "retry_top_p": 0.95,
+            "openai_sdk_max_retries": 0,
         },
         "server_startup_seconds": (
             float(os.environ["VLLM_SERVER_STARTUP_SECONDS"])
@@ -328,9 +426,16 @@ def run_benchmark(args: argparse.Namespace) -> None:
         "chandra_ocr_version": package_version("chandra-ocr"),
     }
     write_json(metadata_path, metadata)
-    client = OpenAI(api_key=args.api_key, base_url=args.base_url)
+    client = create_openai_client(
+        args.base_url,
+        args.api_key,
+        args.request_timeout_seconds,
+    )
     failures = 0
     warmup_failures = 0
+    measured_requests = 0
+    warmup_requests = 0
+    loop_completed = False
     try:
         pages = manifest["pages"]
         requests = [(pages[0], True), *((page, False) for page in pages)]
@@ -346,28 +451,32 @@ def run_benchmark(args: argparse.Namespace) -> None:
                 is_warmup,
             )
             append_jsonl(raw_path, record)
+            if is_warmup:
+                warmup_requests += 1
+            else:
+                measured_requests += 1
             if record["error"]:
                 if is_warmup:
                     warmup_failures += 1
                 else:
                     failures += 1
-    except Exception as error:
-        metadata["benchmark_status"] = "fatal_error"
+        loop_completed = True
+    except BaseException as error:
+        metadata["benchmark_status"] = (
+            "interrupted" if isinstance(error, KeyboardInterrupt) else "fatal_error"
+        )
         metadata["fatal_error"] = exception_details(error)
         raise
     finally:
-        metadata["process_peak_rss_mib"] = peak_cpu_rss_mib()
-        metadata["measured_requests"] = len(manifest["pages"])
-        metadata["failed_measured_requests"] = failures
-        metadata["failed_warmup_requests"] = warmup_failures
-        metadata["finished_at"] = utc_now()
-        if metadata["benchmark_status"] != "fatal_error":
-            metadata["benchmark_status"] = (
-                "completed_with_failures"
-                if failures or warmup_failures
-                else "success"
-            )
-            metadata["completed"] = failures == 0 and warmup_failures == 0
+        finalize_run_metadata(
+            metadata,
+            len(manifest["pages"]),
+            measured_requests,
+            warmup_requests,
+            failures,
+            warmup_failures,
+            loop_completed,
+        )
         write_json(metadata_path, metadata)
     if failures or warmup_failures:
         raise RuntimeError(
@@ -381,7 +490,28 @@ def record_job_metrics(args: argparse.Namespace) -> None:
 
     backend_dir = args.backend_dir.expanduser().resolve()
     metadata_path = backend_dir / "run_metadata.json"
-    metadata = read_json_object(metadata_path)
+    if metadata_path.is_file():
+        metadata = read_json_object(metadata_path)
+    else:
+        model_metadata_path = backend_dir / "model_metadata.json"
+        model_metadata = (
+            read_json_object(model_metadata_path)
+            if model_metadata_path.is_file()
+            else {}
+        )
+        metadata = {
+            "backend": "chandra_vllm",
+            "benchmark_status": "worker_startup_failure",
+            "completed": False,
+            "started_at": None,
+            "finished_at": utc_now(),
+            "model": model_metadata,
+            "fatal_error": {
+                "type": "WorkerStartupError",
+                "message": "Worker exited before the benchmark client initialized",
+                "out_of_memory": False,
+            },
+        }
     if args.gpu_samples and args.gpu_samples.is_file():
         values = []
         for line in args.gpu_samples.read_text(encoding="utf-8").splitlines():
@@ -392,10 +522,37 @@ def record_job_metrics(args: argparse.Namespace) -> None:
         metadata["sampled_peak_gpu_memory_mib"] = max(values) if values else None
     metadata["slurm_max_rss"] = args.slurm_max_rss or None
     metadata["wrapper_exit_code"] = args.job_exit_code
+    if args.job_exit_code not in (None, 0):
+        metadata["completed"] = False
+        if metadata.get("benchmark_status") in {None, "running", "success"}:
+            interrupted = args.job_exit_code in {130, 143}
+            metadata["benchmark_status"] = (
+                "interrupted" if interrupted else "worker_failure"
+            )
+            metadata["fatal_error"] = {
+                "type": "WorkerInterrupted" if interrupted else "WorkerFailure",
+                "message": f"Worker wrapper exited with status {args.job_exit_code}",
+                "out_of_memory": False,
+                "wrapper_exit_code": args.job_exit_code,
+            }
     if args.server_log and args.server_log.is_file():
-        metadata["server_log_sha256"] = hashlib.sha256(
-            args.server_log.read_bytes()
-        ).hexdigest()
+        server_bytes = args.server_log.read_bytes()
+        metadata["server_log_sha256"] = hashlib.sha256(server_bytes).hexdigest()
+        server_text = server_bytes.decode("utf-8", errors="replace").lower()
+        metadata["server_out_of_memory"] = (
+            "out of memory" in server_text or "outofmemoryerror" in server_text
+        )
+        if metadata["server_out_of_memory"]:
+            metadata["completed"] = False
+            metadata["benchmark_status"] = "server_out_of_memory"
+            fatal_error = metadata.get("fatal_error") or {}
+            fatal_error.update({
+                "type": "ServerOutOfMemoryError",
+                "message": "The vLLM server log contains an out-of-memory error",
+                "out_of_memory": True,
+            })
+            metadata["fatal_error"] = fatal_error
+    metadata["wrapper_finalized"] = True
     write_json(metadata_path, metadata)
 
 

@@ -43,6 +43,8 @@ rather than changing the existing Qwen environment. Confirm the installed
 versions before submission:
 
 ```bash
+export CHANDRA_PYTHON=/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-chandra-ocr2/bin/python
+
 $CHANDRA_PYTHON -c \
   'import chandra, transformers, vllm; print(transformers.__version__, vllm.__version__)'
 ```
@@ -93,6 +95,21 @@ source and prepared image hashes, timings, token counts, finish reason,
 repetition decision, and all retry attempts. The comparison reports failures,
 truncation, repetition, retries, latency, throughput, output length, and
 page-level normalized sequence agreement.
+
+Historical Qwen records do not contain PDF SHA-256 values. The comparison can
+validate the manifest hash, page selections, render DPI, and rendered
+dimensions, but it reports PDF byte identity as unverifiable. It never labels
+that limitation as a full shared-source pass.
+
+The existing Qwen scale run predates wrapper-finalization metadata and retains
+the known report-publication exit code of 1. It is accepted only when its parent
+`summary.json` independently confirms a complete comparison, zero vLLM
+failures, full measurement eligibility, and a complete run. New Qwen runs must
+have finalized wrapper metadata and exit code 0.
+
+If Chandra records a page failure, the worker still writes a diagnostic
+comparison and then exits nonzero. Model download, server startup, interruption,
+benchmark, and comparison failures are retained in structured run metadata.
 
 Agreement between two OCR systems is not accuracy. Review transcriptions
 against human-reviewed pages or ground truth only after extraction. Check

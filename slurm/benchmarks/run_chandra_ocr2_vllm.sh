@@ -85,18 +85,8 @@ if [[ -e "$BACKEND_DIR/raw_results.jsonl" || \
     exit 1
 fi
 
-MODEL_PATH="$(
-    "$CHANDRA_PYTHON" "$BENCHMARK_SCRIPT" prepare-model \
-        --model "$MODEL_ID" \
-        --revision "$MODEL_REVISION" \
-        --output "$MODEL_METADATA"
-)"
-export HF_HUB_OFFLINE=1
-export TRANSFORMERS_OFFLINE=1
-
 SERVER_PID=""
 MONITOR_PID=""
-FINALIZED=0
 cleanup() {
     if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
         kill "$SERVER_PID" 2>/dev/null || true
@@ -113,10 +103,6 @@ finalize_job() {
     local job_exit_code="$1"
     local slurm_max_rss=""
 
-    if (( FINALIZED )); then
-        return
-    fi
-    FINALIZED=1
     cleanup
     slurm_max_rss="$(
         sstat \
@@ -125,18 +111,25 @@ finalize_job() {
             --noheader \
             --parsable2 2>/dev/null | awk -F'|' 'NF {print $1; exit}'
     )" || slurm_max_rss=""
-    if [[ -f "$BACKEND_DIR/run_metadata.json" ]]; then
-        "$CHANDRA_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
-            --backend-dir "$BACKEND_DIR" \
-            --slurm-max-rss "$slurm_max_rss" \
-            --gpu-samples "$GPU_SAMPLES" \
-            --server-log "$SERVER_LOG" \
-            --job-exit-code "$job_exit_code" || true
-    fi
+    "$CHANDRA_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
+        --backend-dir "$BACKEND_DIR" \
+        --slurm-max-rss "$slurm_max_rss" \
+        --gpu-samples "$GPU_SAMPLES" \
+        --server-log "$SERVER_LOG" \
+        --job-exit-code "$job_exit_code" || true
 }
 trap 'status=$?; finalize_job "$status"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+MODEL_PATH="$(
+    "$CHANDRA_PYTHON" "$BENCHMARK_SCRIPT" prepare-model \
+        --model "$MODEL_ID" \
+        --revision "$MODEL_REVISION" \
+        --output "$MODEL_METADATA"
+)"
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
 
 nvidia-smi
 GPU_QUERY_ID="${CUDA_VISIBLE_DEVICES:-0}"
@@ -181,6 +174,8 @@ do
     fi
     if MODELS_RESPONSE="$(
         curl -fsS \
+            --connect-timeout 5 \
+            --max-time 15 \
             -H "Authorization: Bearer $VLLM_API_KEY" \
             "http://127.0.0.1:${VLLM_PORT}/v1/models"
     )"; then
@@ -203,6 +198,7 @@ then
 fi
 export VLLM_SERVER_STARTUP_SECONDS="$SECONDS"
 
+set +e
 "$CHANDRA_PYTHON" "$BENCHMARK_SCRIPT" vllm \
     --manifest "$MANIFEST_PATH" \
     --output-dir "$BACKEND_DIR" \
@@ -214,12 +210,28 @@ export VLLM_SERVER_STARTUP_SECONDS="$SECONDS"
     --max-retries "$MAX_RETRIES" \
     --render-dpi "$RENDER_DPI" \
     --max-pages "$MAX_PAGES"
+BENCHMARK_EXIT_CODE=$?
+set -e
 
-finalize_job 0
+finalize_job "$BENCHMARK_EXIT_CODE"
+
+set +e
 "$CHANDRA_PYTHON" "$COMPARISON_SCRIPT" \
     --qwen-dir "$QWEN_VLLM_DIR" \
     --chandra-dir "$BACKEND_DIR" \
     --output-dir "$RUN_DIR/comparison"
+COMPARISON_EXIT_CODE=$?
+set -e
+
+FINAL_EXIT_CODE="$BENCHMARK_EXIT_CODE"
+if (( FINAL_EXIT_CODE == 0 && COMPARISON_EXIT_CODE != 0 )); then
+    FINAL_EXIT_CODE="$COMPARISON_EXIT_CODE"
+fi
+finalize_job "$FINAL_EXIT_CODE"
+if (( FINAL_EXIT_CODE != 0 )); then
+    echo "Chandra benchmark or comparison failed with status $FINAL_EXIT_CODE" >&2
+    exit "$FINAL_EXIT_CODE"
+fi
 
 echo "Chandra benchmark complete: $BACKEND_DIR"
 echo "Comparison report: $RUN_DIR/comparison/report.md"
