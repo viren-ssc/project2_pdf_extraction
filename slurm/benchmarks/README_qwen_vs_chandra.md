@@ -34,7 +34,7 @@ Create the environment on the cluster from a separate terminal. Codex must not
 SSH into the cluster. The scripts default to:
 
 ```text
-/gpfs/fs7/ssc/ssc_dsai/vib000/.conda/envs/canai-chandra-ocr2/bin/python
+/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-chandra-ocr2/bin/python
 ```
 
 Chandra OCR 2 requires Transformers 5.2 or newer. Its official server settings
@@ -45,7 +45,7 @@ versions before submission:
 ```bash
 source "$HOME/shared_cache_env.sh"
 
-test "$CONDA_ENVS_PATH" = "/gpfs/fs7/ssc/ssc_dsai/vib000/.conda/envs"
+test "$CONDA_ENVS_PATH" = "/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000"
 
 conda create -y -n canai-chandra-ocr2 python=3.11 pip
 
@@ -65,12 +65,12 @@ Do not pass a VNAS path with `conda create --prefix`; an explicit prefix
 overrides `CONDA_ENVS_PATH`. The shared cache configuration should contain:
 
 ```bash
-export CONDA_ENVS_PATH="/gpfs/fs7/ssc/ssc_dsai/vib000/.conda/envs"
-export CONDA_PKGS_DIRS="/gpfs/fs7/ssc/ssc_dsai/vib000/.conda/pkgs"
-export PIP_CACHE_DIR="/gpfs/fs7/ssc/ssc_dsai/vib000/.cache/pip"
-export XDG_CACHE_HOME="/gpfs/fs7/ssc/ssc_dsai/vib000/.cache"
-export TRITON_CACHE_DIR="/gpfs/fs7/ssc/ssc_dsai/vib000/.cache/tmp"
-export TLDEXTRACT_CACHE="/gpfs/fs7/ssc/ssc_dsai/vib000/.cache/tmp"
+export CONDA_ENVS_PATH="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/$USER"
+export CONDA_PKGS_DIRS="/gpfs/fs7/ssc/ssc_dsai/.cache/conda-pkgs/$USER"
+export PIP_CACHE_DIR="/gpfs/fs7/ssc/ssc_dsai/.cache/pip/$USER"
+export XDG_CACHE_HOME="/gpfs/fs7/ssc/ssc_dsai/.cache/user/$USER"
+export TRITON_CACHE_DIR="/gpfs/fs7/ssc/ssc_dsai/.cache/tmp/$USER"
+export TLDEXTRACT_CACHE="/gpfs/fs7/ssc/ssc_dsai/.cache/tmp/$USER"
 ```
 
 Create those directories once before installing packages:

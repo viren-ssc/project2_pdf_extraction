@@ -23,7 +23,7 @@ set -euo pipefail
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 BENCHMARK_SCRIPT="$PROJECT_ROOT/scripts/benchmarks/qwen3_vl_handwriting_benchmark.py"
 OUTPUT_ROOT="${OUTPUT_ROOT:-$PROJECT_ROOT/outputs/qwen3-vl-handwriting}"
-QWEN_PYTHON="${QWEN_PYTHON:-/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-qwen3-vl/bin/python}"
+QWEN_PYTHON="${QWEN_PYTHON:-/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl/bin/python}"
 MODEL_ID="${MODEL_ID:-Qwen/Qwen3-VL-8B-Instruct}"
 MODEL_REVISION="${MODEL_REVISION:-}"
 PIXEL_BUDGETS="${PIXEL_BUDGETS:-1300000,2600000}"

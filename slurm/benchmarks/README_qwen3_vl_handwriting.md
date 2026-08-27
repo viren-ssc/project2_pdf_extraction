@@ -14,7 +14,7 @@ The jobs record the actual cluster, GPU model, VRAM, driver, and CUDA runtime.
 The default interpreter is:
 
 ```text
-/fs/vnas_Hssc/dsai/vib000/.conda/envs/canai-qwen3-vl/bin/python
+/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl/bin/python
 ```
 
 Create or update that environment outside this repository. It needs Python,
