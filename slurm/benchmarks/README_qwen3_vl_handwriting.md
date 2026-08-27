@@ -1,5 +1,10 @@
 # Qwen3-VL Handwriting Pilot
 
+Before creating, changing, or submitting the vLLM worker, read
+[`README_vllm_server_operations.md`](README_vllm_server_operations.md). Its
+proxy, shared-cache, readiness, failure-preservation, and diagnostic rules are
+required for this benchmark.
+
 This isolated pilot compares direct Transformers inference with requests to
 one persistent vLLM server. It does not change the production extraction
 pipeline and never passes ground truth or existing extraction text to the

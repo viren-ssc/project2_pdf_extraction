@@ -1,5 +1,10 @@
 # Qwen3-VL versus Chandra OCR 2
 
+Before creating, changing, or submitting the vLLM worker, read
+[`README_vllm_server_operations.md`](README_vllm_server_operations.md). Its
+proxy, shared-cache, readiness, failure-preservation, and diagnostic rules are
+required for this benchmark.
+
 This benchmark runs Chandra OCR 2 on the same 99 first pages used by the
 existing Qwen3-VL scale experiment. It compares Chandra with the provisional
 Qwen vLLM configuration at a 1.3M visual-pixel budget. It does not modify the
