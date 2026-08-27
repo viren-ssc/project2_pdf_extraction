@@ -43,6 +43,18 @@ Also verify that the run name is new, the manifest exists, every referenced PDF
 is readable, and comparison inputs contain their expected metadata and raw
 results.
 
+## Walltime estimates
+
+Before submitting a SLURM script, estimate walltime from measured runtimes of
+comparable jobs. Include model download or snapshot preparation, vLLM startup,
+Torch compilation and warmup, all inference requests, comparison, and final
+metadata publication. Accurate requests can improve scheduler placement and
+reduce avoidable queue delays. Do not add excessive padding, but leave enough
+margin for normal filesystem and scheduler variation; underestimating can cause
+SLURM to terminate the job at the time limit. Record the requested walltime and
+compare it with the actual elapsed time after completion so future estimates
+improve.
+
 ## Shared storage rules
 
 ### Conda environments

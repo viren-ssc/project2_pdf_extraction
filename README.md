@@ -66,6 +66,13 @@ The checked-in scripts assume the SSC SLURM filesystem and pre-existing Conda en
 
 Before using these environments, source `$HOME/shared_cache_env.sh`; `DOCLING_ARTIFACTS_PATH` is mandatory for Docling. Generated outputs and SLURM logs remain under this repository, while environments and model caches use GPFS to avoid the smaller VNAS user quota. Cluster account names, container images, absolute project paths, and Python locations are currently embedded in the SLURM scripts and must be adapted for another environment. There is no lockfile or automated installer in this repository.
 
+When submitting any SLURM job, request a realistic walltime based on measured
+runtimes from comparable jobs. Include model loading, server startup, warmup,
+inference, and finalization in the estimate. Avoid excessive padding because
+accurate requests can improve scheduling, but do not underestimate: SLURM can
+terminate a job that reaches its time limit. Record the estimate and compare it
+with the actual elapsed time after the job finishes.
+
 ## Run the active pipeline
 
 From the repository root on the configured cluster:
