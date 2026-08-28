@@ -13,8 +13,15 @@ from unittest import mock
 
 
 SCRIPT_DIR = Path(__file__).parent
+REPOSITORY_ROOT = SCRIPT_DIR.parent.parent
 GRANITE_WORKER = (
-    SCRIPT_DIR.parent.parent / "slurm" / "benchmarks" / "run_granite_vision_vllm.sh"
+    REPOSITORY_ROOT / "slurm" / "benchmarks" / "run_granite_vision_vllm.sh"
+)
+SUBMIT_SCRIPT = (
+    REPOSITORY_ROOT
+    / "slurm"
+    / "benchmarks"
+    / "submit_three_vision_model_benchmark.sh"
 )
 sys.path.insert(0, str(SCRIPT_DIR))
 
@@ -90,7 +97,14 @@ def metadata(model: str) -> dict[str, object]:
         "manifest_sha256": "manifest-hash",
         "render_dpi": 200,
         "prompt": COMPARE.PROMPT,
-        "model": {"model_id": model, "checkpoint_revision": "revision"},
+        "model": {
+            "model_id": COMPARE.EXPECTED_MODEL_IDS[model],
+            "checkpoint_revision": (
+                COMPARE.CHANDRA_MODEL_REVISION
+                if model == "chandra"
+                else "revision"
+            ),
+        },
         "server_startup_seconds": 12.5,
         "sampled_peak_gpu_memory_mib": 12345,
         "slurm_max_rss": "1G",
@@ -132,6 +146,26 @@ class GraniteBenchmarkTests(unittest.TestCase):
         self.assertIn('export no_proxy="$NO_PROXY"', worker)
         self.assertIn("/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000", worker)
         self.assertIn("--max-num-seqs 1", worker)
+
+    def test_ground_truth_is_not_exported_to_extraction_processes(self) -> None:
+        """Only the post-extraction comparison receives the truth path."""
+
+        worker = GRANITE_WORKER.read_text(encoding="utf-8")
+        submit = SUBMIT_SCRIPT.read_text(encoding="utf-8")
+
+        self.assertNotIn(",GROUND_TRUTH=", submit)
+        self.assertIn("unset GROUND_TRUTH", submit)
+        self.assertIn('COMPARISON_GROUND_TRUTH="${1:-}"', worker)
+        self.assertIn("unset GROUND_TRUTH", worker)
+        self.assertIn("export -n COMPARISON_GROUND_TRUTH", worker)
+
+    def test_comparison_failure_updates_wrapper_metadata(self) -> None:
+        """A failed report cannot leave Granite marked as wrapper-successful."""
+
+        worker = GRANITE_WORKER.read_text(encoding="utf-8")
+
+        self.assertIn('record_job_metrics "$COMPARISON_EXIT_CODE"', worker)
+        self.assertIn('exit "$COMPARISON_EXIT_CODE"', worker)
 
     def test_native_tasks_reject_unknown_pages_and_duplicates(self) -> None:
         """Task routing cannot silently add or repeat a model request."""
@@ -249,6 +283,29 @@ class ThreeModelComparisonTests(unittest.TestCase):
             COMPARE.validate_metadata(values),
         )
 
+        values["qwen"]["generation_settings"]["openai_sdk_max_retries"] = 0
+        values["granite"]["model"]["model_id"] = "wrong/model"
+        self.assertIn(
+            "Granite Vision 4.1 4B model ID is not the expected model",
+            COMPARE.validate_metadata(values),
+        )
+
+        values["granite"]["model"]["model_id"] = (
+            COMPARE.EXPECTED_MODEL_IDS["granite"]
+        )
+        values["qwen"]["model"]["checkpoint_revision"] = ""
+        self.assertIn(
+            "Qwen3-VL-8B checkpoint revision is missing",
+            COMPARE.validate_metadata(values),
+        )
+
+        values["qwen"]["model"]["checkpoint_revision"] = "revision"
+        values["chandra"]["model"]["checkpoint_revision"] = "wrong"
+        self.assertIn(
+            "Chandra checkpoint revision is not pinned",
+            COMPARE.validate_metadata(values),
+        )
+
     def test_input_hash_difference_invalidates_comparison(self) -> None:
         """Matching labels cannot hide a different client image."""
 
@@ -308,7 +365,111 @@ class ThreeModelComparisonTests(unittest.TestCase):
 
         self.assertEqual(result["requests"], 1)
         self.assertEqual(result["successes"], 1)
+        self.assertEqual(result["quality_scored_requests"], 1)
         self.assertEqual(result["pages"][0]["task_type"], "chart_summary")
+
+    def test_quality_coverage_rejects_missing_truth_without_hiding_requests(self) -> None:
+        """Missing truth fails validation but native throughput remains complete."""
+
+        records = {
+            "qwen": [common_record("qwen")],
+            "chandra": [common_record("chandra")],
+            "granite": [common_record("granite")],
+        }
+        native = common_record("granite", "image-page")
+        native.update({
+            "pdf_manifest_value": "photo.pdf",
+            "task_type": "image_summary",
+            "raw_output": "A photograph",
+        })
+        records["granite"].append(native)
+
+        errors = COMPARE.validate_ground_truth_coverage(records, {})
+        native_result = COMPARE.evaluate_granite_native_tasks(
+            records["granite"], {}
+        )
+
+        self.assertIn(
+            "Ground truth is missing for common page 01_digital_text.pdf",
+            errors,
+        )
+        self.assertIn(
+            "Ground truth is missing for native task page photo.pdf",
+            errors,
+        )
+        self.assertEqual(native_result["requests"], 1)
+        self.assertEqual(native_result["quality_scored_requests"], 0)
+        self.assertEqual(native_result["quality_unscored_requests"], 1)
+
+    def test_quality_coverage_rejects_ambiguous_basenames(self) -> None:
+        """Two source paths cannot share one basename-keyed truth entry."""
+
+        first = common_record("qwen", "page-01")
+        second = common_record("qwen", "page-02")
+        first["pdf_manifest_value"] = "folder-a/shared.pdf"
+        second["pdf_manifest_value"] = "folder-b/shared.pdf"
+        records = {
+            "qwen": [first, second],
+            "chandra": [],
+            "granite": [],
+        }
+        truth = {"shared.pdf": {"expected_text": "Visible content"}}
+
+        self.assertIn(
+            "Ground truth basename is ambiguous for common page shared.pdf",
+            COMPARE.validate_ground_truth_coverage(records, truth),
+        )
+
+    def test_controlled_corpus_has_complete_quality_truth(self) -> None:
+        """Every committed controlled request has the required evaluator truth."""
+
+        evaluation_root = REPOSITORY_ROOT / "data" / "evaluation"
+        truth_path = (
+            REPOSITORY_ROOT
+            / "data"
+            / "document_routing_sample"
+            / "ground_truth"
+            / "expected_content.json"
+        )
+        manifest = json.loads(
+            (evaluation_root / "three_vision_models_controlled_pages.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        native_tasks = json.loads(
+            (evaluation_root / "granite_native_tasks_controlled.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        truth = json.loads(truth_path.read_text(encoding="utf-8"))
+        pages_by_id = {page["id"]: page for page in manifest["pages"]}
+        qwen_records = []
+        granite_records = []
+        for page in manifest["pages"]:
+            for model, destination in (
+                ("qwen", qwen_records),
+                ("granite", granite_records),
+            ):
+                record = common_record(model, page["id"])
+                record["pdf_manifest_value"] = page["pdf"]
+                destination.append(record)
+        for task in native_tasks["tasks"]:
+            page = pages_by_id[task["page_id"]]
+            record = common_record("granite", task["page_id"])
+            record["pdf_manifest_value"] = page["pdf"]
+            record["task_type"] = task["task_type"]
+            granite_records.append(record)
+
+        errors = COMPARE.validate_ground_truth_coverage(
+            {
+                "qwen": qwen_records,
+                "chandra": [],
+                "granite": granite_records,
+            },
+            truth,
+        )
+
+        self.assertEqual(errors, [])
 
     def test_complete_comparison_writes_valid_report(self) -> None:
         """The three finalized schemas produce one post-extraction report."""
@@ -354,6 +515,16 @@ class ThreeModelComparisonTests(unittest.TestCase):
             self.assertEqual(
                 summary["ground_truth_quality"]["granite"]["mean_token_recall"],
                 1.0,
+            )
+            self.assertEqual(
+                summary["ground_truth_quality"]["qwen"]["selected_requests"],
+                1,
+            )
+            self.assertEqual(
+                summary["ground_truth_quality"]["qwen"][
+                    "quality_unscored_requests"
+                ],
+                0,
             )
             self.assertEqual(
                 summary["backends"]["granite"]["peak_gpu_memory_used_mib"],

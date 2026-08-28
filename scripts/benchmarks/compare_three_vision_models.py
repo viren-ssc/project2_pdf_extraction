@@ -29,6 +29,12 @@ MODEL_LABELS = {
     "chandra": "Chandra OCR 2",
     "granite": "Granite Vision 4.1 4B",
 }
+EXPECTED_MODEL_IDS = {
+    "qwen": "Qwen/Qwen3-VL-8B-Instruct",
+    "chandra": "datalab-to/chandra-ocr-2",
+    "granite": "ibm-granite/granite-vision-4.1-4b",
+}
+CHANDRA_MODEL_REVISION = "af93b47dba1b47b6640c86ccf487ed2260ab9a09"
 
 
 def parse_args() -> argparse.Namespace:
@@ -203,6 +209,23 @@ def validate_metadata(
     }
     for model, value in metadata.items():
         label = MODEL_LABELS[model]
+        model_metadata = value.get("model")
+        if not isinstance(model_metadata, dict):
+            errors.append(f"{label} model metadata is missing")
+        else:
+            if model_metadata.get("model_id") != EXPECTED_MODEL_IDS[model]:
+                errors.append(f"{label} model ID is not the expected model")
+            checkpoint_revision = model_metadata.get("checkpoint_revision")
+            if (
+                not isinstance(checkpoint_revision, str)
+                or not checkpoint_revision.strip()
+            ):
+                errors.append(f"{label} checkpoint revision is missing")
+            if (
+                model == "chandra"
+                and checkpoint_revision != CHANDRA_MODEL_REVISION
+            ):
+                errors.append("Chandra checkpoint revision is not pinned")
         if value.get("backend") != expected_backends[model]:
             errors.append(f"{label} backend is not {expected_backends[model]}")
         if value.get("benchmark_status") != "success" or not value.get("completed"):
@@ -300,6 +323,55 @@ def validate_records(
     return errors
 
 
+def validate_ground_truth_coverage(
+    records: dict[str, list[dict[str, Any]]],
+    ground_truth: dict[str, Any],
+) -> list[str]:
+    """Require unambiguous truth for every selected quality request."""
+
+    errors: set[str] = set()
+    sources_by_name: dict[str, set[str]] = {}
+    for record in select_fair_records("qwen", records["qwen"]):
+        source = str(record.get("pdf_manifest_value") or "")
+        pdf_name = Path(source).name
+        sources_by_name.setdefault(pdf_name, set()).add(source)
+        truth = ground_truth.get(pdf_name)
+        if not isinstance(truth, dict):
+            errors.add(f"Ground truth is missing for common page {pdf_name}")
+        elif not flatten_visible_truth(truth):
+            errors.add(f"Visible ground truth is empty for common page {pdf_name}")
+    for pdf_name, sources in sources_by_name.items():
+        if len(sources) > 1:
+            errors.add(
+                f"Ground truth basename is ambiguous for common page {pdf_name}"
+            )
+
+    native_records = [
+        record
+        for record in measured(records["granite"])
+        if record.get("task_type") != FAITHFUL_TASK
+    ]
+    for record in native_records:
+        pdf_name = Path(str(record.get("pdf_manifest_value") or "")).name
+        truth = ground_truth.get(pdf_name)
+        task_type = str(record.get("task_type") or "")
+        if not isinstance(truth, dict):
+            errors.add(f"Ground truth is missing for native task page {pdf_name}")
+        elif task_type in {"chart_csv", "chart_summary"}:
+            chart_truth = truth.get("chart")
+            if not isinstance(chart_truth, dict) or not flatten_visible_truth(
+                chart_truth
+            ):
+                errors.add(
+                    f"Chart ground truth is missing for native task page {pdf_name}"
+                )
+        elif task_type == "image_summary" and not str(
+            truth.get("semantic_summary") or ""
+        ).strip():
+            errors.add(f"Image-summary ground truth is missing for page {pdf_name}")
+    return sorted(errors)
+
+
 def normalize_for_evaluation(text: str) -> str:
     """Apply neutral case, accent, punctuation, and whitespace normalization."""
 
@@ -381,12 +453,20 @@ def evaluate_ground_truth(
 
     results: dict[str, Any] = {model: {"pages": []} for model in records}
     for model, raw_records in records.items():
-        for record in select_fair_records(model, raw_records):
+        selected_records = select_fair_records(model, raw_records)
+        unscored_pdf_names = []
+        for record in selected_records:
             pdf_name = Path(str(record["pdf_manifest_value"])).name
             expected_value = ground_truth.get(pdf_name)
-            if not isinstance(expected_value, dict):
+            visible_truth = (
+                flatten_visible_truth(expected_value)
+                if isinstance(expected_value, dict)
+                else []
+            )
+            if not visible_truth:
+                unscored_pdf_names.append(pdf_name)
                 continue
-            expected_text = " ".join(flatten_visible_truth(expected_value))
+            expected_text = " ".join(visible_truth)
             actual = output_text(model, record)
             expected_long_text = str(expected_value.get("expected_text") or "")
             sequence_similarity = None
@@ -409,6 +489,10 @@ def evaluate_ground_truth(
             })
 
         pages = results[model]["pages"]
+        results[model]["selected_requests"] = len(selected_records)
+        results[model]["quality_scored_requests"] = len(pages)
+        results[model]["quality_unscored_requests"] = len(unscored_pdf_names)
+        results[model]["unscored_pdf_names"] = sorted(unscored_pdf_names)
         for metric in (
             "token_recall",
             "numeric_recall",
@@ -440,19 +524,43 @@ def evaluate_granite_native_tasks(
     for record in selected:
         pdf_name = Path(str(record["pdf_manifest_value"])).name
         truth = ground_truth.get(pdf_name)
-        if not isinstance(truth, dict) or not isinstance(truth.get("chart"), dict):
-            continue
-        chart_text = " ".join(flatten_visible_truth(truth["chart"]))
+        task_type = str(record.get("task_type") or "")
+        chart_truth = (
+            truth.get("chart")
+            if isinstance(truth, dict) and isinstance(truth.get("chart"), dict)
+            else None
+        )
+        semantic_summary = (
+            str(truth.get("semantic_summary") or "")
+            if isinstance(truth, dict)
+            else ""
+        )
+        quality_truth = None
+        if task_type in {"chart_csv", "chart_summary"} and chart_truth is not None:
+            chart_values = flatten_visible_truth(chart_truth)
+            if chart_values:
+                quality_truth = " ".join(chart_values)
+        elif task_type == "image_summary" and semantic_summary.strip():
+            quality_truth = semantic_summary
         actual = str(record.get("raw_output") or "")
-        semantic_summary = str(truth.get("semantic_summary") or "")
         pages.append({
             "page_id": record["page_id"],
-            "task_type": record["task_type"],
-            "token_recall": token_recall(chart_text, actual),
-            "numeric_recall": numeric_recall(chart_text, actual),
+            "pdf_name": pdf_name,
+            "task_type": task_type,
+            "quality_scored": quality_truth is not None,
+            "token_recall": (
+                token_recall(quality_truth, actual)
+                if quality_truth is not None
+                else None
+            ),
+            "numeric_recall": (
+                numeric_recall(quality_truth, actual)
+                if quality_truth is not None
+                else None
+            ),
             "expected_summary_token_recall": (
                 token_recall(semantic_summary, actual)
-                if record["task_type"] == "chart_summary"
+                if task_type == "chart_summary" and semantic_summary
                 else None
             ),
             "total_page_seconds": record.get("total_page_seconds"),
@@ -462,10 +570,13 @@ def evaluate_granite_native_tasks(
         })
     total_seconds = sum(float(page.get("total_page_seconds") or 0) for page in pages)
     successes = sum(not page.get("error") for page in pages)
+    quality_scored = sum(bool(page["quality_scored"]) for page in pages)
     return {
         "requests": len(pages),
         "successes": successes,
         "failures": len(pages) - successes,
+        "quality_scored_requests": quality_scored,
+        "quality_unscored_requests": len(pages) - quality_scored,
         "calls_per_hour": (
             round(successes * 3600 / total_seconds, 3) if total_seconds else None
         ),
@@ -559,6 +670,9 @@ def markdown_report(summary: dict[str, Any]) -> str:
             "|---|---:|---:|---:|",
         ])
         for label, key in (
+            ("Selected quality requests", "selected_requests"),
+            ("Quality-scored requests", "quality_scored_requests"),
+            ("Unscored requests", "quality_unscored_requests"),
             ("Mean expected-token recall", "mean_token_recall"),
             ("Mean numeric recall", "mean_numeric_recall"),
             ("Mean text-page sequence similarity", "mean_text_sequence_similarity"),
@@ -572,13 +686,15 @@ def markdown_report(summary: dict[str, Any]) -> str:
     if native and native.get("requests"):
         lines.extend([
             "",
-            "## Granite-native chart track",
+            "## Granite-native task track",
             "",
             f"Requests: {native['requests']}; successes: {native['successes']}; "
+            f"quality scored: {native['quality_scored_requests']}; "
+            f"unscored: {native['quality_unscored_requests']}; "
             f"calls/hour: {native['calls_per_hour']}.",
             "",
-            "Chart CSV and chart-summary calls are reported separately because their "
-            "short specialized outputs are not full-page OCR throughput.",
+            "Chart and image-summary calls are reported separately because their "
+            "specialized outputs are not full-page OCR throughput.",
         ])
 
     lines.extend([
@@ -615,8 +731,17 @@ def compare(
         model: read_json_object(directory / "run_metadata.json")
         for model, directory in directories.items()
     }
+    ground_truth = None
+    resolved_ground_truth_path = None
+    if ground_truth_path:
+        resolved_ground_truth_path = ground_truth_path.expanduser().resolve()
+        ground_truth = read_json_object(resolved_ground_truth_path)
     validation_errors = validate_metadata(metadata)
     validation_errors.extend(validate_records(records))
+    if ground_truth is not None:
+        validation_errors.extend(
+            validate_ground_truth_coverage(records, ground_truth)
+        )
     summary: dict[str, Any] = {
         "comparison": "qwen-chandra-granite-fair-one-attempt",
         "common_configuration": {
@@ -639,9 +764,8 @@ def compare(
     }
     for model, backend_summary in summary["backends"].items():
         add_run_resource_metrics(backend_summary, metadata[model])
-    if ground_truth_path:
-        ground_truth = read_json_object(ground_truth_path.expanduser().resolve())
-        summary["ground_truth_path"] = str(ground_truth_path.expanduser().resolve())
+    if ground_truth is not None and resolved_ground_truth_path is not None:
+        summary["ground_truth_path"] = str(resolved_ground_truth_path)
         summary["ground_truth_quality"] = evaluate_ground_truth(
             records, ground_truth
         )

@@ -260,7 +260,7 @@ def run_page(
     pixel_budget: int | None,
     is_warmup: bool,
 ) -> dict[str, Any]:
-    """Render and OCR one selected page using Chandra's native preprocessing."""
+    """Render and OCR one page using shared or Chandra-native preprocessing."""
 
     from chandra.model.util import scale_to_fit
     from chandra.output import parse_markdown
@@ -336,6 +336,15 @@ def run_page(
             attempt["output_tokens"] for attempt in attempts
         )
         record["inference_seconds"] = final_attempt["inference_seconds"]
+        record["output_tokens_per_second"] = (
+            round(
+                final_attempt["output_tokens"]
+                / final_attempt["inference_seconds"],
+                6,
+            )
+            if final_attempt["inference_seconds"]
+            else None
+        )
         record["all_attempt_inference_seconds"] = round(
             sum(
                 attempt["inference_seconds"] or 0

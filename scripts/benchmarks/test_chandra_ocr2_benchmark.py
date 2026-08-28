@@ -32,6 +32,7 @@ def load_script(name: str):
 
 CHANDRA = load_script("chandra_ocr2_benchmark")
 COMPARE = load_script("compare_qwen_chandra")
+THREE_MODEL_COMPARE = load_script("compare_three_vision_models")
 
 
 def qwen_record(page_id: str = "page-01") -> dict[str, object]:
@@ -240,6 +241,9 @@ class ChandraBenchmarkTests(unittest.TestCase):
         self.assertEqual(record["markdown"], "faithful text")
         self.assertEqual(record["visual_pixel_budget"], 1_300_000)
         self.assertEqual(record["retry_count"], 0)
+        self.assertEqual(record["output_tokens_per_second"], 3.0)
+        summary = THREE_MODEL_COMPARE.summarize_backend("chandra", [record])
+        self.assertEqual(summary["median_output_tokens_per_second"], 3.0)
 
     def test_generate_attempt_preserves_finish_reason_and_raw_output(self) -> None:
         """One request retains server output before Markdown parsing."""

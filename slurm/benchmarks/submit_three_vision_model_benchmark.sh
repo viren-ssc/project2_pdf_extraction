@@ -21,13 +21,15 @@ MAX_PAGES="${MAX_PAGES:-99}"
 MANIFEST_PATH="$(realpath -- "$1")"
 RUN_NAME="$2"
 NATIVE_TASKS=""
-GROUND_TRUTH=""
+comparison_ground_truth=""
+unset GROUND_TRUTH
+export -n comparison_ground_truth 2>/dev/null || true
 
 if (( $# >= 3 )); then
     NATIVE_TASKS="$(realpath -- "$3")"
 fi
 if (( $# == 4 )); then
-    GROUND_TRUTH="$(realpath -- "$4")"
+    comparison_ground_truth="$(realpath -- "$4")"
 fi
 if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
       ! "$RUN_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
@@ -132,8 +134,9 @@ GRANITE_SUBMISSION="$(
         --clusters="$VISION_CLUSTER" \
         --time="$JOB_TIME" \
         --dependency="afterany:$QWEN_JOB:$CHANDRA_JOB" \
-        --export="ALL,$common_settings,GRANITE_PYTHON=$GRANITE_PYTHON,PIXEL_BUDGET=1300000,MAX_OUTPUT_TOKENS=4096,NATIVE_MAX_OUTPUT_TOKENS=1024,NATIVE_TASKS=$NATIVE_TASKS,GROUND_TRUTH=$GROUND_TRUTH,QWEN_VLLM_DIR=$RUN_DIR/vllm,CHANDRA_VLLM_DIR=$RUN_DIR/chandra_vllm" \
-        "$GRANITE_WORKER"
+        --export="ALL,$common_settings,GRANITE_PYTHON=$GRANITE_PYTHON,PIXEL_BUDGET=1300000,MAX_OUTPUT_TOKENS=4096,NATIVE_MAX_OUTPUT_TOKENS=1024,NATIVE_TASKS=$NATIVE_TASKS,QWEN_VLLM_DIR=$RUN_DIR/vllm,CHANDRA_VLLM_DIR=$RUN_DIR/chandra_vllm" \
+        "$GRANITE_WORKER" \
+        "$comparison_ground_truth"
 )"
 GRANITE_JOB="$(parse_job_id "$GRANITE_SUBMISSION")"
 

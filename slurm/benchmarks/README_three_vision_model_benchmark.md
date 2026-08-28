@@ -24,7 +24,9 @@ Qwen3-VL-8B, Chandra OCR 2, and Granite Vision 4.1 4B receive:
 
 The report validates the prepared image dimensions and SHA-256 value for every
 page. It rejects a comparison when these values, page selections, prompt,
-token limit, retry policy, or manifest hash differ.
+token limit, retry policy, manifest hash, expected model ID, or checkpoint
+provenance differ. Every model must record a resolved checkpoint revision, and
+Chandra must use the pinned revision declared by its benchmark runner.
 
 The three models still use their compatible vLLM and native vision-processor
 versions. This is recorded as a remaining runtime difference rather than
@@ -69,7 +71,10 @@ photograph fixture, so this run makes no photograph-quality claim.
 The ten controlled fixtures cover digital and scanned text, tables, forms,
 charts, and mixed pages. The expected content file is read only by the offline
 comparison after every model has finished. It is never passed to Qwen,
-Chandra, Granite, a prompt, or a model server.
+Chandra, Granite, a prompt, or a model server. The submission script passes its
+path as a non-exported Granite-wrapper argument. The worker removes any
+inherited `GROUND_TRUTH` environment variable before model preparation and
+uses the saved argument only after inference has ended.
 
 The automated report includes:
 
@@ -79,6 +84,11 @@ The automated report includes:
 - Granite chart-value and chart-summary proxies;
 - truncation and conservative exact-line repetition;
 - page-level pairwise model agreement.
+
+The report records selected, quality-scored, and unscored request counts. A
+missing or ambiguous ground-truth entry makes comparison validation fail.
+Granite-native operational throughput still counts every request, including a
+request that cannot be quality-scored.
 
 Agreement and neutral recall metrics do not replace human review. Inspect
 reading order, accents, proper nouns, table cells, form states, chart labels,
@@ -175,7 +185,9 @@ sacct -M gpsc7 -j QWEN_JOB,CHANDRA_JOB,GRANITE_JOB \
 If the Granite job is pending because one dependency is still active, inspect
 the two OCR jobs first. The dependency uses `afterany`, so Granite still runs
 and preserves its output even if one earlier model fails. In that case the
-comparison exits nonzero and does not publish a valid three-model report.
+comparison exits nonzero and does not publish a valid three-model report. The
+Granite wrapper then rewrites `run_metadata.json` with the comparison failure
+exit code so its JSON status agrees with SLURM.
 
 ## Outputs
 

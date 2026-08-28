@@ -17,6 +17,11 @@
 
 set -euo pipefail
 
+if (( $# > 1 )); then
+    echo "Usage: $0 [post-extraction-ground-truth.json]" >&2
+    exit 2
+fi
+
 : "${MANIFEST_PATH:?MANIFEST_PATH was not supplied}"
 : "${RUN_NAME:?RUN_NAME was not supplied}"
 
@@ -33,7 +38,9 @@ NATIVE_MAX_OUTPUT_TOKENS="${NATIVE_MAX_OUTPUT_TOKENS:-1024}"
 RENDER_DPI="${RENDER_DPI:-200}"
 MAX_PAGES="${MAX_PAGES:-99}"
 NATIVE_TASKS="${NATIVE_TASKS:-}"
-GROUND_TRUTH="${GROUND_TRUTH:-}"
+COMPARISON_GROUND_TRUTH="${1:-}"
+unset GROUND_TRUTH
+export -n COMPARISON_GROUND_TRUTH 2>/dev/null || true
 QWEN_VLLM_DIR="${QWEN_VLLM_DIR:-}"
 CHANDRA_VLLM_DIR="${CHANDRA_VLLM_DIR:-}"
 VLLM_PORT="${VLLM_PORT:-$((20000 + SLURM_JOB_ID % 20000))}"
@@ -124,15 +131,10 @@ cleanup() {
     SERVER_PID=""
     MONITOR_PID=""
 }
-finalize_job() {
+record_job_metrics() {
     local job_exit_code="$1"
     local slurm_max_rss=""
 
-    if (( FINALIZED )); then
-        return
-    fi
-    FINALIZED=1
-    cleanup
     slurm_max_rss="$(
         sstat \
             --jobs="${SLURM_JOB_ID}.batch" \
@@ -146,6 +148,16 @@ finalize_job() {
         --gpu-samples "$GPU_SAMPLES" \
         --server-log "$SERVER_LOG" \
         --job-exit-code "$job_exit_code" || true
+}
+finalize_job() {
+    local job_exit_code="$1"
+
+    if (( FINALIZED )); then
+        return
+    fi
+    cleanup
+    record_job_metrics "$job_exit_code"
+    FINALIZED=1
 }
 trap 'status=$?; finalize_job "$status"' EXIT
 trap 'exit 130' INT
@@ -238,30 +250,42 @@ set +e
 BENCHMARK_EXIT_CODE=$?
 set -e
 
-finalize_job "$BENCHMARK_EXIT_CODE"
+cleanup
+record_job_metrics "$BENCHMARK_EXIT_CODE"
 if (( BENCHMARK_EXIT_CODE != 0 )); then
+    FINALIZED=1
     exit "$BENCHMARK_EXIT_CODE"
 fi
 
 if [[ -z "$QWEN_VLLM_DIR" || -z "$CHANDRA_VLLM_DIR" ]]; then
     echo "Comparison directories were not supplied; Granite benchmark is complete."
+    FINALIZED=1
     exit 0
 fi
 
 comparison_arguments=()
-if [[ -n "$GROUND_TRUTH" ]]; then
-    if [[ ! -f "$GROUND_TRUTH" ]]; then
-        echo "Ground truth file not found for post-extraction evaluation: $GROUND_TRUTH" >&2
+if [[ -n "$COMPARISON_GROUND_TRUTH" ]]; then
+    if [[ ! -f "$COMPARISON_GROUND_TRUTH" ]]; then
+        echo "Ground truth file not found for post-extraction evaluation: $COMPARISON_GROUND_TRUTH" >&2
         exit 1
     fi
-    comparison_arguments=(--ground-truth "$GROUND_TRUTH")
+    comparison_arguments=(--ground-truth "$COMPARISON_GROUND_TRUTH")
 fi
+set +e
 "$GRANITE_PYTHON" "$COMPARISON_SCRIPT" \
     --qwen-dir "$QWEN_VLLM_DIR" \
     --chandra-dir "$CHANDRA_VLLM_DIR" \
     --granite-dir "$BACKEND_DIR" \
     --output-dir "$RUN_DIR/comparison" \
     "${comparison_arguments[@]}"
+COMPARISON_EXIT_CODE=$?
+set -e
+if (( COMPARISON_EXIT_CODE != 0 )); then
+    record_job_metrics "$COMPARISON_EXIT_CODE"
+    FINALIZED=1
+    exit "$COMPARISON_EXIT_CODE"
+fi
 
 echo "Granite benchmark complete: $BACKEND_DIR"
 echo "Three-model report: $RUN_DIR/comparison/report.md"
+FINALIZED=1
