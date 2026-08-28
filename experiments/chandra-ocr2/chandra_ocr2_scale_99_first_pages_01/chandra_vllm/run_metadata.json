@@ -1,0 +1,26 @@
+{
+  "backend": "chandra_vllm",
+  "benchmark_status": "worker_startup_failure",
+  "completed": false,
+  "started_at": null,
+  "finished_at": "2026-08-27T14:22:04.720191+00:00",
+  "model": {
+    "model_id": "datalab-to/chandra-ocr-2",
+    "requested_revision": "af93b47dba1b47b6640c86ccf487ed2260ab9a09",
+    "checkpoint_revision": "af93b47dba1b47b6640c86ccf487ed2260ab9a09",
+    "model_path": "/gpfs/fs7/ssc/ssc_dsai/.cache/huggingface/hub/models--datalab-to--chandra-ocr-2/snapshots/af93b47dba1b47b6640c86ccf487ed2260ab9a09",
+    "prepared_at": "2026-08-27T14:08:28.424651+00:00"
+  },
+  "fatal_error": {
+    "type": "WorkerStartupError",
+    "message": "Worker exited before the benchmark client initialized",
+    "out_of_memory": false
+  },
+  "sampled_peak_gpu_memory_mib": 34357.0,
+  "slurm_max_rss": "6094720K",
+  "wrapper_exit_code": 143,
+  "comparison_exit_code": null,
+  "server_log_sha256": "13fa929ed8d0c8491fa9ff43f3da7a740eff160fa9648f40633963fa88fb7398",
+  "server_out_of_memory": false,
+  "wrapper_finalized": true
+}
