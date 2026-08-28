@@ -166,6 +166,81 @@ class ChandraBenchmarkTests(unittest.TestCase):
             worker,
         )
 
+    def test_worker_exposes_fair_comparison_controls(self) -> None:
+        """The shared benchmark can disable retries and native preprocessing."""
+
+        worker = CHANDRA_WORKER_PATH.read_text(encoding="utf-8")
+
+        self.assertIn('PROMPT_TYPE="${PROMPT_TYPE:-ocr_layout}"', worker)
+        self.assertIn('PIXEL_BUDGET="${PIXEL_BUDGET:-}"', worker)
+        self.assertIn('SKIP_LEGACY_COMPARISON="${SKIP_LEGACY_COMPARISON:-0}"', worker)
+
+    def test_faithful_mode_uses_shared_pixels_and_preserves_raw_text(self) -> None:
+        """Common mode bypasses layout parsing without changing model output."""
+
+        source_image = SimpleNamespace(width=1000, height=2000, size=(1000, 2000))
+        prepared_image = SimpleNamespace(width=640, height=1280, size=(640, 1280))
+        final_attempt = {
+            "raw_output": "faithful text",
+            "output_tokens": 3,
+            "inference_seconds": 1.0,
+            "finish_reason": "stop",
+            "repetition_detected": False,
+            "temperature": 0.0,
+            "top_p": 0.1,
+            "error": None,
+            "attempt": 1,
+        }
+        fake_util = SimpleNamespace(scale_to_fit=mock.Mock())
+        fake_output = SimpleNamespace(parse_markdown=mock.Mock())
+        page = {
+            "id": "page-01",
+            "pdf_path": Path("sample.pdf"),
+            "pdf_manifest_value": "sample.pdf",
+            "page_number": 1,
+            "category": "unlabeled_scale",
+            "language": "en",
+            "notes": "",
+        }
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "chandra": SimpleNamespace(model=SimpleNamespace(util=fake_util)),
+                "chandra.model": SimpleNamespace(util=fake_util),
+                "chandra.model.util": fake_util,
+                "chandra.output": fake_output,
+            },
+        ), mock.patch.object(
+            CHANDRA, "render_pdf_page", return_value=source_image
+        ), mock.patch.object(
+            CHANDRA, "resize_for_budget", return_value=prepared_image
+        ) as resize, mock.patch.object(
+            CHANDRA, "image_content_sha256", return_value="image-hash"
+        ), mock.patch.object(
+            CHANDRA, "file_sha256", return_value="pdf-hash"
+        ), mock.patch.object(
+            CHANDRA, "run_generation_attempts", return_value=[final_attempt]
+        ):
+            record = CHANDRA.run_page(
+                object(),
+                "model",
+                page,
+                "prompt",
+                CHANDRA.FAITHFUL_TRANSCRIPTION_PROMPT_TYPE,
+                4096,
+                0,
+                200,
+                1_300_000,
+                False,
+            )
+
+        resize.assert_called_once_with(source_image, 1_300_000)
+        fake_util.scale_to_fit.assert_not_called()
+        fake_output.parse_markdown.assert_not_called()
+        self.assertEqual(record["markdown"], "faithful text")
+        self.assertEqual(record["visual_pixel_budget"], 1_300_000)
+        self.assertEqual(record["retry_count"], 0)
+
     def test_generate_attempt_preserves_finish_reason_and_raw_output(self) -> None:
         """One request retains server output before Markdown parsing."""
 

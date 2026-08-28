@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from qwen3_vl_handwriting_benchmark import (
+    PROMPT as FAITHFUL_TRANSCRIPTION_PROMPT,
     append_jsonl,
     collect_environment,
     exception_details,
@@ -25,6 +26,7 @@ from qwen3_vl_handwriting_benchmark import (
     peak_cpu_rss_mib,
     read_json_object,
     render_pdf_page,
+    resize_for_budget,
     utc_now,
     write_json,
 )
@@ -35,7 +37,12 @@ MODEL_REVISION = "af93b47dba1b47b6640c86ccf487ed2260ab9a09"
 DEFAULT_MAX_OUTPUT_TOKENS = 12_384
 DEFAULT_RENDER_DPI = 200
 DEFAULT_MAX_RETRIES = 6
-PROMPT_TYPE = "ocr_layout"
+OCR_LAYOUT_PROMPT_TYPE = "ocr_layout"
+FAITHFUL_TRANSCRIPTION_PROMPT_TYPE = "faithful_transcription"
+PROMPT_TYPES = {
+    OCR_LAYOUT_PROMPT_TYPE,
+    FAITHFUL_TRANSCRIPTION_PROMPT_TYPE,
+}
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 1800.0
 
 
@@ -86,6 +93,19 @@ def parse_args() -> argparse.Namespace:
     )
     run.add_argument("--max-retries", type=nonnegative_int, default=DEFAULT_MAX_RETRIES)
     run.add_argument("--render-dpi", type=positive_int, default=DEFAULT_RENDER_DPI)
+    run.add_argument(
+        "--prompt-type",
+        choices=sorted(PROMPT_TYPES),
+        default=OCR_LAYOUT_PROMPT_TYPE,
+    )
+    run.add_argument(
+        "--pixel-budget",
+        type=positive_int,
+        help=(
+            "Resize the rendered page to this shared client-side pixel budget. "
+            "If omitted, use Chandra's native scale_to_fit preprocessing."
+        ),
+    )
     run.add_argument("--min-pages", type=positive_int, default=10)
     run.add_argument("--max-pages", type=positive_int, default=20)
     run.add_argument(
@@ -233,9 +253,11 @@ def run_page(
     model_id: str,
     page: dict[str, Any],
     prompt: str,
+    prompt_type: str,
     max_output_tokens: int,
     max_retries: int,
     render_dpi: int,
+    pixel_budget: int | None,
     is_warmup: bool,
 ) -> dict[str, Any]:
     """Render and OCR one selected page using Chandra's native preprocessing."""
@@ -255,8 +277,12 @@ def run_page(
         "notes": page["notes"],
         "is_warmup": is_warmup,
         "render_dpi": render_dpi,
-        "prompt_type": PROMPT_TYPE,
+        "prompt_type": prompt_type,
         "prompt": prompt,
+        "visual_pixel_budget": pixel_budget,
+        "image_preprocess_scope": (
+            "shared_client_pixel_budget" if pixel_budget else "chandra_scale_to_fit"
+        ),
         "max_output_tokens": max_output_tokens,
         "max_retries": max_retries,
         "started_at": utc_now(),
@@ -273,7 +299,11 @@ def run_page(
         record["source_image_sha256"] = image_content_sha256(source_image)
 
         preprocess_started = time.perf_counter()
-        prepared_image = scale_to_fit(source_image)
+        prepared_image = (
+            resize_for_budget(source_image, pixel_budget)
+            if pixel_budget is not None
+            else scale_to_fit(source_image)
+        )
         record["image_preprocess_seconds"] = round(
             time.perf_counter() - preprocess_started, 6
         )
@@ -296,7 +326,11 @@ def run_page(
         record["attempt_count"] = len(attempts)
         record["retry_count"] = len(attempts) - 1
         record["raw_output"] = final_attempt["raw_output"]
-        record["markdown"] = parse_markdown(final_attempt["raw_output"])
+        record["markdown"] = (
+            parse_markdown(final_attempt["raw_output"])
+            if prompt_type == OCR_LAYOUT_PROMPT_TYPE
+            else final_attempt["raw_output"]
+        )
         record["output_tokens"] = final_attempt["output_tokens"]
         record["all_attempt_output_tokens"] = sum(
             attempt["output_tokens"] for attempt in attempts
@@ -395,7 +429,10 @@ def run_benchmark(args: argparse.Namespace) -> None:
     if raw_path.exists() or metadata_path.exists():
         raise FileExistsError(f"Chandra output already exists: {output_dir}")
 
-    prompt = PROMPT_MAPPING[PROMPT_TYPE]
+    if args.prompt_type == OCR_LAYOUT_PROMPT_TYPE:
+        prompt = PROMPT_MAPPING[OCR_LAYOUT_PROMPT_TYPE]
+    else:
+        prompt = FAITHFUL_TRANSCRIPTION_PROMPT
     metadata: dict[str, Any] = {
         "backend": "chandra_vllm",
         "benchmark_status": "running",
@@ -406,8 +443,14 @@ def run_benchmark(args: argparse.Namespace) -> None:
         "manifest_sha256": file_sha256(args.manifest.expanduser().resolve()),
         "page_count": len(manifest["pages"]),
         "render_dpi": args.render_dpi,
-        "prompt_type": PROMPT_TYPE,
+        "prompt_type": args.prompt_type,
         "prompt": prompt,
+        "visual_pixel_budget": args.pixel_budget,
+        "image_preprocess_scope": (
+            "shared_client_pixel_budget"
+            if args.pixel_budget
+            else "chandra_scale_to_fit"
+        ),
         "max_output_tokens": args.max_output_tokens,
         "max_retries": args.max_retries,
         "request_timeout_seconds": args.request_timeout_seconds,
@@ -446,9 +489,11 @@ def run_benchmark(args: argparse.Namespace) -> None:
                 args.model_id,
                 page,
                 prompt,
+                args.prompt_type,
                 args.max_output_tokens,
                 args.max_retries,
                 args.render_dpi,
+                args.pixel_budget,
                 is_warmup,
             )
             append_jsonl(raw_path, record)

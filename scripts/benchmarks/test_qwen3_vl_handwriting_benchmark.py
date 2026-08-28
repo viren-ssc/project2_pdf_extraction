@@ -707,7 +707,13 @@ class QwenBenchmarkTests(unittest.TestCase):
                 record["total_page_seconds"] = 2.0
                 return record
 
-            fake_openai = SimpleNamespace(OpenAI=lambda **kwargs: object())
+            openai_arguments = {}
+
+            def create_openai_client(**kwargs):
+                openai_arguments.update(kwargs)
+                return object()
+
+            fake_openai = SimpleNamespace(OpenAI=create_openai_client)
             with (
                 mock.patch.object(BENCHMARK, "load_manifest", return_value=manifest),
                 mock.patch.object(BENCHMARK, "validate_pdf_pages"),
@@ -729,6 +735,10 @@ class QwenBenchmarkTests(unittest.TestCase):
         self.assertEqual(result["benchmark_status"], "completed_with_failures")
         self.assertFalse(result["completed"])
         self.assertEqual(result["failed_measured_requests"], 1)
+        self.assertEqual(openai_arguments["max_retries"], 0)
+        self.assertEqual(
+            result["generation_settings"]["openai_sdk_max_retries"], 0
+        )
 
 
 if __name__ == "__main__":

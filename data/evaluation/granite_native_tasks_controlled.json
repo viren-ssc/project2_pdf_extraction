@@ -1,0 +1,37 @@
+{
+  "description": "Granite-native chart tasks. This file contains task routing only and no expected answers.",
+  "tasks": [
+    {
+      "page_id": "controlled-04-digital-chart",
+      "task_type": "chart_csv"
+    },
+    {
+      "page_id": "controlled-04-digital-chart",
+      "task_type": "chart_summary"
+    },
+    {
+      "page_id": "controlled-04-scanned-chart",
+      "task_type": "chart_csv"
+    },
+    {
+      "page_id": "controlled-04-scanned-chart",
+      "task_type": "chart_summary"
+    },
+    {
+      "page_id": "controlled-05-digital-mixed",
+      "task_type": "chart_csv"
+    },
+    {
+      "page_id": "controlled-05-digital-mixed",
+      "task_type": "chart_summary"
+    },
+    {
+      "page_id": "controlled-05-scanned-mixed",
+      "task_type": "chart_csv"
+    },
+    {
+      "page_id": "controlled-05-scanned-mixed",
+      "task_type": "chart_summary"
+    }
+  ]
+}

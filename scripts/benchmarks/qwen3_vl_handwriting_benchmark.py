@@ -857,6 +857,7 @@ def run_benchmark(args: argparse.Namespace) -> None:
             "do_sample": False,
             "temperature": 0.0,
             "max_new_tokens": args.max_new_tokens,
+            "openai_sdk_max_retries": 0 if args.command == "vllm" else None,
         },
         "warmup_requests": 1,
         "warmup_excluded_from_statistics": True,
@@ -921,7 +922,11 @@ def run_benchmark(args: argparse.Namespace) -> None:
         else:
             from openai import OpenAI
 
-            client = OpenAI(base_url=args.base_url, api_key=args.api_key)
+            client = OpenAI(
+                base_url=args.base_url,
+                api_key=args.api_key,
+                max_retries=0,
+            )
 
             def request_function(
                 page: dict[str, Any], record: dict[str, Any]

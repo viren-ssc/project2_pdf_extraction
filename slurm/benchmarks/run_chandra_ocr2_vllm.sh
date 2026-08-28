@@ -13,14 +13,12 @@
 #SBATCH --mem=64G
 #SBATCH --gres=gpu:1
 #SBATCH --no-requeue
-#SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04_nvidia_580"
+#SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
 
 set -euo pipefail
 
 : "${MANIFEST_PATH:?MANIFEST_PATH was not supplied}"
 : "${RUN_NAME:?RUN_NAME was not supplied}"
-: "${QWEN_VLLM_DIR:?QWEN_VLLM_DIR was not supplied}"
-
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 BENCHMARK_SCRIPT="$PROJECT_ROOT/scripts/benchmarks/chandra_ocr2_benchmark.py"
 COMPARISON_SCRIPT="$PROJECT_ROOT/scripts/benchmarks/compare_qwen_chandra.py"
@@ -32,6 +30,9 @@ MAX_OUTPUT_TOKENS="${MAX_OUTPUT_TOKENS:-12384}"
 MAX_RETRIES="${MAX_RETRIES:-6}"
 RENDER_DPI="${RENDER_DPI:-200}"
 MAX_PAGES="${MAX_PAGES:-99}"
+PROMPT_TYPE="${PROMPT_TYPE:-ocr_layout}"
+PIXEL_BUDGET="${PIXEL_BUDGET:-}"
+SKIP_LEGACY_COMPARISON="${SKIP_LEGACY_COMPARISON:-0}"
 VLLM_PORT="${VLLM_PORT:-$((20000 + SLURM_JOB_ID % 20000))}"
 VLLM_API_KEY="${VLLM_API_KEY:-chandra2-${SLURM_JOB_ID}}"
 VLLM_STARTUP_TIMEOUT_SECONDS="${VLLM_STARTUP_TIMEOUT_SECONDS:-1800}"
@@ -69,8 +70,6 @@ mkdir -m 700 -p "$TMPDIR" "$BACKEND_DIR" "$VLLM_CACHE_ROOT"
 
 for required_file in \
     "$MANIFEST_PATH" \
-    "$QWEN_VLLM_DIR/raw_results.jsonl" \
-    "$QWEN_VLLM_DIR/run_metadata.json" \
     "$BENCHMARK_SCRIPT" \
     "$COMPARISON_SCRIPT"
 do
@@ -79,6 +78,18 @@ do
         exit 1
     fi
 done
+if [[ "$SKIP_LEGACY_COMPARISON" != "1" ]]; then
+    : "${QWEN_VLLM_DIR:?QWEN_VLLM_DIR was not supplied}"
+    for required_file in \
+        "$QWEN_VLLM_DIR/raw_results.jsonl" \
+        "$QWEN_VLLM_DIR/run_metadata.json"
+    do
+        if [[ ! -f "$required_file" ]]; then
+            echo "Required comparison file not found: $required_file" >&2
+            exit 1
+        fi
+    done
+fi
 if [[ ! -x "$CHANDRA_PYTHON" ]]; then
     echo "Chandra Python was not found: $CHANDRA_PYTHON" >&2
     exit 1
@@ -214,6 +225,10 @@ fi
 export VLLM_SERVER_STARTUP_SECONDS="$SECONDS"
 
 set +e
+comparison_arguments=()
+if [[ -n "$PIXEL_BUDGET" ]]; then
+    comparison_arguments+=(--pixel-budget "$PIXEL_BUDGET")
+fi
 "$CHANDRA_PYTHON" "$BENCHMARK_SCRIPT" vllm \
     --manifest "$MANIFEST_PATH" \
     --output-dir "$BACKEND_DIR" \
@@ -224,11 +239,22 @@ set +e
     --max-output-tokens "$MAX_OUTPUT_TOKENS" \
     --max-retries "$MAX_RETRIES" \
     --render-dpi "$RENDER_DPI" \
+    --prompt-type "$PROMPT_TYPE" \
+    "${comparison_arguments[@]}" \
     --max-pages "$MAX_PAGES"
 BENCHMARK_EXIT_CODE=$?
 set -e
 
 finalize_job "$BENCHMARK_EXIT_CODE"
+
+if [[ "$SKIP_LEGACY_COMPARISON" == "1" ]]; then
+    FINALIZED=1
+    if (( BENCHMARK_EXIT_CODE != 0 )); then
+        exit "$BENCHMARK_EXIT_CODE"
+    fi
+    echo "Standalone Chandra benchmark complete: $BACKEND_DIR"
+    exit 0
+fi
 
 set +e
 "$CHANDRA_PYTHON" "$COMPARISON_SCRIPT" \

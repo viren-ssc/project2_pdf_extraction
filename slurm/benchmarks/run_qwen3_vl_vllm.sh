@@ -13,7 +13,7 @@
 #SBATCH --mem=64G
 #SBATCH --gres=gpu:1
 #SBATCH --no-requeue
-#SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04_nvidia_580"
+#SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
 
 set -euo pipefail
 
@@ -33,6 +33,7 @@ MAX_PAGES="${MAX_PAGES:-20}"
 VLLM_PORT="${VLLM_PORT:-$((20000 + SLURM_JOB_ID % 20000))}"
 VLLM_API_KEY="${VLLM_API_KEY:-qwen3vl-${SLURM_JOB_ID}}"
 VLLM_STARTUP_TIMEOUT_SECONDS="${VLLM_STARTUP_TIMEOUT_SECONDS:-1200}"
+STANDALONE_BENCHMARK="${STANDALONE_BENCHMARK:-0}"
 
 if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
       ! "$RUN_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
@@ -245,6 +246,10 @@ export VLLM_SERVER_STARTUP_SECONDS="$SECONDS"
     --api-key "$VLLM_API_KEY"
 
 finalize_job 0
+if [[ "$STANDALONE_BENCHMARK" == "1" ]]; then
+    echo "Standalone vLLM benchmark complete: $BACKEND_DIR"
+    exit 0
+fi
 if ! "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" publish-report --run-dir "$RUN_DIR"
 then
     "$QWEN_PYTHON" "$BENCHMARK_SCRIPT" record-job-metrics \
