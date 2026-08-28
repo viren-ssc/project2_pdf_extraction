@@ -64,6 +64,7 @@ export HF_HUB_DISABLE_TELEMETRY=1
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost"
 export no_proxy="$NO_PROXY"
 export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000}"
+export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 # vLLM recommends one preprocessing thread when serving Qwen3-VL.
 export OMP_NUM_THREADS=1
 export OMP_THREAD_LIMIT="$SLURM_CPUS_PER_TASK"

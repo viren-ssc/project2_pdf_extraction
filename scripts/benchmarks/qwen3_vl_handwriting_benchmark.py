@@ -858,6 +858,11 @@ def run_benchmark(args: argparse.Namespace) -> None:
             "temperature": 0.0,
             "max_new_tokens": args.max_new_tokens,
             "openai_sdk_max_retries": 0 if args.command == "vllm" else None,
+            "vllm_use_flashinfer_sampler": (
+                os.environ.get("VLLM_USE_FLASHINFER_SAMPLER")
+                if args.command == "vllm"
+                else None
+            ),
         },
         "warmup_requests": 1,
         "warmup_excluded_from_statistics": True,

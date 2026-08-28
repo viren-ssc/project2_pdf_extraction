@@ -422,6 +422,9 @@ def run_benchmark(args: argparse.Namespace) -> None:
             "temperature": 0.0,
             "openai_sdk_max_retries": 0,
             "attempts_per_task": 1,
+            "vllm_use_flashinfer_sampler": os.environ.get(
+                "VLLM_USE_FLASHINFER_SAMPLER"
+            ),
         },
         "server_startup_seconds": (
             float(os.environ["VLLM_SERVER_STARTUP_SECONDS"])

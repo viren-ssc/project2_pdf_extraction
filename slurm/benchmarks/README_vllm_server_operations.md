@@ -126,6 +126,35 @@ export VLLM_CACHE_ROOT=/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000
 
 Do not delete a vLLM cache while a job is using it.
 
+## FlashInfer sampler failure without nvcc
+
+### Symptom
+
+Qwen and Granite can stop before readiness with a FlashInfer traceback ending
+in:
+
+```text
+RuntimeError: Could not find nvcc and defaultcuda_home='/usr/local/cuda' doesn't exist
+```
+
+The allowed generic Ubuntu container exposes the NVIDIA driver and GPU but may
+not include a CUDA compiler toolkit. Repeated direct `curl: (7)` connection
+failures are a consequence of the vLLM engine stopping, not the root cause.
+
+### Required fix
+
+The Qwen and Granite workers default to the PyTorch-native vLLM sampler:
+
+```bash
+export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
+```
+
+This avoids FlashInfer's runtime compilation requirement. The selected value is
+recorded in each run's generation settings. Override it only after confirming
+that `nvcc` and the matching CUDA toolkit are available inside the actual job
+container. Apply the same sampler setting to every model using the shared Qwen
+environment when comparing throughput.
+
 ## Localhost proxy failure
 
 ### Symptom

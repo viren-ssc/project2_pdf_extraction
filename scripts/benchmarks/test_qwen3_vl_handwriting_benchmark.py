@@ -138,6 +138,10 @@ class QwenBenchmarkTests(unittest.TestCase):
             "/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000",
             worker,
         )
+        self.assertIn(
+            'VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"',
+            worker,
+        )
 
     def test_fit_dimensions_stays_within_budget_and_factor(self) -> None:
         """Preprocessing dimensions honor the Qwen patch alignment."""
@@ -723,6 +727,10 @@ class QwenBenchmarkTests(unittest.TestCase):
                     "run_one_vllm_request",
                     side_effect=failed_request,
                 ),
+                mock.patch.dict(
+                    BENCHMARK.os.environ,
+                    {"VLLM_USE_FLASHINFER_SAMPLER": "0"},
+                ),
                 mock.patch.dict(sys.modules, {"openai": fake_openai}),
                 self.assertRaisesRegex(RuntimeError, "measured failures"),
             ):
@@ -738,6 +746,10 @@ class QwenBenchmarkTests(unittest.TestCase):
         self.assertEqual(openai_arguments["max_retries"], 0)
         self.assertEqual(
             result["generation_settings"]["openai_sdk_max_retries"], 0
+        )
+        self.assertEqual(
+            result["generation_settings"]["vllm_use_flashinfer_sampler"],
+            "0",
         )
 
 

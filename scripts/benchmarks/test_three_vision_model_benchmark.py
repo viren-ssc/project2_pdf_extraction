@@ -146,6 +146,10 @@ class GraniteBenchmarkTests(unittest.TestCase):
         self.assertIn('export no_proxy="$NO_PROXY"', worker)
         self.assertIn("/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000", worker)
         self.assertIn("--max-num-seqs 1", worker)
+        self.assertIn(
+            'VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"',
+            worker,
+        )
 
     def test_ground_truth_is_not_exported_to_extraction_processes(self) -> None:
         """Only the post-extraction comparison receives the truth path."""
