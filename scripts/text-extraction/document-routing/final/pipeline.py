@@ -16,7 +16,9 @@ still allowing each stage to run in the environment that contains its models.
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
+import hashlib
 import html
 import io
 import json
@@ -24,6 +26,7 @@ import os
 import re
 import time
 import unicodedata
+import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -33,8 +36,9 @@ from typing import Any
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-1.9"
+PIPELINE_VERSION = "final-2.0"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
+GRANITE_PROMPT_VERSION = "granite-grounded-1.0"
 
 # Docling's picture classifier uses these labels for chart-like pictures.
 CHART_CLASSES = {
@@ -639,61 +643,50 @@ def preferred_language(
     }
 
 
-def chart_prompts(language: str) -> tuple[str, str]:
-    """Return language-aware Granite prompts for CSV extraction and summary."""
+def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return versioned Granite prompts while preserving specialized tags."""
 
-    if language == "fr":
-        return (
-            "<chart2csv>\n"
-            "Extrayez le graphique sous forme de CSV valide. Conservez "
-            "exactement les libellés, catégories, dates, unités et valeurs "
-            "visibles dans le graphique, en français. Ne traduisez aucun "
-            "texte source. Si des en-têtes génériques doivent être créés, "
-            "utilisez des en-têtes français. Retournez uniquement le CSV, "
-            "sans explication ni bloc Markdown.",
-            "<chart2summary>\n"
-            "Rédigez en français un résumé factuel et concis du graphique. "
-            "Décrivez la tendance principale, les comparaisons importantes "
-            "et les valeurs remarquables. N'inventez aucune valeur et ne "
-            "traduisez pas les libellés propres visibles dans le graphique.",
-        )
-
+    output_language = "French" if language == "fr" else "English"
+    csv_system = (
+        "Extract only information grounded in the chart. Preserve exact "
+        "labels, units, and values. Do not translate, infer missing values, "
+        "or provide aesthetic commentary. Return valid CSV only."
+    )
+    summary_system = (
+        f"Respond in {output_language} with no more than three factual "
+        "sentences covering the subject, principal trend or comparison, and "
+        "only important values. Mention colour only when it encodes a named "
+        "series, category, status, or threshold. Do not translate source "
+        "labels or infer missing information."
+    )
     return (
-        "<chart2csv>\n"
-        "Extract the chart as valid CSV. Preserve exactly the labels, "
-        "categories, dates, units, and values visible in the chart in "
-        "English. Do not translate source text. If generic headers must be "
-        "created, use English headers. Return CSV only, with no explanation "
-        "or Markdown fence.",
-        "<chart2summary>\n"
-        "Write a concise factual summary of the chart in English. Describe "
-        "the main trend, important comparisons, and notable values. Do not "
-        "invent values or translate proper labels visible in the chart.",
+        {"system": csv_system, "user": "<chart2csv>", "max_tokens": 1024},
+        {
+            "system": summary_system,
+            "user": "<chart2summary>",
+            "max_tokens": 256,
+        },
     )
 
 
-def photograph_prompt(language: str) -> str:
+def photograph_prompt(language: str) -> dict[str, Any]:
     """Return a grounded photograph-description prompt."""
 
     if language == "fr":
-        return (
-            "Décrivez cette photographie en français de façon factuelle et "
-            "concise. Mentionnez uniquement les personnes, objets, actions, "
-            "lieux et textes clairement visibles qui sont utiles pour "
-            "comprendre le document. Conservez le texte source dans sa langue "
-            "et ne traduisez pas les noms propres. Ne devinez pas les "
-            "identités, le lieu, la date, l'intention, les relations ou les "
-            "détails démographiques. Indiquez clairement toute incertitude."
-        )
-
-    return (
-        "Describe this photograph in concise, factual English. Mention only "
-        "clearly visible people, objects, actions, settings, and text that "
-        "help explain the document. Preserve source text in its original "
-        "language and do not translate proper names. Do not guess identities, "
-        "location, date, intent, relationships, or demographic details. "
-        "State uncertainty explicitly."
-    )
+        language_instruction = "Respond in detected French."
+    else:
+        language_instruction = "Respond in detected English."
+    return {
+        "system": (
+            f"{language_instruction} Produce one to three factual sentences "
+            "covering the main subject, action, setting, and useful visible "
+            "text. Omit colour and decorative detail unless they change the "
+            "meaning. Never guess identity, location, date, relationships, "
+            "intent, or demographics. Preserve source text and proper names."
+        ),
+        "user": "Describe the photograph.",
+        "max_tokens": 192,
+    }
 
 
 def localize_generic_csv_headers(csv_text: str, language: str) -> str:
@@ -790,6 +783,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=["eng", "fra"],
         help="Tesseract language codes used by Docling OCR.",
     )
+    extract_parser.add_argument(
+        "--chandra-routing-mode",
+        choices=("off", "shadow", "enabled"),
+        default="shadow",
+        help="Calculate selective Chandra routing or also publish its tasks.",
+    )
+    extract_parser.add_argument(
+        "--force-chandra-pages",
+        type=int,
+        nargs="*",
+        default=[],
+        help="Explicit test override. Production routing remains policy based.",
+    )
 
     chart_parser = subparsers.add_parser(
         "charts",
@@ -815,6 +821,17 @@ def build_parser() -> argparse.ArgumentParser:
             "The default detects English or French from the saved page text."
         ),
     )
+
+    service_parser = subparsers.add_parser(
+        "granite-service",
+        help="Process picture tasks through a persistent vLLM endpoint.",
+    )
+    service_parser.add_argument("--tasks-jsonl", type=Path, required=True)
+    service_parser.add_argument(
+        "--trusted-output-root", type=Path, required=True
+    )
+    service_parser.add_argument("--endpoint", required=True)
+    service_parser.add_argument("--model-id", default=GRANITE_MODEL_ID)
 
     finalize_parser = subparsers.add_parser(
         "finalize",
@@ -1236,6 +1253,8 @@ def run_docling_extraction(
     output_folder: Path,
     inspection_path: Path,
     languages: list[str],
+    chandra_routing_mode: str,
+    force_chandra_pages: set[int],
 ) -> None:
     """Run Docling, save extracted assets, and create the routing manifest."""
 
@@ -1249,6 +1268,12 @@ def run_docling_extraction(
         TesseractCliOcrOptions,
     )
     from docling.document_converter import DocumentConverter, PdfFormatOption
+    from ocr_routing import (
+        CHANDRA_TASK_SCHEMA_VERSION,
+        ROUTING_POLICY_VERSION,
+        compute_quality_features,
+        route_page,
+    )
 
     require_files(pdf_path, inspection_path)
 
@@ -1264,12 +1289,18 @@ def run_docling_extraction(
     assets_folder = output_folder / "assets"
     charts_folder = output_folder / "charts"
     page_text_folder = output_folder / "pages" / "docling-text"
+    page_markdown_folder = output_folder / "pages" / "markdown"
+    chandra_page_folder = assets_folder / "chandra-pages"
+    chandra_results_folder = output_folder / "chandra"
 
     for folder in (
         tables_folder,
         assets_folder,
         charts_folder,
         page_text_folder,
+        page_markdown_folder,
+        chandra_page_folder,
+        chandra_results_folder,
     ):
         folder.mkdir(parents=True, exist_ok=True)
 
@@ -1369,6 +1400,7 @@ def run_docling_extraction(
     picture_counters: dict[int, int] = defaultdict(int)
     pictures_by_page: dict[int, list[dict[str, Any]]] = defaultdict(list)
     picture_tasks: list[dict[str, Any]] = []
+    asset_records: list[dict[str, Any]] = []
 
     for global_index, picture in enumerate(document.pictures, start=1):
         page_number = docling_item_page_number(picture) or 1
@@ -1383,12 +1415,14 @@ def run_docling_extraction(
         should_save_crop = task_type or not classification.get("is_excluded")
         image_saved = False
         image_error = None
+        image_dimensions: list[int] | None = None
 
         if should_save_crop:
             try:
                 image = picture.get_image(document)
 
                 if image is not None:
+                    image_dimensions = [int(image.width), int(image.height)]
                     replace_output_file(image_path, image.save)
                     image_saved = True
             except Exception as error:
@@ -1402,6 +1436,9 @@ def run_docling_extraction(
             "image_file": str(image_path) if image_saved else None,
             "image_error": image_error,
             "classification": classification,
+            "bounding_box": serialize_docling_value(
+                (getattr(picture, "prov", None) or [None])[0]
+            ),
         }
 
         if task_type and not image_saved and not image_error:
@@ -1432,6 +1469,22 @@ def run_docling_extraction(
                 }
             )
 
+        if image_saved:
+            asset_records.append({
+                "relative_path": image_path.relative_to(output_folder).as_posix(),
+                "sha256": hashlib.sha256(image_path.read_bytes()).hexdigest(),
+                "dimensions": image_dimensions,
+                "page_number": page_number,
+                "picture_number": page_picture_number,
+                "classification": classification.get("top_class"),
+                "classification_confidence": classification.get("top_confidence"),
+                "bounding_box": picture_record["bounding_box"],
+                "crop_scale": 2.0,
+                "routed_model": "granite" if task_type else None,
+                "prompt_version": GRANITE_PROMPT_VERSION if task_type else None,
+                "result_status": "pending" if task_type else "retained",
+            })
+
         pictures_by_page[page_number].append(picture_record)
 
     inspection_pages = {
@@ -1444,6 +1497,9 @@ def run_docling_extraction(
         widgets_by_page[int(widget["page_number"])].append(widget)
 
     pages: list[dict[str, Any]] = []
+    routing_decisions: list[dict[str, Any]] = []
+    chandra_tasks: list[dict[str, Any]] = []
+    page_markdown_parts: list[str] = []
 
     for page_number in range(1, document.num_pages() + 1):
         inspection_page = inspection_pages.get(page_number, {})
@@ -1471,13 +1527,117 @@ def run_docling_extraction(
         is_form_candidate = bool(
             form_analysis["is_form_candidate"]
         )
-
-        page_text_path = page_text_folder / f"page_{page_number:03d}.txt"
-        write_text_secure(page_text_path, text)
-
         routes = [
             "docling_ocr_text" if is_scanned else "docling_native_text"
         ]
+
+        page_text_path = page_text_folder / f"page_{page_number:03d}.txt"
+        write_text_secure(page_text_path, text)
+        page_markdown_path = page_markdown_folder / f"page_{page_number:03d}.md"
+        page_markdown = (
+            f"<!-- page-boundary:start:{page_number} -->\n"
+            f"{text.strip()}\n"
+            f"<!-- page-boundary:end:{page_number} -->\n"
+        )
+        write_text_secure(page_markdown_path, page_markdown)
+        page_markdown_parts.append(page_markdown)
+
+        native_text_path = inspection_page.get("native_text_file")
+        native_text = (
+            read_optional_text(Path(native_text_path))
+            if native_text_path
+            else ""
+        )
+        features = compute_quality_features(
+            text,
+            native_text or "",
+            page_width=float(inspection_page.get("width", 0.0) or 0.0),
+            page_height=float(inspection_page.get("height", 0.0) or 0.0),
+            rotation=int(inspection_page.get("rotation", 0) or 0),
+            image_count=int(inspection_page.get("image_count", 0) or 0),
+        )
+        is_blank = (
+            not text.strip()
+            and not (native_text or "").strip()
+            and not pictures
+            and not tables
+            and not widgets
+        )
+        is_photo_only = bool(pictures) and all(
+            picture.get("classification", {}).get("is_photograph")
+            for picture in pictures
+        ) and not text.strip() and not tables and not widgets
+        decision = route_page(
+            features,
+            mode=chandra_routing_mode,
+            is_scan_candidate=is_scanned,
+            is_blank=is_blank,
+            is_photograph_only=is_photo_only,
+            is_flattened_form=is_scanned and is_form_candidate and not widgets,
+            has_interactive_widgets=bool(widgets),
+            manual_force=page_number in force_chandra_pages,
+        )
+        decision["page_number"] = page_number
+        routing_decisions.append(decision)
+
+        if decision["submit"]:
+            docling_page = document.pages.get(page_number)
+            page_image_path = chandra_page_folder / f"page_{page_number:03d}.png"
+            page_image = getattr(
+                getattr(docling_page, "image", None), "pil_image", None
+            )
+            if page_image is None:
+                raise RuntimeError(
+                    f"Docling page image is unavailable for page {page_number}"
+                )
+            render_scale = 200.0 / 144.0
+            resized_page_image = page_image.resize(
+                (
+                    round(page_image.width * render_scale),
+                    round(page_image.height * render_scale),
+                )
+            )
+            replace_output_file(page_image_path, resized_page_image.save)
+            chandra_tasks.append({
+                "schema_version": CHANDRA_TASK_SCHEMA_VERSION,
+                "task_type": "chandra_ocr",
+                "source_run_folder": str(output_folder),
+                "source_pdf": str(output_folder / "source.pdf"),
+                "page_number": page_number,
+                "image": str(page_image_path),
+                "output_folder": str(
+                    chandra_results_folder / f"page_{page_number:03d}"
+                ),
+                "prompt_name": "ocr_layout",
+                "prompt_version": "chandra-packaged-ocr-layout-1",
+                "dpi": 200,
+                "max_tokens": 12_384,
+                "temperature": 0,
+                "top_p": 0.1,
+                "priority": decision["priority"],
+            })
+            asset_records.append({
+                "relative_path": page_image_path.relative_to(
+                    output_folder
+                ).as_posix(),
+                "sha256": hashlib.sha256(
+                    page_image_path.read_bytes()
+                ).hexdigest(),
+                "dimensions": [
+                    resized_page_image.width,
+                    resized_page_image.height,
+                ],
+                "page_number": page_number,
+                "picture_number": None,
+                "classification": "page_render",
+                "classification_confidence": None,
+                "bounding_box": None,
+                "crop_scale": 200.0 / 72.0,
+                "routed_model": "chandra",
+                "prompt_version": "chandra-packaged-ocr-layout-1",
+                "result_status": "pending",
+            })
+            routes.append("chandra_pending")
 
         if widgets:
             routes.append("pymupdf_native_widgets")
@@ -1515,6 +1675,7 @@ def run_docling_extraction(
                     "native_text_characters", 0
                 ),
                 "docling_text_file": str(page_text_path),
+                "docling_markdown_file": str(page_markdown_path),
                 "detected_language": page_language,
                 "widget_count": len(widgets),
                 "widgets": widgets,
@@ -1523,6 +1684,7 @@ def run_docling_extraction(
                 "tables": tables,
                 "pictures": pictures,
                 "routes": routes,
+                "chandra_routing": decision,
             }
         )
 
@@ -1565,12 +1727,33 @@ def run_docling_extraction(
             for picture in pictures
         ),
         "widget_count": len(inspection.get("widgets", [])),
+        "chandra_routing_mode": chandra_routing_mode,
+        "chandra_routing_policy_version": ROUTING_POLICY_VERSION,
+        "chandra_selected_page_count": sum(item["selected"] for item in routing_decisions),
+        "chandra_task_count": len(chandra_tasks),
         "pages": pages,
     }
     if (output_folder / "source.pdf").is_file():
         manifest["source_pdf_copy"] = "source.pdf"
 
     write_json(output_folder / "routing_manifest.json", manifest)
+    write_text_secure(
+        output_folder / "document_pages.md",
+        "\n".join(page_markdown_parts).strip() + "\n",
+    )
+    write_text_secure(
+        output_folder / "routing_decisions.jsonl",
+        "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in routing_decisions),
+    )
+    write_text_secure(
+        output_folder / "chandra_tasks.jsonl",
+        "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in chandra_tasks),
+    )
+    write_json(assets_folder / "manifest.json", {
+        "schema_version": "asset-manifest-1.0",
+        "pipeline_version": PIPELINE_VERSION,
+        "assets": asset_records,
+    })
 
     picture_tasks_path = output_folder / "picture_tasks.jsonl"
 
@@ -1602,6 +1785,9 @@ def run_docling_extraction(
         "Informative pictures queued for Granite: "
         f"{len(picture_tasks)}"
     )
+    print(f"Chandra routing mode: {chandra_routing_mode}")
+    print(f"Chandra pages selected: {sum(item['selected'] for item in routing_decisions)}")
+    print(f"Chandra tasks queued: {len(chandra_tasks)}")
 
 
 # ---------------------------------------------------------------------------
@@ -2015,6 +2201,8 @@ def run_extraction(args: argparse.Namespace) -> None:
         output_folder=output_folder,
         inspection_path=inspection_path,
         languages=args.languages,
+        chandra_routing_mode=args.chandra_routing_mode,
+        force_chandra_pages=set(args.force_chandra_pages),
     )
     run_form_processing(output_folder=output_folder)
 
@@ -2030,17 +2218,21 @@ def run_granite_task(
     model: Any,
     processor: Any,
     image: Any,
-    prompt: str,
+    prompt: dict[str, Any],
     torch_module: Any,
 ) -> str:
     """Send one image and one Granite chart prompt to the model."""
 
     conversation = [
         {
+            "role": "system",
+            "content": [{"type": "text", "text": prompt["system"]}],
+        },
+        {
             "role": "user",
             "content": [
                 {"type": "image"},
-                {"type": "text", "text": prompt},
+                {"type": "text", "text": prompt["user"]},
             ],
         }
     ]
@@ -2066,7 +2258,7 @@ def run_granite_task(
     with torch_module.inference_mode():
         outputs = model.generate(
             **inputs,
-            max_new_tokens=1024,
+            max_new_tokens=int(prompt["max_tokens"]),
             do_sample=False,
             use_cache=True,
         )
@@ -2180,6 +2372,12 @@ def process_granite_picture_task(
             model_load_allocation, 4
         ),
         "inference_seconds": round(inference_seconds, 4),
+        "prompt_version": GRANITE_PROMPT_VERSION,
+        "prompts": (
+            {"chart_csv": data_prompt, "chart_summary": summary_prompt}
+            if task_type == "chart"
+            else {"photograph": photograph_prompt(output_language)}
+        ),
     }
     write_json(output_folder / "granite_metadata.json", metadata)
     return metadata
@@ -2196,6 +2394,124 @@ def isolated_task_results(
             yield task, processor(task), None
         except Exception as error:
             yield task, None, error
+
+
+def granite_service_request(
+    endpoint: str,
+    model_id: str,
+    image_path: Path,
+    prompt: dict[str, Any],
+) -> str:
+    """Send one grounded Granite request to an OpenAI-compatible service."""
+
+    image_data = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    payload = {
+        "model": model_id,
+        "messages": [
+            {"role": "system", "content": prompt["system"]},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt["user"]},
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/png;base64,{image_data}"
+                        },
+                    },
+                ],
+            },
+        ],
+        "temperature": 0,
+        "max_tokens": prompt["max_tokens"],
+    }
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=300) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    try:
+        return str(result["choices"][0]["message"]["content"]).strip()
+    except (KeyError, IndexError, TypeError) as error:
+        raise ValueError("Granite service response has no content") from error
+
+
+def run_granite_service(args: argparse.Namespace) -> None:
+    """Process a trusted task shard without loading another model replica."""
+
+    tasks_path = args.tasks_jsonl.expanduser().resolve(strict=True)
+    trusted_root = args.trusted_output_root.expanduser().resolve(strict=True)
+    run_folder = validate_output_tree(tasks_path.parent, trusted_root)
+    document_detection = detect_english_french_language(
+        read_optional_text(run_folder / "document.md") or ""
+    )
+
+    for line_number, line in enumerate(
+        tasks_path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if not line.strip():
+            continue
+        try:
+            task = validate_granite_task(json.loads(line), {run_folder})
+            output_folder = Path(task["output_folder"])
+            output_folder.mkdir(parents=True, exist_ok=True)
+            language, language_source = chart_output_language(
+                task, tasks_path, "auto", document_detection
+            )
+            started = time.perf_counter()
+            prompts: dict[str, Any]
+            if task["task_type"] == "chart":
+                csv_prompt, summary_prompt = chart_prompts(language)
+                chart_data = strip_markdown_code_fence(
+                    granite_service_request(
+                        args.endpoint,
+                        args.model_id,
+                        Path(task["image"]),
+                        csv_prompt,
+                    )
+                ) or ""
+                summary = granite_service_request(
+                    args.endpoint,
+                    args.model_id,
+                    Path(task["image"]),
+                    summary_prompt,
+                )
+                write_text_secure(output_folder / "chart_data.csv", chart_data + "\n")
+                write_text_secure(output_folder / "chart_data.txt", chart_data + "\n")
+                write_text_secure(output_folder / "chart_summary.txt", summary + "\n")
+                prompts = {"chart_csv": csv_prompt, "chart_summary": summary_prompt}
+            else:
+                photo_prompt = photograph_prompt(language)
+                summary = granite_service_request(
+                    args.endpoint,
+                    args.model_id,
+                    Path(task["image"]),
+                    photo_prompt,
+                )
+                write_text_secure(output_folder / "picture_summary.txt", summary + "\n")
+                prompts = {"photograph": photo_prompt}
+            write_json(output_folder / "granite_metadata.json", {
+                "status": "success",
+                "model_id": args.model_id,
+                "task_type": task["task_type"],
+                "page_number": task["page_number"],
+                "picture_number": task["picture_number"],
+                "classification": task["classification"],
+                "classification_confidence": task.get("classification_confidence"),
+                "output_language": language,
+                "language_source": language_source,
+                "prompt_version": GRANITE_PROMPT_VERSION,
+                "prompts": prompts,
+                "generation_settings": {"temperature": 0},
+                "inference_seconds": round(time.perf_counter() - started, 4),
+            })
+        except Exception as error:
+            raise RuntimeError(
+                f"Granite service task failed at line {line_number}: {error}"
+            ) from error
 
 
 def validate_cuda_architecture(torch_module: Any) -> str:
@@ -4003,6 +4319,57 @@ def run_finalize(args: argparse.Namespace) -> None:
     require_files(manifest_path, output_folder / "document.md")
     manifest: dict[str, Any] = read_json(manifest_path)
 
+    chandra_complete = True
+    chandra_successful_pages = 0
+    chandra_failed_pages = 0
+    page_markdown = read_optional_text(output_folder / "document_pages.md") or ""
+
+    for page in manifest.get("pages", []):
+        if "chandra_pending" not in page.get("routes", []):
+            continue
+
+        page_number = int(page["page_number"])
+        result_path = (
+            output_folder / "chandra" / f"page_{page_number:03d}" / "result.json"
+        )
+        result = read_json(result_path) if result_path.is_file() else None
+        succeeded = bool(result and result.get("status") == "success")
+
+        if succeeded:
+            chandra_successful_pages += 1
+            replacement = str(result.get("parsed_markdown") or "").strip()
+            start_marker = f"<!-- page-boundary:start:{page_number} -->"
+            end_marker = f"<!-- page-boundary:end:{page_number} -->"
+            pattern = re.compile(
+                re.escape(start_marker) + r".*?" + re.escape(end_marker),
+                re.DOTALL,
+            )
+            page_markdown = pattern.sub(
+                f"{start_marker}\n{replacement}\n{end_marker}",
+                page_markdown,
+                count=1,
+            )
+            page["routes"] = [
+                "chandra_complete" if route == "chandra_pending" else route
+                for route in page["routes"]
+            ]
+        else:
+            chandra_complete = False
+            chandra_failed_pages += 1
+            page["routes"] = [
+                "chandra_failed_docling_fallback"
+                if route == "chandra_pending"
+                else route
+                for route in page["routes"]
+            ]
+        page["chandra_result"] = result or {
+            "status": "missing",
+            "fallback": "docling_text_retained",
+        }
+
+    if manifest.get("chandra_task_count", 0):
+        write_text_secure(output_folder / "document_with_chandra.md", page_markdown)
+
     completed_charts = 0
     completed_photographs = 0
 
@@ -4115,7 +4482,9 @@ def run_finalize(args: argparse.Namespace) -> None:
 
     table_files = sorted((output_folder / "tables").glob("*.csv"))
     raw_document_markdown = (
-        read_optional_text(output_folder / "document.md") or ""
+        page_markdown
+        if manifest.get("chandra_task_count", 0)
+        else read_optional_text(output_folder / "document.md") or ""
     )
     rendered_table_markdown, table_rendering = (
         replace_markdown_tables_with_html(
@@ -4139,7 +4508,10 @@ def run_finalize(args: argparse.Namespace) -> None:
             and photographs_complete
             and picture_crops_complete
             and forms_complete
+            and chandra_complete
         ),
+        "chandra_successful_page_count": chandra_successful_pages,
+        "chandra_failed_page_count": chandra_failed_pages,
     }
 
     rendered_chart_markdown, chart_placement = (
@@ -4348,6 +4720,11 @@ def run_finalize(args: argparse.Namespace) -> None:
             4,
         ),
         "pipeline_complete": document_result["pipeline_complete"],
+        "chandra_routing_mode": manifest.get("chandra_routing_mode", "off"),
+        "chandra_pages_selected": manifest.get("chandra_selected_page_count", 0),
+        "chandra_tasks": manifest.get("chandra_task_count", 0),
+        "chandra_pages_completed": chandra_successful_pages,
+        "chandra_pages_failed": chandra_failed_pages,
     }
     source_pdf_copy = manifest.get("source_pdf_copy")
     if source_pdf_copy == "source.pdf" and (
@@ -4375,6 +4752,8 @@ def main() -> None:
         run_extraction(args)
     elif args.stage == "charts":
         run_charts(args)
+    elif args.stage == "granite-service":
+        run_granite_service(args)
     elif args.stage == "finalize":
         run_finalize(args)
     else:

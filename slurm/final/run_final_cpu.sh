@@ -103,6 +103,7 @@ EXTRACT_COMMAND=(
     --trusted-output-root "$OUTPUT_ROOT"
     --inspection-json "$OUTPUT_FOLDER/pymupdf_inspection.json"
     --languages eng fra
+    --chandra-routing-mode "${CHANDRA_ROUTING_MODE:-shadow}"
 )
 
 "${EXTRACT_COMMAND[@]}"

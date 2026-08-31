@@ -1,4 +1,4 @@
-"""Coordinate streaming Granite tasks on a shared filesystem.
+"""Coordinate streaming Granite and Chandra tasks on a shared filesystem.
 
 The queue is intentionally implemented with ordinary files and directories so
 GPSC5 and GPSC7 can coordinate without cross-cluster Slurm dependencies. Task
@@ -529,7 +529,7 @@ class GpuTaskQueue:
         return run_folder
 
     def _read_document_tasks(self, run_folder: Path) -> list[dict[str, Any]]:
-        """Read and validate tasks emitted by one completed CPU extraction."""
+        """Read and validate model tasks emitted by one CPU extraction."""
 
         task_file = run_folder / "picture_tasks.jsonl"
 
@@ -584,6 +584,51 @@ class GpuTaskQueue:
             output_folders.add(output_folder)
             tasks.append(task)
 
+        chandra_file = run_folder / "chandra_tasks.jsonl"
+
+        if chandra_file.is_file():
+            if chandra_file.stat().st_size > MAX_TASK_FILE_BYTES:
+                raise ValueError(
+                    f"Chandra task file exceeds byte limit: {chandra_file}"
+                )
+
+            routing = load_pipeline_module()
+            routing_path = Path(routing.__file__).with_name("ocr_routing.py")
+            specification = importlib.util.spec_from_file_location(
+                "final_ocr_routing", routing_path
+            )
+
+            if specification is None or specification.loader is None:
+                raise ImportError(f"Cannot load OCR routing module: {routing_path}")
+
+            routing_module = importlib.util.module_from_spec(specification)
+            specification.loader.exec_module(routing_module)
+
+            for line_number, line in enumerate(
+                chandra_file.read_text(encoding="utf-8").splitlines(), start=1
+            ):
+                if not line.strip():
+                    continue
+                if len(tasks) >= MAX_TASKS_PER_DOCUMENT:
+                    raise ValueError(
+                        f"Task count exceeds {MAX_TASKS_PER_DOCUMENT}: {run_folder}"
+                    )
+                try:
+                    task = routing_module.validate_chandra_task(
+                        json.loads(line), {run_folder}
+                    )
+                except Exception as error:
+                    raise ValueError(
+                        f"Invalid Chandra task at {chandra_file}:{line_number}: {error}"
+                    ) from error
+                output_folder = str(task["output_folder"])
+                if output_folder in output_folders:
+                    raise ValueError(
+                        f"Duplicate model output folder: {output_folder}"
+                    )
+                output_folders.add(output_folder)
+                tasks.append(task)
+
         return tasks
 
     @staticmethod
@@ -592,7 +637,7 @@ class GpuTaskQueue:
         run_folder: Path,
         task: dict[str, Any],
     ) -> str:
-        """Build a deterministic ID from the existing picture identity."""
+        """Build a deterministic ID from picture or page identity."""
 
         run_folder = run_folder.resolve()
         image = Path(str(task["image"])).resolve(strict=False)
@@ -602,7 +647,7 @@ class GpuTaskQueue:
             "run_name": run_folder.name,
             "task_type": task["task_type"],
             "page_number": task["page_number"],
-            "picture_number": task["picture_number"],
+            "picture_number": task.get("picture_number", 0),
             "image": str(image.relative_to(run_folder)),
             "output_folder": str(output_folder.relative_to(run_folder)),
         }
@@ -613,7 +658,7 @@ class GpuTaskQueue:
         ).hexdigest()[:24]
         return (
             f"d{document_index:06d}-p{int(task['page_number']):04d}-"
-            f"i{int(task['picture_number']):04d}-{digest}"
+            f"i{int(task.get('picture_number', 0)):04d}-{digest}"
         )
 
     @staticmethod
@@ -920,7 +965,7 @@ class GpuTaskQueue:
                 "docling_picture_provenance": picture_provenance.get(
                     (
                         int(task["page_number"]),
-                        int(task["picture_number"]),
+                        int(task.get("picture_number", 0)),
                     ),
                     {},
                 ),
@@ -1239,6 +1284,7 @@ class GpuTaskQueue:
         worker_id: str,
         now_epoch: int | None = None,
         recover_before_claim: bool = True,
+        allowed_task_types: set[str] | None = None,
     ) -> TaskClaim | None:
         """Atomically claim the first available task."""
 
@@ -1260,6 +1306,12 @@ class GpuTaskQueue:
                 continue
 
             if not self._task_manifest_is_committed(task_manifest):
+                continue
+
+            task_type = str(
+                task_manifest.get("task", {}).get("task_type") or ""
+            )
+            if allowed_task_types is not None and task_type not in allowed_task_types:
                 continue
 
             if paths.terminal_marker.exists():
@@ -1540,7 +1592,7 @@ class GpuTaskQueue:
                             ],
                             "task_type": task["task_type"],
                             "page_number": task["page_number"],
-                            "picture_number": task["picture_number"],
+                            "picture_number": task.get("picture_number", 0),
                             "status": "success",
                             "attempt": 0,
                             "completed_epoch": now_epoch,
@@ -1662,6 +1714,19 @@ class GpuTaskQueue:
     ) -> bool:
         """Validate the files finalization requires for a successful result."""
 
+        if task.get("task_type") == "chandra_ocr":
+            result_path = output_folder / "result.json"
+            if not result_path.is_file():
+                return False
+            try:
+                result = read_json_object(result_path)
+            except (json.JSONDecodeError, ValueError):
+                return False
+            return bool(
+                result.get("status") == "success"
+                and str(result.get("parsed_markdown") or "").strip()
+            )
+
         metadata_path = output_folder / "granite_metadata.json"
 
         if not metadata_path.is_file():
@@ -1726,16 +1791,21 @@ class GpuTaskQueue:
             "image": task["image"],
             "output_folder": str(output_folder),
             "page_number": task["page_number"],
-            "picture_number": task["picture_number"],
+            "picture_number": task.get("picture_number", 0),
             "queue_task_id": paths.task_id,
             **failure,
         }
-        write_json_atomically(temporary / "granite_metadata.json", metadata)
+        failure_filename = (
+            "result.json"
+            if task.get("task_type") == "chandra_ocr"
+            else "granite_metadata.json"
+        )
+        write_json_atomically(temporary / failure_filename, metadata)
 
         try:
             os.rename(temporary, output_folder)
         except FileExistsError:
-            (temporary / "granite_metadata.json").unlink(missing_ok=True)
+            (temporary / failure_filename).unlink(missing_ok=True)
             remove_empty_directory(temporary)
 
     def _write_terminal(
@@ -1814,7 +1884,7 @@ class GpuTaskQueue:
                 "source_run_folder": task_manifest["source_run_folder"],
                 "task_type": task["task_type"],
                 "page_number": task["page_number"],
-                "picture_number": task["picture_number"],
+                "picture_number": task.get("picture_number", 0),
                 "status": "success",
                 "attempt": claim.attempt,
                 "completed_epoch": completed_epoch,
@@ -1874,7 +1944,7 @@ class GpuTaskQueue:
                     "source_run_folder": task_manifest["source_run_folder"],
                     "task_type": task["task_type"],
                     "page_number": task["page_number"],
-                    "picture_number": task["picture_number"],
+                    "picture_number": task.get("picture_number", 0),
                     "status": "success",
                     "attempt": claim.attempt,
                     "completed_epoch": completed_epoch,
@@ -1931,7 +2001,7 @@ class GpuTaskQueue:
                 "source_run_folder": task_manifest["source_run_folder"],
                 "task_type": task["task_type"],
                 "page_number": task["page_number"],
-                "picture_number": task["picture_number"],
+                "picture_number": task.get("picture_number", 0),
                 "status": "failed",
                 "attempt": claim.attempt,
                 "completed_epoch": completed_epoch,
@@ -1990,7 +2060,7 @@ class GpuTaskQueue:
                 "source_run_folder": task_manifest["source_run_folder"],
                 "task_type": task["task_type"],
                 "page_number": task["page_number"],
-                "picture_number": task["picture_number"],
+                "picture_number": task.get("picture_number", 0),
                 "status": status,
                 "attempt": self.configuration.max_attempts,
                 "completed_epoch": completed_epoch,
@@ -2079,7 +2149,7 @@ class GpuTaskQueue:
                             ],
                             "task_type": task["task_type"],
                             "page_number": task["page_number"],
-                            "picture_number": task["picture_number"],
+                            "picture_number": task.get("picture_number", 0),
                             "status": "success",
                             "attempt": attempt,
                             "completed_epoch": now_epoch,
@@ -2140,7 +2210,7 @@ class GpuTaskQueue:
                             ],
                             "task_type": task["task_type"],
                             "page_number": task["page_number"],
-                            "picture_number": task["picture_number"],
+                            "picture_number": task.get("picture_number", 0),
                             "status": "failed",
                             "attempt": attempt,
                             "completed_epoch": now_epoch,
@@ -2251,7 +2321,7 @@ class GpuTaskQueue:
                     "source_run_folder": task_manifest["source_run_folder"],
                     "task_type": task["task_type"],
                     "page_number": task["page_number"],
-                    "picture_number": task["picture_number"],
+                    "picture_number": task.get("picture_number", 0),
                     "status": terminal_status,
                     "attempt": claim_attempt,
                     "completed_epoch": now_epoch,
@@ -2530,6 +2600,8 @@ def worker_process(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGINT, handle_signal)
 
     runtime: dict[str, Any]
+    model_kind = getattr(args, "model_kind", "granite")
+    model_endpoint = getattr(args, "model_endpoint", None)
     document_detection_cache: dict[Path, dict[str, Any]] = {}
     empty_since: int | None = None
     exit_reason = "unknown"
@@ -2552,7 +2624,14 @@ def worker_process(args: argparse.Namespace) -> int:
         model_load_started = time.perf_counter()
 
         try:
-            runtime = pipeline.load_granite_model(args.model_id)
+            if model_kind == "granite" and not model_endpoint:
+                runtime = pipeline.load_granite_model(args.model_id)
+            else:
+                runtime = {
+                    "model_load_seconds": 0.0,
+                    "model_path": args.model_id,
+                    "gpu": "persistent_vllm_service",
+                }
         except Exception as error:
             worker_record["model_load_seconds"] = round(
                 time.perf_counter() - model_load_started, 4
@@ -2598,6 +2677,11 @@ def worker_process(args: argparse.Namespace) -> int:
                 args.worker_id,
                 now_epoch,
                 recover_before_claim=False,
+                allowed_task_types=(
+                    {"chandra_ocr"}
+                    if model_kind == "chandra"
+                    else {"chart", "photograph"}
+                ),
             )
 
             if claim is None:
@@ -2652,32 +2736,140 @@ def worker_process(args: argparse.Namespace) -> int:
                     source_run = Path(
                         str(task["source_run_folder"])
                     ).resolve(strict=True)
-                    validated = pipeline.validate_granite_task(task, {source_run})
-                    worker_task = dict(validated)
-                    worker_task["output_folder"] = str(temporary_output)
-                    detection = document_detection_cache.get(source_run)
-
-                    if detection is None:
-                        markdown = (
-                            pipeline.read_optional_text(source_run / "document.md")
-                            or ""
+                    if model_kind == "chandra":
+                        if not model_endpoint:
+                            raise ValueError(
+                                "Chandra queue workers require --model-endpoint"
+                            )
+                        worker_path = Path(pipeline.__file__).with_name(
+                            "chandra_worker.py"
                         )
-                        detection = pipeline.detect_english_french_language(markdown)
-                        document_detection_cache[source_run] = detection
+                        worker_spec = importlib.util.spec_from_file_location(
+                            "final_chandra_worker", worker_path
+                        )
+                        if worker_spec is None or worker_spec.loader is None:
+                            raise ImportError(
+                                f"Cannot load Chandra worker: {worker_path}"
+                            )
+                        chandra = importlib.util.module_from_spec(worker_spec)
+                        worker_spec.loader.exec_module(chandra)
+                        metadata = chandra.process_task(
+                            task,
+                            {source_run},
+                            endpoint=model_endpoint,
+                            model_id=args.model_id,
+                        )
+                        temporary_output.mkdir(mode=0o700)
+                        pipeline.write_json(
+                            temporary_output / "result.json", metadata
+                        )
+                        pipeline.write_text_secure(
+                            temporary_output / "raw.html",
+                            str(metadata.get("raw_html") or ""),
+                        )
+                        pipeline.write_text_secure(
+                            temporary_output / "page.md",
+                            str(metadata.get("parsed_markdown") or ""),
+                        )
+                    else:
+                        validated = pipeline.validate_granite_task(
+                            task, {source_run}
+                        )
+                        worker_task = dict(validated)
+                        worker_task["output_folder"] = str(temporary_output)
+                        detection = document_detection_cache.get(source_run)
 
-                    metadata = pipeline.process_granite_picture_task(
-                        worker_task,
-                        source_run / "picture_tasks.jsonl",
-                        args.output_language,
-                        detection,
-                        runtime["model"],
-                        runtime["processor"],
-                        runtime["torch_module"],
-                        runtime["image_module"],
-                        args.model_id,
-                        runtime["model_path"],
-                        0.0,
-                    )
+                        if detection is None:
+                            markdown = (
+                                pipeline.read_optional_text(
+                                    source_run / "document.md"
+                                )
+                                or ""
+                            )
+                            detection = pipeline.detect_english_french_language(
+                                markdown
+                            )
+                            document_detection_cache[source_run] = detection
+
+                        if model_endpoint:
+                            language, language_source = (
+                                pipeline.chart_output_language(
+                                    worker_task,
+                                    source_run / "picture_tasks.jsonl",
+                                    args.output_language,
+                                    detection,
+                                )
+                            )
+                            temporary_output.mkdir(mode=0o700)
+                            if worker_task["task_type"] == "chart":
+                                csv_prompt, summary_prompt = (
+                                    pipeline.chart_prompts(language)
+                                )
+                                chart_data = pipeline.strip_markdown_code_fence(
+                                    pipeline.granite_service_request(
+                                        model_endpoint,
+                                        args.model_id,
+                                        Path(worker_task["image"]),
+                                        csv_prompt,
+                                    )
+                                ) or ""
+                                summary = pipeline.granite_service_request(
+                                    model_endpoint,
+                                    args.model_id,
+                                    Path(worker_task["image"]),
+                                    summary_prompt,
+                                )
+                                pipeline.write_text_secure(
+                                    temporary_output / "chart_data.csv",
+                                    chart_data + "\n",
+                                )
+                                pipeline.write_text_secure(
+                                    temporary_output / "chart_summary.txt",
+                                    summary + "\n",
+                                )
+                                prompts = {
+                                    "chart_csv": csv_prompt,
+                                    "chart_summary": summary_prompt,
+                                }
+                            else:
+                                photo_prompt = pipeline.photograph_prompt(language)
+                                summary = pipeline.granite_service_request(
+                                    model_endpoint,
+                                    args.model_id,
+                                    Path(worker_task["image"]),
+                                    photo_prompt,
+                                )
+                                pipeline.write_text_secure(
+                                    temporary_output / "picture_summary.txt",
+                                    summary + "\n",
+                                )
+                                prompts = {"photograph": photo_prompt}
+                            metadata = {
+                                "status": "success",
+                                "model_id": args.model_id,
+                                "task_type": worker_task["task_type"],
+                                "page_number": worker_task["page_number"],
+                                "picture_number": worker_task["picture_number"],
+                                "output_language": language,
+                                "language_source": language_source,
+                                "prompt_version": pipeline.GRANITE_PROMPT_VERSION,
+                                "prompts": prompts,
+                                "generation_settings": {"temperature": 0},
+                            }
+                        else:
+                            metadata = pipeline.process_granite_picture_task(
+                                worker_task,
+                                source_run / "picture_tasks.jsonl",
+                                args.output_language,
+                                detection,
+                                runtime["model"],
+                                runtime["processor"],
+                                runtime["torch_module"],
+                                runtime["image_module"],
+                                args.model_id,
+                                runtime["model_path"],
+                                0.0,
+                            )
 
                     if heartbeat.lost_claim.is_set():
                         raise RuntimeError("Claim lease was lost during inference")
@@ -2703,9 +2895,14 @@ def worker_process(args: argparse.Namespace) -> int:
                             ],
                         }
                     )
-                    pipeline.write_json(
-                        temporary_output / "granite_metadata.json", metadata
-                    )
+                    if model_kind == "granite":
+                        pipeline.write_json(
+                            temporary_output / "granite_metadata.json", metadata
+                        )
+                    else:
+                        pipeline.write_json(
+                            temporary_output / "result.json", metadata
+                        )
                     task_runtime.update(
                         {
                             "inference_seconds": float(
@@ -2846,6 +3043,10 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--idle-seconds", type=int, required=True)
     worker.add_argument("--worker-deadline-epoch", type=int, required=True)
     worker.add_argument("--model-id", default="ibm-granite/granite-vision-4.1-4b")
+    worker.add_argument(
+        "--model-kind", choices=("granite", "chandra"), default="granite"
+    )
+    worker.add_argument("--model-endpoint")
     worker.add_argument(
         "--output-language", choices=("auto", "en", "fr"), default="auto"
     )

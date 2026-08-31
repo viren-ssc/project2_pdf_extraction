@@ -76,6 +76,13 @@ fi
 
 nvidia-smi
 
-"$GRANITE_PYTHON" "$PIPELINE_SCRIPT" charts \
-    --tasks-jsonl "$TASKS_FILE" \
-    --trusted-output-root "$OUTPUT_ROOT"
+if [[ -n "${GRANITE_MODEL_ENDPOINT:-}" ]]; then
+    "$GRANITE_PYTHON" "$PIPELINE_SCRIPT" granite-service \
+        --tasks-jsonl "$TASKS_FILE" \
+        --trusted-output-root "$OUTPUT_ROOT" \
+        --endpoint "http://$GRANITE_MODEL_ENDPOINT/v1/chat/completions"
+else
+    "$GRANITE_PYTHON" "$PIPELINE_SCRIPT" charts \
+        --tasks-jsonl "$TASKS_FILE" \
+        --trusted-output-root "$OUTPUT_ROOT"
+fi

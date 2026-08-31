@@ -20,6 +20,7 @@ if str(SCRIPT_FOLDER) not in sys.path:
     sys.path.insert(0, str(SCRIPT_FOLDER))
 
 import gpu_task_queue as QUEUE  # noqa: E402
+import ocr_routing as ROUTING  # noqa: E402
 
 
 def claim_until_empty(
@@ -126,6 +127,65 @@ class GpuTaskQueueTests(unittest.TestCase):
                 published_epoch=90,
             )
         return queue, run_folder, tasks
+
+    def test_publication_includes_chandra_page_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            queue, run_folder, _ = self.make_queue(root, publish=False)
+            source = run_folder / "source.pdf"
+            source.write_bytes(b"pdf")
+            image = run_folder / "assets" / "chandra-page.png"
+            image.write_bytes(b"png")
+            task = {
+                "schema_version": ROUTING.CHANDRA_TASK_SCHEMA_VERSION,
+                "task_type": "chandra_ocr",
+                "source_run_folder": str(run_folder.resolve()),
+                "source_pdf": str(source.resolve()),
+                "page_number": 2,
+                "image": str(image.resolve()),
+                "output_folder": str((run_folder / "chandra" / "page_002").resolve()),
+                "prompt_name": "ocr_layout",
+                "prompt_version": "chandra-packaged-ocr-layout-1",
+                "dpi": 200,
+                "max_tokens": 12_384,
+                "temperature": 0,
+                "top_p": 0.1,
+                "priority": "quality_fallback",
+            }
+            (run_folder / "chandra_tasks.jsonl").write_text(
+                json.dumps(task) + "\n", encoding="utf-8"
+            )
+            publication = queue.publish_document(
+                1,
+                run_folder,
+                root / "experiment" / "run_folders.txt",
+                {"cluster": "local", "worker_id": "cpu-1"},
+                published_epoch=90,
+            )
+            self.assertEqual(publication["task_count"], 2)
+            committed = queue._read_committed_document_publication(1)
+            self.assertIsNotNone(committed)
+            assert committed is not None
+            _, task_publication = committed
+            task_types = {
+                manifest["task"]["task_type"]
+                for manifest in task_publication["task_manifests"]
+            }
+            self.assertEqual(task_types, {"chart", "chandra_ocr"})
+
+            chandra_claim = queue.claim_next_task(
+                "local",
+                "a100",
+                "job-1",
+                "chandra-worker",
+                allowed_task_types={"chandra_ocr"},
+            )
+            self.assertIsNotNone(chandra_claim)
+            assert chandra_claim is not None
+            claimed_manifest = queue.claim_task_manifest(chandra_claim)
+            self.assertEqual(
+                claimed_manifest["task"]["task_type"], "chandra_ocr"
+            )
 
     @staticmethod
     def make_success_result(path: Path, task: dict[str, Any]) -> None:

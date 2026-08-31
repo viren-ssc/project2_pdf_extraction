@@ -1913,3 +1913,67 @@ finalization can mark only affected documents incomplete. Task paths are
 restricted to the experiment's read-only successful-run list and each run's
 `assets/` and `charts/` folders. Task files, task counts, picture bytes, and
 decoded pixels have explicit limits.
+# Selective Chandra OCR cascade
+
+The active pipeline defaults to `--chandra-routing-mode shadow`. Shadow mode
+calculates and stores page decisions in `routing_decisions.jsonl` but does not
+publish automatic Chandra work. Use `enabled` only after the reviewed
+calibration set reaches at least 99 percent recall for handwriting and pages
+where Chandra materially corrects Docling. `off` disables automatic and shadow
+decisions. Explicit `--force-chandra-pages` values are intended for controlled
+tests.
+
+The 20-character PyMuPDF threshold remains an initial scan signal. It is not a
+Chandra trigger. Blank and photograph-only pages are excluded, flattened scan
+forms and extraction failures are prioritized, and other scan candidates use
+cheap Docling/native-text quality features. Production routing never reads
+ground truth.
+
+Each run retains these auditable files:
+
+- `routing_decisions.jsonl` uses schema `chandra-routing-1.0`.
+- `chandra_tasks.jsonl` uses schema `chandra-task-1.0` and trusted run-local
+  paths.
+- `pages/docling-text/` and `pages/markdown/` retain the Docling fallback.
+- `chandra/page_NNN/` retains raw HTML, parsed Markdown, attempts, prompt, and
+  runtime for submitted pages.
+- `assets/manifest.json` records crop hashes, dimensions, classification,
+  provenance, scale, routed model, prompt version, and status.
+
+Finalization replaces only successful Chandra page boundaries. A terminal or
+missing Chandra result preserves the Docling page, records
+`chandra_failed_docling_fallback`, and leaves `pipeline_complete` false.
+Interactive PyMuPDF widget values remain authoritative, and Docling CSV remains
+authoritative for tables.
+
+Granite prompts use exact `<chart2csv>` and `<chart2summary>` user tags. Prompt
+metadata and deterministic token ceilings are stored with each result. Chandra
+loads `PROMPT_MAPPING["ocr_layout"]` from the installed package unchanged and
+uses 200 DPI, native scale-to-fit metadata, temperature 0, top-p 0.1, a 12,384
+token ceiling, and no more than two retries.
+
+## Persistent A100 services
+
+On `gpsc7`, the user can submit four independent Chandra replicas and four
+independent Granite replicas:
+
+```bash
+bash slurm/final/submit_persistent_model_services.sh
+```
+
+Each array element requests one 40 GB A100 and loads one complete model. Ready
+endpoints are written under `outputs/final-services/<model>/replica-N/`. Sweep
+`MAX_NUM_SEQS` through 1, 2, 4, and 8 and retain the highest stable value with
+no extraction-quality, repetition, truncation, or OOM regression.
+
+`run_model_queue_worker.sh` consumes a trusted task shard through a selected
+endpoint. A production dispatcher should assign each compact shard to the
+least-loaded healthy endpoint and retry unacknowledged tasks. Do not discard
+overflow candidates. Finalization waits only for terminal tasks belonging to
+its own document.
+
+Recommended calibration reporting includes router recall, clean-scan false
+escalations, Chandra arrival rate, pages per hour by stage, queue arrival and
+service rates, p50 and p90 latency, GPU utilization, failures, repetitions,
+truncations, and peak memory. Ground-truth labels stay under evaluation data
+and must never be copied into routing policy or extraction inputs.
