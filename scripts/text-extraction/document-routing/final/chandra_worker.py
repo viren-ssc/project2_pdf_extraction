@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import re
 import time
@@ -40,8 +41,32 @@ def repetition_detected(text: str) -> bool:
     return max(counts.values(), default=0) >= 6
 
 
-def build_request(task: dict[str, Any], prompt: str, model_id: str) -> dict[str, Any]:
-    image_bytes = Path(task["image"]).read_bytes()
+def prepare_image(task: dict[str, Any]) -> tuple[bytes, dict[str, int]]:
+    """Apply Chandra's packaged image preprocessing before inference."""
+
+    from chandra.model.util import scale_to_fit
+    from PIL import Image
+
+    with Image.open(task["image"]) as source:
+        source_image = source.convert("RGB")
+        prepared_image = scale_to_fit(source_image)
+        buffer = io.BytesIO()
+        prepared_image.save(buffer, format="PNG")
+        dimensions = {
+            "source_width": source_image.width,
+            "source_height": source_image.height,
+            "input_width": prepared_image.width,
+            "input_height": prepared_image.height,
+        }
+    return buffer.getvalue(), dimensions
+
+
+def build_request(
+    task: dict[str, Any],
+    prompt: str,
+    model_id: str,
+    image_bytes: bytes,
+) -> dict[str, Any]:
     image_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
     return {
         "model": model_id,
@@ -65,15 +90,20 @@ def post_json(url: str, payload: dict[str, Any], timeout_seconds: float) -> dict
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+    # Cluster-local vLLM traffic must never use login-node HTTP proxies.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=timeout_seconds) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
 def extract_response_text(response: dict[str, Any]) -> str:
     try:
-        return str(response["choices"][0]["message"]["content"])
+        content = response["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as error:
         raise ValueError("Chandra response has no assistant content") from error
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Chandra response content is empty")
+    return content
 
 
 def process_task(
@@ -84,21 +114,35 @@ def process_task(
     model_id: str,
     sender: Callable[[str, dict[str, Any], float], dict[str, Any]] = post_json,
     timeout_seconds: float = 900.0,
+    max_attempts: int = MAX_ATTEMPTS,
 ) -> dict[str, Any]:
     """Process one page with two bounded retries and retain every attempt."""
 
     task = validate_chandra_task(task, trusted_run_roots)
     prompt = load_packaged_ocr_layout_prompt()
+    from chandra.output import parse_markdown
+
+    image_bytes, image_dimensions = prepare_image(task)
     attempts: list[dict[str, Any]] = []
     started = time.perf_counter()
     final_text = ""
     status = "failed"
-    for attempt_number in range(1, MAX_ATTEMPTS + 1):
+    if max_attempts < 1 or max_attempts > MAX_ATTEMPTS:
+        raise ValueError(f"max_attempts must be from 1 to {MAX_ATTEMPTS}")
+    parsed_markdown = ""
+    for attempt_number in range(1, max_attempts + 1):
         attempt_started = time.perf_counter()
         try:
-            response = sender(endpoint, build_request(task, prompt, model_id), timeout_seconds)
+            response = sender(
+                endpoint,
+                build_request(task, prompt, model_id, image_bytes),
+                timeout_seconds,
+            )
             final_text = extract_response_text(response)
-            repeated = repetition_detected(final_text)
+            parsed_markdown = str(parse_markdown(final_text) or "").strip()
+            if not parsed_markdown:
+                raise ValueError("Chandra parsed Markdown is empty")
+            repeated = repetition_detected(parsed_markdown)
             attempts.append({
                 "attempt": attempt_number,
                 "status": "repetition" if repeated else "success",
@@ -127,9 +171,10 @@ def process_task(
             "max_tokens": task["max_tokens"],
             "dpi": task["dpi"],
             "scale_to_fit": "chandra_native",
+            **image_dimensions,
         },
         "raw_html": final_text,
-        "parsed_markdown": final_text,
+        "parsed_markdown": parsed_markdown if status == "success" else "",
         "layout_blocks": [],
         "attempts": attempts,
         "runtime_seconds": round(time.perf_counter() - started, 4),

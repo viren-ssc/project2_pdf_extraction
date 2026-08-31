@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -55,6 +56,13 @@ class ChandraWorkerTests(unittest.TestCase):
                 WORKER,
                 "load_packaged_ocr_layout_prompt",
                 return_value="packaged prompt",
+            ), mock.patch.object(
+                WORKER,
+                "prepare_image",
+                return_value=(b"png", {"input_width": 1, "input_height": 1}),
+            ), mock.patch.dict(
+                sys.modules,
+                {"chandra.output": types.SimpleNamespace(parse_markdown=lambda value: value)},
             ):
                 result = WORKER.process_task(
                     task,
@@ -83,6 +91,13 @@ class ChandraWorkerTests(unittest.TestCase):
                 WORKER,
                 "load_packaged_ocr_layout_prompt",
                 return_value="packaged prompt",
+            ), mock.patch.object(
+                WORKER,
+                "prepare_image",
+                return_value=(b"png", {"input_width": 1, "input_height": 1}),
+            ), mock.patch.dict(
+                sys.modules,
+                {"chandra.output": types.SimpleNamespace(parse_markdown=lambda value: value)},
             ):
                 result = WORKER.process_task(
                     task,
@@ -93,6 +108,33 @@ class ChandraWorkerTests(unittest.TestCase):
                 )
             self.assertEqual(result["status"], "success")
             self.assertEqual(len(result["attempts"]), 3)
+
+    def test_empty_response_is_never_successful(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            run = Path(folder).resolve()
+            task = self.make_task(run)
+            with mock.patch.object(
+                WORKER, "load_packaged_ocr_layout_prompt", return_value="prompt"
+            ), mock.patch.object(
+                WORKER,
+                "prepare_image",
+                return_value=(b"png", {"input_width": 1, "input_height": 1}),
+            ), mock.patch.dict(
+                sys.modules,
+                {"chandra.output": types.SimpleNamespace(parse_markdown=lambda value: value)},
+            ):
+                result = WORKER.process_task(
+                    task,
+                    {run},
+                    endpoint="http://localhost/v1/chat/completions",
+                    model_id="chandra",
+                    sender=lambda *args: {
+                        "choices": [{"message": {"content": ""}}]
+                    },
+                    max_attempts=1,
+                )
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["parsed_markdown"], "")
 
 
 if __name__ == "__main__":

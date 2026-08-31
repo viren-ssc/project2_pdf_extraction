@@ -12,6 +12,7 @@ PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 PDF_PATH="$(realpath "$1")"
 RUN_NAME="${2:-$(basename "${PDF_PATH%.pdf}")}"
 GPU_TARGET="${GPU_TARGET:-v100}"
+CHANDRA_ROUTING_MODE="${CHANDRA_ROUTING_MODE:-shadow}"
 
 case "$GPU_TARGET" in
     v100)
@@ -48,7 +49,17 @@ fi
 mkdir -m 700 -p "$PROJECT_ROOT/logs/final"
 chmod 700 "$PROJECT_ROOT/logs/final"
 
-CPU_EXPORTS="ALL,PDF_PATH=$PDF_PATH,RUN_NAME=$RUN_NAME"
+if [[ "$CHANDRA_ROUTING_MODE" == "enabled" && \
+      -z "${CHANDRA_MODEL_ENDPOINT:-}" ]]; then
+    echo "Enabled Chandra routing requires CHANDRA_MODEL_ENDPOINT." >&2
+    exit 2
+fi
+if [[ "$CHANDRA_ROUTING_MODE" == "enabled" && "$GPU_TARGET" != "a100" ]]; then
+    echo "Enabled Chandra routing requires GPU_TARGET=a100 on gpsc7." >&2
+    exit 2
+fi
+
+CPU_EXPORTS="ALL,PDF_PATH=$PDF_PATH,RUN_NAME=$RUN_NAME,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE"
 
 CPU_JOB="$(
     sbatch --parsable \
@@ -70,16 +81,41 @@ GPU_JOB="$(
 )"
 GPU_JOB="${GPU_JOB%%;*}"
 
+CHANDRA_JOB=""
+if [[ "$CHANDRA_ROUTING_MODE" == "enabled" ]]; then
+    RUN_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
+    CHANDRA_JOB="$(
+        sbatch --parsable \
+            --clusters="$TARGET_CLUSTER" \
+            --dependency="afterok:$CPU_JOB" \
+            --cpus-per-task=2 \
+            --mem=8G \
+            --time=02:00:00 \
+            --export=ALL,MODEL_KIND=chandra,TASKS_JSONL="$RUN_FOLDER/chandra_tasks.jsonl",RUN_FOLDER="$RUN_FOLDER",MODEL_ENDPOINT="$CHANDRA_MODEL_ENDPOINT" \
+            "$PROJECT_ROOT/slurm/final/run_model_queue_worker.sh"
+    )"
+    CHANDRA_JOB="${CHANDRA_JOB%%;*}"
+fi
+
+FINAL_DEPENDENCY="afterok:$GPU_JOB"
+if [[ -n "$CHANDRA_JOB" ]]; then
+    FINAL_DEPENDENCY="afterok:$GPU_JOB:$CHANDRA_JOB"
+fi
+
 FINAL_JOB="$(
     sbatch --parsable \
         --clusters="$TARGET_CLUSTER" \
-        --dependency="afterok:$GPU_JOB" \
+        --dependency="$FINAL_DEPENDENCY" \
         --export=ALL,RUN_NAME="$RUN_NAME" \
         "$PROJECT_ROOT/slurm/final/run_final_finalize.sh"
 )"
 FINAL_JOB="${FINAL_JOB%%;*}"
 
-for job_id in "$CPU_JOB" "$GPU_JOB" "$FINAL_JOB"
+job_ids=("$CPU_JOB" "$GPU_JOB" "$FINAL_JOB")
+if [[ -n "$CHANDRA_JOB" ]]; then
+    job_ids+=("$CHANDRA_JOB")
+fi
+for job_id in "${job_ids[@]}"
 do
     if [[ ! "$job_id" =~ ^[0-9]+$ ]]; then
         echo "Unexpected SLURM job ID: $job_id" >&2
@@ -92,6 +128,9 @@ echo "Cluster:      $TARGET_CLUSTER"
 echo "GPU target:   $GPU_TARGET"
 echo "CPU job:      $CPU_JOB"
 echo "GPU job:      $GPU_JOB"
+if [[ -n "$CHANDRA_JOB" ]]; then
+    echo "Chandra job:  $CHANDRA_JOB"
+fi
 echo "Finalize job: $FINAL_JOB"
 echo "Run name:     $RUN_NAME"
 echo "Output:       $PROJECT_ROOT/outputs/final/$RUN_NAME"

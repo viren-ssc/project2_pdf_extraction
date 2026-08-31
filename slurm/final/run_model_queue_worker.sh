@@ -3,10 +3,21 @@
 set -euo pipefail
 
 : "${MODEL_KIND:?MODEL_KIND must be chandra or granite}"
-: "${MODEL_ENDPOINT:?MODEL_ENDPOINT was not supplied}"
+
+if [[ -n "${MODEL_ENDPOINT_FILE:-}" ]]; then
+    MODEL_ENDPOINT="$(sed -n "$(( ${SLURM_ARRAY_TASK_ID:-0} + 1 ))p" \
+        "$MODEL_ENDPOINT_FILE" | awk '{print $1}')"
+fi
+: "${MODEL_ENDPOINT:?MODEL_ENDPOINT or MODEL_ENDPOINT_FILE was not supplied}"
 
 PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
 PIPELINE_FOLDER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final"
+MODEL_HOST="${MODEL_ENDPOINT%%:*}"
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$MODEL_HOST,127.0.0.1,localhost"
+export no_proxy="$NO_PROXY"
+# vLLM endpoints are cluster-local. Proxying these requests produces HTTP
+# tunnel failures and can send image payloads outside the compute fabric.
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 
 if [[ -n "${GPU_QUEUE_ROOT:-}" ]]; then
     : "${WORKER_CLUSTER:?WORKER_CLUSTER was not supplied}"

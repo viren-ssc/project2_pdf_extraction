@@ -47,6 +47,13 @@ GRANITE_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-granite-v100/bin
 
 source "$HOME/shared_cache_env.sh"
 
+if [[ -n "${GRANITE_MODEL_ENDPOINT:-}" ]]; then
+    MODEL_HOST="${GRANITE_MODEL_ENDPOINT%%:*}"
+    export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$MODEL_HOST,127.0.0.1,localhost"
+    export no_proxy="$NO_PROXY"
+    unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+fi
+
 if [[ ! -x "$GRANITE_PYTHON" ]]; then
     echo "Shared Granite Python is missing or not executable: $GRANITE_PYTHON" >&2
     exit 1

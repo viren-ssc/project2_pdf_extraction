@@ -175,7 +175,10 @@ def route_page(
             score += 1
             reasons.append("rotated_page")
 
-    selected = always_route or (is_scan_candidate and not excluded and score >= QUALITY_SCORE_THRESHOLD)
+    policy_selected = always_route or (
+        is_scan_candidate and not excluded and score >= QUALITY_SCORE_THRESHOLD
+    )
+    selected = policy_selected and mode != "off"
     submit = selected and mode == "enabled"
     return {
         "schema_version": ROUTING_SCHEMA_VERSION,
@@ -183,7 +186,13 @@ def route_page(
         "mode": mode,
         "selected": selected,
         "submit": submit,
-        "decision": "route" if submit else "shadow_route" if selected else "do_not_route",
+        "decision": (
+            "route"
+            if submit
+            else "shadow_route"
+            if selected and mode == "shadow"
+            else "do_not_route"
+        ),
         "priority": "hard_failure" if extraction_failed or extraction_partial else "form_or_handwriting" if always_route else "quality_fallback",
         "score": score,
         "threshold": QUALITY_SCORE_THRESHOLD,

@@ -62,6 +62,16 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertFalse(decision["submit"])
         self.assertEqual(decision["decision"], "shadow_route")
 
+    def test_off_mode_disables_selection(self) -> None:
+        decision = ROUTING.route_page(
+            ROUTING.compute_quality_features(""),
+            mode="off",
+            is_scan_candidate=True,
+            extraction_failed=True,
+        )
+        self.assertFalse(decision["selected"])
+        self.assertEqual(decision["decision"], "do_not_route")
+
     def test_low_yield_and_corruption_route(self) -> None:
         features = ROUTING.compute_quality_features("A\ufffd @@@")
         decision = ROUTING.route_page(
@@ -105,6 +115,58 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertEqual(summary_prompt["max_tokens"], 256)
         self.assertEqual(photograph["max_tokens"], 192)
         self.assertIn("Never guess identity", photograph["system"])
+
+    def test_page_replacement_preserves_unaffected_structure(self) -> None:
+        original = (
+            "<!-- page-boundary:start:1 -->\n"
+            "# Heading\n| A | B |\n<!-- image -->\nName: ____\n"
+            "<!-- page-boundary:end:1 -->\n"
+            "<!-- page-boundary:start:2 -->\nOld OCR\n"
+            "<!-- page-boundary:end:2 -->\n"
+        )
+        rendered, replaced = PIPELINE.replace_page_boundary_markdown(
+            original, 2, "Corrected handwriting"
+        )
+        self.assertTrue(replaced)
+        self.assertIn("# Heading", rendered)
+        self.assertIn("| A | B |", rendered)
+        self.assertIn("<!-- image -->", rendered)
+        self.assertIn("Name: ____", rendered)
+        self.assertNotIn("Old OCR", rendered)
+
+    def test_selected_page_with_authoritative_structure_is_guarded(self) -> None:
+        reasons = PIPELINE.page_requires_docling_preservation({
+            "tables": [{"csv_file": "table.csv"}],
+            "pictures": [{"granite_task_type": "chart"}],
+            "widgets": [{"field_name": "Name"}],
+            "form_candidate": True,
+        })
+        self.assertEqual(
+            reasons,
+            [
+                "docling_tables",
+                "granite_picture_placeholders",
+                "authoritative_pdf_widgets",
+                "docling_form_structure",
+            ],
+        )
+
+    def test_enabled_submission_waits_for_chandra_job(self) -> None:
+        repository_root = SCRIPT_FOLDER.parents[3]
+        submit_script = (
+            repository_root / "slurm" / "final" / "submit_final_pipeline.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("CHANDRA_MODEL_ENDPOINT", submit_script)
+        self.assertIn('FINAL_DEPENDENCY="afterok:$GPU_JOB:$CHANDRA_JOB"', submit_script)
+        self.assertIn("run_model_queue_worker.sh", submit_script)
+
+    def test_model_workers_bypass_http_proxies(self) -> None:
+        repository_root = SCRIPT_FOLDER.parents[3]
+        worker_script = (
+            repository_root / "slurm" / "final" / "run_model_queue_worker.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("MODEL_HOST", worker_script)
+        self.assertIn("unset HTTP_PROXY HTTPS_PROXY ALL_PROXY", worker_script)
 
 
 if __name__ == "__main__":

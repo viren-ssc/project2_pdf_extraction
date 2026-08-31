@@ -2758,6 +2758,9 @@ def worker_process(args: argparse.Namespace) -> int:
                             {source_run},
                             endpoint=model_endpoint,
                             model_id=args.model_id,
+                            # Queue claims own retries. One request per claim
+                            # keeps the document-wide ceiling at three.
+                            max_attempts=1,
                         )
                         temporary_output.mkdir(mode=0o700)
                         pipeline.write_json(

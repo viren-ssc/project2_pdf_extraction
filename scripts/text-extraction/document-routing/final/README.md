@@ -1972,6 +1972,26 @@ least-loaded healthy endpoint and retry unacknowledged tasks. Do not discard
 overflow candidates. Finalization waits only for terminal tasks belonging to
 its own document.
 
+For one enabled PDF run, set `GPU_TARGET=a100`,
+`CHANDRA_ROUTING_MODE=enabled`, and `CHANDRA_MODEL_ENDPOINT=host:port` before
+calling `submit_final_pipeline.sh`. For the multicluster queue, create a plain
+text `CHANDRA_ENDPOINT_FILE` containing one ready `host:port` per line, then set
+that path with `CHANDRA_ROUTING_MODE=enabled`. The service readiness files use
+`host:port<TAB>job_id`; collect only their first fields while the owning jobs
+are active. A service removes only its own readiness marker during shutdown.
+
+All model HTTP calls are cluster-local. The launchers add the selected host to
+`NO_PROXY` and clear upper- and lower-case HTTP proxy variables after sourcing
+the shared environment. The Python clients also use an explicit empty proxy
+handler. This prevents vLLM requests and image payloads from entering an HTTP
+proxy tunnel.
+
+Until placement-aware page merging is implemented, finalization keeps the
+Docling page and marks the document incomplete when a selected Chandra page
+also contains a table, Granite picture placeholder, native widget, or detected
+form structure. This guard prevents OCR replacement from discarding
+authoritative non-text content.
+
 Recommended calibration reporting includes router recall, clean-scan false
 escalations, Chandra arrival rate, pages per hour by stage, queue arrival and
 service rates, p50 and p90 latency, GPU utilization, failures, repetitions,

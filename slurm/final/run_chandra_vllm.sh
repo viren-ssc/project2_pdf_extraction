@@ -33,9 +33,21 @@ export OMP_NUM_THREADS=1
 export OMP_THREAD_LIMIT="$SLURM_CPUS_PER_TASK"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost"
 export no_proxy="$NO_PROXY"
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 export TMPDIR="/fs/vnas_Hssc/dsai/vib000/.tmp/chandra-service-${SLURM_JOB_ID}-${REPLICA}"
 umask 0077
 mkdir -m 700 -p "$TMPDIR" "$SERVICE_FOLDER"
+READY_FILE="$SERVICE_FOLDER/endpoint.ready"
+if [[ -f "$READY_FILE" ]]; then
+    marker_job_id="$(awk 'NR == 1 {print $2}' "$READY_FILE")"
+    if [[ "$marker_job_id" =~ ^[0-9]+$ ]] && \
+       [[ -n "$(squeue --noheader --jobs="$marker_job_id" 2>/dev/null)" ]]; then
+        echo "Replica $REPLICA is owned by active job $marker_job_id." >&2
+        exit 2
+    fi
+    rm -f -- "$READY_FILE"
+fi
+rm -f -- "$SERVICE_FOLDER/endpoint.ready.tmp"
 
 if [[ ! -x "$CHANDRA_PYTHON" ]]; then
     echo "Chandra Python is missing: $CHANDRA_PYTHON" >&2
@@ -56,13 +68,22 @@ nvidia-smi
     --limit-mm-per-prompt '{"image": 1, "video": 0}' \
     > "$SERVICE_FOLDER/server.log" 2>&1 &
 server_pid=$!
-trap 'kill "$server_pid" 2>/dev/null || true' EXIT INT TERM
+cleanup() {
+    if [[ -f "$READY_FILE" ]] && \
+       [[ "$(awk 'NR == 1 {print $2}' "$READY_FILE")" == "$SLURM_JOB_ID" ]]; then
+        rm -f -- "$READY_FILE"
+    fi
+    rm -f -- "$SERVICE_FOLDER/endpoint.ready.tmp"
+    kill "$server_pid" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
 
 for _ in $(seq 1 360)
 do
     if curl -fsS --noproxy '*' "http://127.0.0.1:$PORT/v1/models" >/dev/null; then
-        printf '%s\n' "${HOSTNAME}:$PORT" > "$SERVICE_FOLDER/endpoint.ready.tmp"
-        mv -- "$SERVICE_FOLDER/endpoint.ready.tmp" "$SERVICE_FOLDER/endpoint.ready"
+        printf '%s\t%s\n' "${HOSTNAME}:$PORT" "$SLURM_JOB_ID" \
+            > "$SERVICE_FOLDER/endpoint.ready.tmp"
+        mv -- "$SERVICE_FOLDER/endpoint.ready.tmp" "$READY_FILE"
         wait "$server_pid"
         exit $?
     fi

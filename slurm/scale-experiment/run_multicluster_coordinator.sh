@@ -36,6 +36,7 @@ SUMMARIZER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/summari
 QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
 FINALIZATION_QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/finalization_queue.py"
 GPU_WORKER_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_shared_gpu_worker.sh"
+MODEL_QUEUE_WORKER_SCRIPT="$PROJECT_ROOT/slurm/final/run_model_queue_worker.sh"
 GPU_SUBMISSION_REPORT="$EXPERIMENT_ROOT/gpu_worker_submissions.tsv"
 FINAL_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_finalize_array.sh"
 CLUSTERS=(gpsc5 gpsc6 gpsc7 gpsc8)
@@ -281,6 +282,42 @@ submit_gpu_pool \
     gpu_a100 \
     ssc_dsai__gpu_a100 \
     "image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
+
+if [[ "${CHANDRA_ROUTING_MODE:-shadow}" == "enabled" ]]; then
+    if [[ ! -f "${CHANDRA_ENDPOINT_FILE:-}" ]]; then
+        echo "Enabled Chandra routing requires CHANDRA_ENDPOINT_FILE." >&2
+        exit 2
+    fi
+    chandra_workers="$(awk 'NF {count += 1} END {print count + 0}' \
+        "$CHANDRA_ENDPOINT_FILE")"
+    if (( chandra_workers < 1 )); then
+        echo "No healthy Chandra endpoints were listed." >&2
+        exit 2
+    fi
+    chandra_export="PROJECT_ROOT=$PROJECT_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,MODEL_KIND=chandra,MODEL_ENDPOINT_FILE=$CHANDRA_ENDPOINT_FILE,WORKER_CLUSTER=gpsc7,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,HOME=$HOME,PATH=$PATH"
+    if submission="$(sbatch --parsable \
+        --clusters=gpsc7 \
+        --partition=standard \
+        --account=ssc_dsai \
+        --time=24:00:00 \
+        --cpus-per-task=2 \
+        --mem=8G \
+        --job-name=pdf-shared-chandra-gpsc7 \
+        --output="$PROJECT_ROOT/logs/scale-experiment/pdf-shared-chandra-gpsc7-%A_%a.out" \
+        --error="$PROJECT_ROOT/logs/scale-experiment/pdf-shared-chandra-gpsc7-%A_%a.err" \
+        --array="0-$((chandra_workers - 1))" \
+        --export="$chandra_export" \
+        "$MODEL_QUEUE_WORKER_SCRIPT")"; then
+        job_id="$(record_job chandra_worker gpsc7 "$submission")"
+        printf 'chandra_worker\tgpsc7\ta100\t%s\t%s\t%s\tsuccess\t\n' \
+            "$job_id" "$chandra_workers" "$(date +%s)" \
+            >> "$GPU_SUBMISSION_REPORT"
+        GPU_POOL_SUBMISSIONS=$((GPU_POOL_SUBMISSIONS + 1))
+    else
+        echo "Shared Chandra worker submission failed." >&2
+        GPU_SUBMISSION_FAILURES=$((GPU_SUBMISSION_FAILURES + 1))
+    fi
+fi
 chmod 0400 "$GPU_SUBMISSION_REPORT"
 
 FINAL_SUBMISSION_REPORT="$EXPERIMENT_ROOT/finalization_submissions.tsv"

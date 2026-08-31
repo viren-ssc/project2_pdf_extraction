@@ -1041,6 +1041,20 @@ def docling_item_page_number(item: Any) -> int | None:
     return int(provenance[0].page_no)
 
 
+def export_docling_page_markdown(
+    document: Any, page_number: int, fallback_text: str
+) -> tuple[str, str]:
+    """Export one structured Docling page without mixing adjacent pages."""
+
+    try:
+        page_markdown = document.export_to_markdown(page_no=page_number)
+    except TypeError:
+        # Older Docling builds lack page-scoped export. This representation is
+        # retained for shadow analysis only and cannot safely drive replacement.
+        return fallback_text, "plain_text_legacy_fallback"
+    return str(page_markdown or ""), "docling_page_markdown"
+
+
 def picture_classification(picture: Any) -> dict[str, Any]:
     """Return Docling's highest-confidence picture classification."""
 
@@ -1534,9 +1548,12 @@ def run_docling_extraction(
         page_text_path = page_text_folder / f"page_{page_number:03d}.txt"
         write_text_secure(page_text_path, text)
         page_markdown_path = page_markdown_folder / f"page_{page_number:03d}.md"
+        structured_page, page_markdown_method = export_docling_page_markdown(
+            document, page_number, text
+        )
         page_markdown = (
             f"<!-- page-boundary:start:{page_number} -->\n"
-            f"{text.strip()}\n"
+            f"{structured_page.strip()}\n"
             f"<!-- page-boundary:end:{page_number} -->\n"
         )
         write_text_secure(page_markdown_path, page_markdown)
@@ -1562,6 +1579,7 @@ def run_docling_extraction(
             and not pictures
             and not tables
             and not widgets
+            and int(inspection_page.get("image_count", 0) or 0) == 0
         )
         is_photo_only = bool(pictures) and all(
             picture.get("classification", {}).get("is_photograph")
@@ -1576,11 +1594,29 @@ def run_docling_extraction(
             is_flattened_form=is_scanned and is_form_candidate and not widgets,
             has_interactive_widgets=bool(widgets),
             manual_force=page_number in force_chandra_pages,
+            extraction_failed=(
+                not is_blank
+                and not is_photo_only
+                and int(features["character_count"]) == 0
+            ),
+            extraction_partial=(
+                is_scanned
+                and int(features["character_count"]) > 0
+                and (
+                    float(features["replacement_ratio"]) >= 0.01
+                    or float(features["repetition_ratio"]) >= 0.10
+                )
+            ),
         )
         decision["page_number"] = page_number
         routing_decisions.append(decision)
 
         if decision["submit"]:
+            if page_markdown_method != "docling_page_markdown":
+                raise RuntimeError(
+                    "Enabled Chandra routing requires a Docling version with "
+                    "page-scoped Markdown export"
+                )
             docling_page = document.pages.get(page_number)
             page_image_path = chandra_page_folder / f"page_{page_number:03d}.png"
             page_image = getattr(
@@ -1676,6 +1712,7 @@ def run_docling_extraction(
                 ),
                 "docling_text_file": str(page_text_path),
                 "docling_markdown_file": str(page_markdown_path),
+                "docling_markdown_method": page_markdown_method,
                 "detected_language": page_language,
                 "widget_count": len(widgets),
                 "widgets": widgets,
@@ -2431,7 +2468,9 @@ def granite_service_request(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=300) as response:
+    # Cluster-local vLLM traffic must never use login-node HTTP proxies.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=300) as response:
         result = json.loads(response.read().decode("utf-8"))
     try:
         return str(result["choices"][0]["message"]["content"]).strip()
@@ -4309,6 +4348,43 @@ def place_chart_results_in_document(
     return rendered.strip() + "\n", metadata
 
 
+def replace_page_boundary_markdown(
+    document_markdown: str, page_number: int, replacement: str
+) -> tuple[str, bool]:
+    """Replace exactly one bounded page while preserving all other structure."""
+
+    start_marker = f"<!-- page-boundary:start:{page_number} -->"
+    end_marker = f"<!-- page-boundary:end:{page_number} -->"
+    pattern = re.compile(
+        re.escape(start_marker) + r".*?" + re.escape(end_marker),
+        re.DOTALL,
+    )
+    rendered, replacements = pattern.subn(
+        f"{start_marker}\n{replacement.strip()}\n{end_marker}",
+        document_markdown,
+        count=1,
+    )
+    return rendered, replacements == 1
+
+
+def page_requires_docling_preservation(page: dict[str, Any]) -> list[str]:
+    """Return authoritative structures that block whole-page OCR replacement."""
+
+    reasons: list[str] = []
+    if page.get("tables"):
+        reasons.append("docling_tables")
+    if any(
+        picture.get("granite_task_type")
+        for picture in page.get("pictures", [])
+    ):
+        reasons.append("granite_picture_placeholders")
+    if page.get("widgets"):
+        reasons.append("authoritative_pdf_widgets")
+    if page.get("form_candidate"):
+        reasons.append("docling_form_structure")
+    return reasons
+
+
 def run_finalize(args: argparse.Namespace) -> None:
     """Merge routing, forms, tables, and charts into final user-facing files."""
 
@@ -4333,24 +4409,40 @@ def run_finalize(args: argparse.Namespace) -> None:
             output_folder / "chandra" / f"page_{page_number:03d}" / "result.json"
         )
         result = read_json(result_path) if result_path.is_file() else None
-        succeeded = bool(result and result.get("status") == "success")
+        succeeded = bool(
+            result
+            and result.get("status") == "success"
+            and str(result.get("parsed_markdown") or "").strip()
+        )
 
         if succeeded:
+            preservation_reasons = page_requires_docling_preservation(page)
+            if preservation_reasons:
+                replaced = False
+                page["chandra_preservation_guard"] = {
+                    "status": "docling_fallback",
+                    "reasons": preservation_reasons,
+                }
+            else:
+                page_markdown, replaced = replace_page_boundary_markdown(
+                    page_markdown,
+                    page_number,
+                    str(result.get("parsed_markdown") or ""),
+                )
             chandra_successful_pages += 1
-            replacement = str(result.get("parsed_markdown") or "").strip()
-            start_marker = f"<!-- page-boundary:start:{page_number} -->"
-            end_marker = f"<!-- page-boundary:end:{page_number} -->"
-            pattern = re.compile(
-                re.escape(start_marker) + r".*?" + re.escape(end_marker),
-                re.DOTALL,
-            )
-            page_markdown = pattern.sub(
-                f"{start_marker}\n{replacement}\n{end_marker}",
-                page_markdown,
-                count=1,
-            )
+            if not replaced:
+                succeeded = False
+                chandra_complete = False
+                chandra_failed_pages += 1
+                chandra_successful_pages -= 1
             page["routes"] = [
-                "chandra_complete" if route == "chandra_pending" else route
+                (
+                    "chandra_complete"
+                    if succeeded
+                    else "chandra_preservation_guard_docling_fallback"
+                )
+                if route == "chandra_pending"
+                else route
                 for route in page["routes"]
             ]
         else:
@@ -4362,10 +4454,17 @@ def run_finalize(args: argparse.Namespace) -> None:
                 else route
                 for route in page["routes"]
             ]
-        page["chandra_result"] = result or {
-            "status": "missing",
-            "fallback": "docling_text_retained",
-        }
+        if result and not succeeded:
+            page["chandra_result"] = {
+                **result,
+                "status": "failed",
+                "fallback": "docling_text_retained",
+            }
+        else:
+            page["chandra_result"] = result or {
+                "status": "missing",
+                "fallback": "docling_text_retained",
+            }
 
     if manifest.get("chandra_task_count", 0):
         write_text_secure(output_folder / "document_with_chandra.md", page_markdown)
@@ -4452,6 +4551,33 @@ def run_finalize(args: argparse.Namespace) -> None:
                 else route
                 for route in page["routes"]
             ]
+
+    asset_manifest_path = output_folder / "assets" / "manifest.json"
+    if asset_manifest_path.is_file():
+        asset_manifest = read_json(asset_manifest_path)
+        pages_by_number = {
+            int(page["page_number"]): page for page in manifest["pages"]
+        }
+        for asset in asset_manifest.get("assets", []):
+            page = pages_by_number.get(int(asset.get("page_number", 0) or 0), {})
+            if asset.get("routed_model") == "chandra":
+                result = page.get("chandra_result", {})
+                asset["result_status"] = result.get("status", "missing")
+            elif asset.get("routed_model") == "granite":
+                picture_number = int(asset.get("picture_number", 0) or 0)
+                picture = next(
+                    (
+                        item
+                        for item in page.get("pictures", [])
+                        if int(item.get("page_picture_number", 0) or 0)
+                        == picture_number
+                    ),
+                    {},
+                )
+                asset["result_status"] = picture.get(
+                    "granite_result", {}
+                ).get("status", "missing")
+        write_json(asset_manifest_path, asset_manifest)
 
     structured_forms = load_structured_forms(output_folder)
     forms = prepare_forms_for_finalize(
