@@ -425,6 +425,67 @@ recorded but are not submitted for Chandra inference. Granite tasks for detected
 charts and photographs are still real GPU tasks. Future analysis must not assume
 all 1,254 pending GPU tasks are Chandra work.
 
+The first search for selected pages incorrectly searched beneath EXPERIMENT_ROOT.
+Per-document routing files are actually stored beneath:
+
+  $PROJECT_ROOT/outputs/final/${RUN_PREFIX}_*/routing_decisions.jsonl
+
+After searching the correct location, the observed routing results were:
+
+  PDFs with routing decision files: 614 of 914 valid PDFs
+  Pages evaluated: 11,211
+  Pages with decision=do_not_route: 9,807
+  Pages with decision=shadow_route: 1,404
+  Pages selected for Chandra: 1,404
+  Pages actually submitted to Chandra: 0
+  Provisional Chandra selection rate: approximately 12.5 percent
+
+The pages were therefore selected successfully. They were not transmitted
+because the router deliberately separates selection from submission:
+
+  selected = policy_selected and mode != "off"
+  submit = selected and mode == "enabled"
+
+In this shadow run, selected records correctly contain selected=true,
+submit=false, and decision=shadow_route. The zero submitted count is expected
+behavior, not evidence that the router failed to identify pages.
+
+The selection-reason summary showed that mandatory failure routing dominated:
+
+  * Approximately 1,332 selected pages included docling_extraction_failure.
+  * 67 selected pages were scanned_or_flattened_form cases.
+  * Only a small remainder reached selection through combined quality-score
+    signals such as low_text_yield and suspicious_characters.
+
+Some selected pages had 598 to 818 native characters reported by PyMuPDF but
+zero Docling characters. These were assigned docling_extraction_failure and were
+correctly selected even with a quality score of zero, because extraction failure
+is an always-route condition. Other pages had no native or Docling text but had
+page images and received nonblank_no_usable_text with score 8.
+
+These counts are incomplete because only 614 of the 914 valid PDFs had produced
+routing files at the observation point. Do not extrapolate the final Chandra
+arrival rate without reporting that limitation. At the provisional 12.5 percent
+page selection rate, an enabled run would create substantial Chandra demand.
+
+The nuanced quality router is also missing intended inputs in the active
+pipeline call. Observed decisions contained text_like_coverage=null and
+picture_coverage, table_coverage, and form_coverage equal to zero. The extraction
+stage currently passes page geometry, rotation, native text, Docling text, and
+image count, but it does not populate those coverage values. This reduces the
+router's ability to detect disagreement between text-like visual coverage and
+OCR yield or to use layout coverage during quality scoring.
+
+The routing decision schema also does not retain is_scan_candidate explicitly.
+That input gates most score-based selection, so omitting it makes production
+decisions harder to audit. Reasons and features show the outcome but do not
+fully preserve the eligibility evidence used by the router.
+
+The 1,254 tasks already in the GPU queue are separate from the 1,404 automatic
+Chandra shadow selections, because shadow selections do not publish tasks. The
+queued work must be broken down by task_type before describing it as Granite,
+explicit Chandra, or another category.
+
 Required follow-up:
 
   * Break down queued tasks by routed model and task type.
@@ -433,6 +494,17 @@ Required follow-up:
   * Verify that no automatic Chandra task was submitted in shadow mode.
   * Use routing_decisions.jsonl for calibration arrival-rate analysis without
     confusing shadow decisions with actual GPU service demand.
+  * Wire the intended text-like, picture, table, and form coverage values into
+    compute_quality_features and test their page-local provenance.
+  * Retain is_scan_candidate and other material routing inputs in each decision
+    record so a selection can be reproduced and audited.
+  * Review a stratified sample of the 1,404 selected pages and non-selected scan
+    candidates before changing the threshold or enabling automatic submission.
+  * Run Chandra throughput in a separate experiment with
+    CHANDRA_ROUTING_MODE=enabled. Do not switch this experiment midway because
+    that would mix routing and workload policies in one benchmark.
+  * Measure Chandra queue arrival rate, service rate, latency, failures,
+    repetitions, truncations, and final page replacement in the enabled run.
 
 
 15. Recommended recovery sequence for this run
@@ -473,6 +545,8 @@ code before choosing exact file changes. The desired outcomes are:
     validation failures.
   * Metrics that separate queue wait from active service time.
   * Explicit GPU task counts by model and task type.
+  * Complete routing-feature wiring and auditable scan-candidate provenance.
+  * A separate enabled Chandra benchmark after human review of shadow decisions.
   * Verification of localhost proxy bypass after actual vLLM startup.
   * Idempotent recovery so reruns do not duplicate queue tasks or final outputs.
   * A final report that identifies the experiment as complete, incomplete, or
