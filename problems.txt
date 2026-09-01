@@ -1,0 +1,484 @@
+OCR CASCADE 1,000-PDF SCALE EXPERIMENT: PROBLEMS AND HANDOFF NOTES
+
+Purpose of this document
+========================
+
+This file records the problems discovered while running the first large-scale
+benchmark of the selective OCR cascade. It is intended to give a future work
+session enough context to diagnose the run, recover incomplete documents, and
+improve the orchestration without having to reconstruct the experiment from
+terminal history.
+
+
+1. Experiment objective and configuration
+=========================================
+
+The experiment was designed to measure end-to-end throughput and resource use
+for 1,000 PDFs sampled from a 20,000-PDF WARC-derived collection. The pipeline
+uses CPU extraction for PyMuPDF inspection and Docling/Tesseract processing,
+queues Granite Vision work for charts and photographs, and finalizes each
+document after all of that document's required tasks reach terminal states.
+Chandra routing was deliberately run in shadow mode, so automatic Chandra
+decisions were recorded but were not supposed to submit Chandra inference work.
+
+Repository and input paths on the SSC systems:
+
+  PROJECT_ROOT=/home/vib000/canai_projects/project2_pdf_extraction
+  PDF_ROOT=/home/vib000/canai_projects/project2_pdf_extraction/local-data/warc-pdfs-20k/pdfs
+  SOURCE_PDF_LIST=/home/vib000/canai_projects/project2_pdf_extraction/data/evaluation/warc_pdfs_1000_seed_202603.txt
+
+Run configuration:
+
+  Branch: configurable-cpu-resources
+  RUN_PREFIX=ocr_cascade_1000_1cpu_7gb_v2
+  CHANDRA_ROUTING_MODE=shadow
+  CPU_CONCURRENCY=1000
+  CPU_CPUS_PER_TASK=1
+  CPU_MEMORY=7G
+  FINAL_CONCURRENCY=1000
+  FINALIZATION_BATCH_SIZE=250
+  V100_WORKERS=0
+  A100_WORKERS=4
+  GPU_TASK_MAX_ATTEMPTS=3
+  GPU_CLAIM_LEASE_SECONDS=900
+
+Experiment root:
+
+  /home/vib000/canai_projects/project2_pdf_extraction/outputs/scale-manifests/ocr_cascade_1000_1cpu_7gb_v2
+
+The launcher validated the source list and distributed valid inputs round-robin
+across four clusters. Submission details were:
+
+  Original records: 1,000
+  Valid PDFs: 914
+  Excluded records: 86
+  GPSC5 CPU array: 5638595, 229 PDFs
+  GPSC6 CPU array: 626420, 229 PDFs
+  GPSC7 CPU array: 8514837, 228 PDFs
+  GPSC8 CPU array: 1264126, 228 PDFs
+  GPSC5 coordinator: 5638596
+  GPSC7 A100 worker array: 8515066_[0-3], four one-GPU workers
+
+
+2. Invalid source records reduced the benchmark from 1,000 to 914 PDFs
+=======================================================================
+
+The manifest validator excluded 86 records with missing_pdf_signature. These
+files had .pdf names but did not contain the expected PDF signature. The invalid
+rate was 8.6 percent, which is material for corpus planning and throughput
+reporting.
+
+Consequences:
+
+  * This run is a 914-valid-PDF benchmark, not a 1,000-PDF benchmark.
+  * Reports must retain both the original-record count and valid-PDF count.
+  * Invalid-payload validation time should be reported separately from document
+    extraction time.
+  * Corpus sampling should decide explicitly whether replacement PDFs are needed
+    when an exact valid sample size is required.
+
+The full rejected-record report is stored under the experiment root as:
+
+  invalid_payloads.tsv
+
+
+3. Large synchronized CPU NODE_FAIL events
+===========================================
+
+The largest failure source was not document content or pipeline logic. Many CPU
+array allocations received NODE_FAIL within the same minute across multiple
+nodes and two different clusters.
+
+GPSC7 evidence:
+
+  * Array 8514837 recorded 96 NODE_FAIL allocations in an early state summary.
+  * Affected nodes included ib14be-033, ib14be-064, ib14be-088, and ib14be-105.
+  * All affected allocations began around 2026-09-01 12:20:52 UTC.
+  * They terminated 20 to 60 seconds later, between 12:21:12 and 12:21:52 UTC.
+  * Many independent tasks on each node failed at exactly the same time.
+
+GPSC8 evidence:
+
+  * Array 1264126 recorded 120 NODE_FAIL allocations in an early state summary.
+  * Affected nodes included ib16be-005, ib16be-009, ib16be-080, and ib16be-116.
+  * The allocations began around 2026-09-01 12:20:48 to 12:20:54 UTC.
+  * They terminated 20 to 60 seconds later, between 12:21:08 and 12:21:54 UTC.
+  * The timing closely matches the GPSC7 event.
+
+This synchronized pattern across many jobs, eight compute nodes, and two
+clusters is strong evidence of an infrastructure, node-health, filesystem, or
+scheduler event. It is not consistent with independent malformed PDFs. The
+GPSC7 GPU maintenance described below cannot by itself explain GPSC8 CPU-node
+failures.
+
+The parent array jobs themselves were also shown as NODE_FAIL after enough array
+elements were affected. Raw sacct output includes parent, batch, and extern
+records, so state counts must use allocation-only output where possible.
+
+Required follow-up:
+
+  * Open an HPCO support ticket with the affected nodes, job IDs, and synchronized
+    timestamps above.
+  * Ask whether there was a shared filesystem, network, Slurm controller, or node
+    provisioning event at approximately 2026-09-01 12:20 UTC.
+  * Do not classify these tasks as extraction-quality failures.
+  * Retry NODE_FAIL documents with the original 1 CPU and 7 GB resources after
+    the infrastructure is stable.
+  * Future aggregate reports must separate infrastructure failures from pipeline
+    failures.
+
+
+4. Seven GB is insufficient for a small number of PDF outliers
+===============================================================
+
+GPSC5 produced confirmed OUT_OF_MEMORY states with exit code 0:125. Examples
+included job allocations 5638603, 5638699, 5638704, and 5638724. The observed
+failures happened after approximately 6 to 13 minutes, so they were real peak
+memory failures rather than immediate startup problems.
+
+Most completed jobs used substantially less than 7 GB. Observed successful
+MaxRSS values were commonly about 0.7 to 4.6 GB. This supports retaining 1 CPU
+and 7 GB as the normal high-throughput tier, but it confirms the need for the
+planned higher-memory retry path.
+
+Required follow-up:
+
+  * Identify failed documents by authoritative cpu-status records and Slurm job
+    mapping rather than by copying raw sacct rows.
+  * Retry OUT_OF_MEMORY documents at a higher memory allocation, initially 14 GB.
+  * Record first-attempt and retry peak RSS, runtime, page count, PDF size, and
+    extraction mode.
+  * Consider another bounded retry tier if 14 GB is still insufficient.
+  * Do not raise all 914 tasks to 14 GB, because doing so would reduce cluster
+    concurrency for a small outlier population.
+
+
+5. Application-level CPU failures need classification
+======================================================
+
+In addition to NODE_FAIL and OUT_OF_MEMORY, sacct showed allocations with
+FAILED and exit code 1:0 on GPSC5, GPSC6, and GPSC7. Examples included 5638597,
+5638688, 626502, 626549, and 8514882. Several ran for roughly 13 to 14 minutes,
+which indicates that they reached application execution before failing.
+
+At one observation, authoritative marker counts were:
+
+  CPU success: 613
+  CPU failed: 52
+  CPU status files published: 663
+
+The failed marker count increased from 6 to 52 as Slurm failures propagated
+through the wrappers. The 52 failed statuses must not all be treated as the same
+kind of failure. They can include infrastructure loss, OOM, and genuine pipeline
+errors.
+
+Required follow-up:
+
+  * Join each failed cpu-status file to its PDF, cluster, array index, Slurm
+    allocation, state, exit code, stderr log, and recorded pipeline error.
+  * Classify failures as node_failure, out_of_memory, extraction_error,
+    invalid_runtime_environment, timeout, or unknown.
+  * Retry only after classification so resource changes are appropriate.
+  * Preserve the first-attempt failure metadata when retrying.
+
+
+6. CPU producers do not automatically recover failed array elements
+====================================================================
+
+The CPU arrays publish terminal status markers, but this experiment did not
+automatically resubmit NODE_FAIL or OUT_OF_MEMORY documents into differentiated
+retry queues. Failed producers therefore reduce the number of documents capable
+of reaching a successful final output.
+
+This matters because the coordinator can observe a producer as terminal without
+that producer having created a usable extraction result. A benchmark may stop
+making progress even though all original array allocations have left RUNNING.
+
+Required pipeline improvement:
+
+  * Add an explicit CPU retry workflow with bounded attempts.
+  * Preserve cause-aware retry policies:
+      - NODE_FAIL: same resources on a healthy node.
+      - OUT_OF_MEMORY: higher-memory queue.
+      - Transient environment or filesystem failure: same resources with delay.
+      - Deterministic extraction failure: record terminal failure without an
+        endless retry loop.
+  * Make retry state visible in experiment status and final metrics.
+  * Ensure one document's terminal failure cannot silently appear as successful
+    pipeline completion.
+
+
+7. GPSC7 GPU maintenance reduced A100 availability
+===================================================
+
+HPCO announced partial GPSC7 GPU-node maintenance from 2026-08-31 through
+2026-09-11. The active reservation during this run was:
+
+  Reservation: GPU1-3_upgrade_week_of_2026_08_31
+  Active: 2026-08-31 12:00 UTC to 2026-09-04 22:00 UTC
+  Nodes: ib14gpu-[001-003]
+
+The next reservation was:
+
+  Reservation: GPU4-6_upgrade_week_of_2026_09_07
+  Active: 2026-09-07 12:00 UTC to 2026-09-11 22:00 UTC
+  Nodes: ib14gpu-[004-006]
+
+Only half of the six GPSC7 GPU nodes were available during the first week, and
+the other half was scheduled for maintenance the next week. This reduced A100
+capacity and increased queue competition.
+
+The maintenance did not directly cancel the CPU jobs on ib14be and ib16be nodes.
+It does, however, explain reduced GPU capacity during the experiment.
+
+
+8. All four A100 workers remained pending while the GPU queue grew
+==================================================================
+
+GPU worker array 8515066 requested four independent jobs, each with:
+
+  Partition: gpu_a100
+  CPU: 4
+  Memory: 24 GB
+  GPU: 1
+  Walltime: 24 hours
+
+All four workers remained PENDING with Reason=Priority. They were eligible from
+2026-09-01 12:21:37 and Slurm estimated a start time of
+2026-09-01 16:30:45. The job was not shown as blocked by ReqNodeNotAvail or by a
+maintenance reservation. The active maintenance reduced capacity indirectly,
+while fair-share and priority determined placement on the remaining nodes.
+
+The queue grew as CPU extraction continued:
+
+  Early observation: 438 tasks pending
+  Later coordinator observation: 599 tasks pending
+  Latest observation: 1,254 tasks pending
+  Active tasks: 0
+  Terminal tasks: 0
+  Successful tasks: 0
+  Failed tasks: 0
+
+This confirms that CPU task publication was working, but no GPU service capacity
+had started. It also demonstrates that the durable queue can absorb a backlog.
+
+Operational implications:
+
+  * Do not cancel the GPU workers merely because they are pending for priority.
+  * Continue checking squeue --start because estimated start times can change.
+  * Once workers start, verify that pending tasks become active and terminal.
+  * Confirm vLLM health, proxy bypass behavior, task lease renewal, and output
+    publication immediately after the first worker starts.
+  * If fewer than four jobs can start during partial maintenance, the available
+    workers should still drain the shared queue without waiting for all replicas.
+
+
+9. The benchmark's end-to-end throughput is contaminated by infrastructure wait
+===============================================================================
+
+The original goal was to measure CPU extraction, Granite inference,
+finalization, and total wall-clock throughput. The CPU portion still provides
+useful capacity data, but overall elapsed time includes:
+
+  * Validation and exclusion of 86 invalid inputs.
+  * Synchronized NODE_FAIL events on GPSC7 and GPSC8.
+  * OOM failures at the 7 GB normal tier.
+  * Application failures requiring classification.
+  * Several hours of GPU priority wait during partial maintenance.
+  * A growing GPU queue with zero service rate during the observation window.
+
+Therefore, this run should be labelled an interrupted scale test. It can report
+observed production throughput and scheduler wait, but it must not be used alone
+as the steady-state end-to-end performance estimate for a healthy eight-GPU
+deployment.
+
+The report should provide at least two timings:
+
+  * Observed wall-clock performance including scheduler and infrastructure delay.
+  * Active service performance measured only while CPU tasks or GPU workers were
+    actually running.
+
+A clean follow-up benchmark should be run after the maintenance window and after
+failed CPU documents have a tested retry path.
+
+
+10. Finalization behavior and incomplete documents
+==================================================
+
+Documents without GPU tasks finalized while the GPU backlog was waiting. This
+was expected and demonstrates document-local rather than global queue waiting.
+For example, a coordinator observation showed 347 successful finalization
+commands while 599 GPU tasks were still pending.
+
+At a later observation:
+
+  Final success: 384
+  Final failed: 0
+  Final status files: 384
+
+Documents with Granite tasks cannot finalize successfully until their own GPU
+tasks reach terminal states. Documents whose CPU producer failed also need
+explicit incomplete/failure handling. The finalization system must not report
+the whole experiment complete merely because some documents with no GPU work
+were finalized.
+
+Required verification:
+
+  * Confirm the coordinator remains alive while GPU workers are pending.
+  * Confirm production_complete becomes true only after every CPU producer has
+    committed a terminal producer status.
+  * Confirm each document with queued GPU tasks waits only for its own tasks.
+  * Confirm CPU failures produce explicit incomplete document records rather than
+    disappearing from the expected-document count.
+  * Confirm the final aggregate distinguishes successful, incomplete, and failed
+    documents.
+
+
+11. Queue leases showed expired finalization claims
+===================================================
+
+During the run, finalization status occasionally showed expired claims while
+progress continued. Examples included one or two expired claims with subsequent
+increases in terminal and successful document counts. This suggests claim lease
+recovery was functioning, but the cause was not investigated.
+
+Required follow-up:
+
+  * Determine whether claims expired because finalization exceeded its lease,
+    workers were interrupted, filesystem latency was high, or the coordinator
+    briefly lost visibility.
+  * Record claim attempt count and recovery latency in metrics.
+  * Verify recovered claims cannot cause duplicate writes or corrupt final output.
+
+
+12. Monitoring commands can produce misleading counts
+======================================================
+
+Several monitoring pitfalls were identified:
+
+  * `squeue -u "$USER"` includes unrelated jobs, including old finalization jobs
+    with DependencyNeverSatisfied. Counts must be scoped to exact experiment job
+    IDs.
+  * Raw `sacct` output repeats allocations as parent, batch, and extern records.
+    Use `sacct -X` for allocation-only state summaries.
+  * The parent array may appear as NODE_FAIL in addition to failed elements. Do
+    not count it as another PDF.
+  * The authoritative pipeline outcome is the per-document status marker, while
+    Slurm state is needed to explain why an outcome failed.
+  * A monitoring loop was pasted with a corrupted ending containing
+    `donesleep 30mmary-line`. Shell snippets need to be copied carefully.
+
+Recommended scoped Slurm monitoring:
+
+  for item in gpsc5:5638595 gpsc6:626420 gpsc7:8514837 gpsc8:1264126
+  do
+      cluster="${item%%:*}"
+      job="${item##*:}"
+      running="$(squeue -M "$cluster" -h -r -j "$job" -t RUNNING | wc -l)"
+      pending="$(squeue -M "$cluster" -h -r -j "$job" -t PENDING | wc -l)"
+      echo "$cluster job=$job running=$running pending=$pending"
+  done
+
+Recommended allocation-only state summary:
+
+  sacct -M CLUSTER -X -j JOB_ID -n -P --format=State \
+      | cut -d'|' -f1 \
+      | sed 's/+.*//' \
+      | sort | uniq -c | sort -nr
+
+Recommended authoritative status counts:
+
+  grep -rlx 'success' "$EXPERIMENT_ROOT/cpu-status" | wc -l
+  grep -rlx 'failed' "$EXPERIMENT_ROOT/cpu-status" | wc -l
+  find "$EXPERIMENT_ROOT/cpu-status" -maxdepth 1 -name '*.status' | wc -l
+
+
+13. HTTP proxy and local vLLM communication remain a deployment risk
+======================================================================
+
+Earlier work addressed an HTTP proxy error caused when local jobs opened vLLM
+servers. The orchestration is expected to bypass external proxies for localhost,
+loopback addresses, and the service endpoints used between a worker and its
+local vLLM process.
+
+This run has not yet exercised that fix because all GPU workers remained pending.
+It must be verified as soon as the first A100 worker starts. A successful Slurm
+allocation alone does not prove that the model server becomes healthy or that
+requests avoid the configured HTTP proxy.
+
+Required checks after GPU startup:
+
+  * Confirm the vLLM health endpoint responds locally.
+  * Confirm NO_PROXY/no_proxy includes localhost, 127.0.0.1, and the selected
+    service address.
+  * Inspect worker logs for ProxyError, connection refusal, model startup failure,
+    CUDA OOM, truncation, or repetition.
+  * Confirm at least one task progresses through pending, active, and success.
+  * Confirm an unhealthy replica can restart without losing acknowledged tasks.
+
+
+14. Shadow routing still creates important calibration output
+=============================================================
+
+CHANDRA_ROUTING_MODE=shadow means automatically selected Chandra pages are
+recorded but are not submitted for Chandra inference. Granite tasks for detected
+charts and photographs are still real GPU tasks. Future analysis must not assume
+all 1,254 pending GPU tasks are Chandra work.
+
+Required follow-up:
+
+  * Break down queued tasks by routed model and task type.
+  * Report Granite chart, Granite photograph, explicit Chandra override, and any
+    unexpected Chandra task counts separately.
+  * Verify that no automatic Chandra task was submitted in shadow mode.
+  * Use routing_decisions.jsonl for calibration arrival-rate analysis without
+    confusing shadow decisions with actual GPU service demand.
+
+
+15. Recommended recovery sequence for this run
+===============================================
+
+1. Let all currently healthy CPU allocations finish. Do not cancel the run while
+   useful work is still progressing.
+2. Let the A100 worker array remain queued through its estimated start time. Once
+   it starts, verify vLLM health and task movement immediately.
+3. Capture final CPU status markers and classify every failed producer using
+   Slurm state and stderr.
+4. Build a retry manifest containing only failed documents. Preserve source IDs
+   and first-attempt metadata.
+5. Retry NODE_FAIL documents with 1 CPU and 7 GB.
+6. Retry OUT_OF_MEMORY documents with 1 CPU and 14 GB.
+7. Inspect application failures before deciding whether they need the normal or
+   high-memory tier.
+8. Allow retried producer results and queued GPU results to reach the appropriate
+   document finalization paths. Avoid duplicating already successful documents.
+9. Generate an interrupted-run report that separately measures validation, CPU
+   service, GPU queue wait, GPU service, finalization, infrastructure failures,
+   OOM failures, and application failures.
+10. Run a clean follow-up benchmark after GPSC7 GPU maintenance to obtain a
+    steady-state comparison.
+
+
+16. Recommended implementation work for a future session
+=========================================================
+
+The next development session should inspect the existing queue and scale-run
+code before choosing exact file changes. The desired outcomes are:
+
+  * Cause-aware, bounded CPU retry queues.
+  * A higher-memory retry tier for outlier PDFs.
+  * A command that generates a retry manifest from experiment status and Slurm
+    evidence without resubmitting successful documents.
+  * Status output that separates pipeline, OOM, node, scheduler, and input
+    validation failures.
+  * Metrics that separate queue wait from active service time.
+  * Explicit GPU task counts by model and task type.
+  * Verification of localhost proxy bypass after actual vLLM startup.
+  * Idempotent recovery so reruns do not duplicate queue tasks or final outputs.
+  * A final report that identifies the experiment as complete, incomplete, or
+    interrupted and explains why.
+
+Any code changes must follow the repository's clean-tree, branch, pre-edit
+approval, testing, staging approval, commit, reviewer, and separate push approval
+workflow. Codex must not SSH into the HPC systems. Commands requiring live HPC
+state must be run by the user.
