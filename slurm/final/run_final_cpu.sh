@@ -68,6 +68,11 @@ do
     fi
 done
 
+if [[ "${DEPENDENCY_PREFLIGHT:-0}" == "1" ]]; then
+    "$RAG_PYTHON" -c 'import pymupdf'
+    "$DOCLING_PYTHON" -c 'import docling, pytesseract'
+fi
+
 # Scale runs atomically claim a new path and never remove an existing entry.
 if [[ "${FAIL_IF_OUTPUT_EXISTS:-0}" == "1" ]]; then
     if [[ -e "$OUTPUT_CANDIDATE" || -L "$OUTPUT_CANDIDATE" ]] || \

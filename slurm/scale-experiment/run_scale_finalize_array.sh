@@ -70,10 +70,37 @@ if (( claim_status != 0 )); then
     exit "$claim_status"
 fi
 
+heartbeat_failure="$CLAIM_FOLDER/$WORKER_ID.heartbeat-failed"
+heartbeat_seconds="${FINALIZATION_HEARTBEAT_SECONDS:-60}"
+(
+    while sleep "$heartbeat_seconds"
+    do
+        if ! python3 "$QUEUE_SCRIPT" heartbeat \
+            --queue-root "$FINALIZATION_QUEUE_ROOT" \
+            --claim-file "$CLAIM_FILE" > /dev/null
+        then
+            printf 'lease_refresh_failed\n' > "$heartbeat_failure"
+            exit 1
+        fi
+    done
+) &
+heartbeat_pid=$!
+
 set +e
 bash "$PROJECT_ROOT/slurm/final/run_final_finalize.sh"
 final_status=$?
 set -e
+kill "$heartbeat_pid" 2>/dev/null || true
+wait "$heartbeat_pid" 2>/dev/null || true
+
+if [[ -f "$heartbeat_failure" ]]; then
+    python3 "$QUEUE_SCRIPT" abandon \
+        --queue-root "$FINALIZATION_QUEUE_ROOT" \
+        --claim-file "$CLAIM_FILE" \
+        --reason "Finalization lease heartbeat failed" > /dev/null
+    echo "Finalization infrastructure failed; command attempt was not consumed." >&2
+    exit 0
+fi
 
 status_value="failed"
 pipeline_complete="unknown"
@@ -86,6 +113,7 @@ if (( final_status == 0 )); then
         pipeline_complete="true"
     else
         pipeline_complete="false"
+        status_value="failed"
     fi
 fi
 
@@ -106,6 +134,12 @@ fi
 
 "${completion_command[@]}" > /dev/null
 outcome="$(<"$OUTCOME_FILE")"
+
+if [[ "$outcome" == "success" ]]; then
+    status_value="success"
+else
+    status_value="failed"
+fi
 
 if [[ "$outcome" != "retry_pending" ]]; then
     END_EPOCH="$(date +%s)"

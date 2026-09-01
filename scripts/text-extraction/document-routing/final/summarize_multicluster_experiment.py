@@ -1023,6 +1023,41 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         "gpu_worker_submission_report": "gpu_worker_submissions.tsv",
         "finalization_submission_report": "finalization_submissions.tsv",
     }
+    if (experiment_root / "source_audit.jsonl").is_file() and (
+        experiment_root / "documents.jsonl"
+    ).is_file():
+        from experiment_status import build_status
+
+        strict_status = build_status(experiment_root)
+        summary.update({
+            "input_reconciliation_complete": strict_status[
+                "input_reconciliation_complete"
+            ],
+            "processing_complete": strict_status["processing_complete"],
+            "pipeline_success": strict_status["pipeline_success"],
+            "requested_sample_size_met": strict_status[
+                "requested_sample_size_met"
+            ],
+            "experiment_state": strict_status["experiment_state"],
+            "direct_pdfs": strict_status["direct_pdfs"],
+            "zip_containers": strict_status["zip_containers"],
+            "recovered_pdf_members": strict_status["recovered_pdf_members"],
+            "invalid_sources": strict_status["invalid_sources"],
+            "unique_documents": strict_status["unique_documents"],
+            "cpu_attempt_status": strict_status["cpu"],
+            "gpu_task_categories": {
+                key: strict_status["gpu"][key]
+                for key in (
+                    "granite_charts",
+                    "granite_photographs",
+                    "explicit_chandra_work",
+                    "automatic_chandra_shadow_selections",
+                    "chandra_failure_fallbacks",
+                )
+            },
+            "separated_timing_seconds": strict_status["timing_seconds"],
+        })
+
     summary_path = experiment_root / "multicluster_summary.json"
     summary_path.write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n",

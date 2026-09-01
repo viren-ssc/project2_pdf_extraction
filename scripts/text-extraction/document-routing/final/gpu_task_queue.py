@@ -33,6 +33,7 @@ QUEUE_SCHEMA_VERSION = "1.1"
 DEFAULT_BATCH_DOCUMENTS = 1_000
 MAX_TASK_FILE_BYTES = 100_000_000
 MAX_TASKS_PER_DOCUMENT = 100_000
+SAME_WORKER_RETRY_DELAY_SECONDS = 60
 SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -1285,6 +1286,8 @@ class GpuTaskQueue:
         now_epoch: int | None = None,
         recover_before_claim: bool = True,
         allowed_task_types: set[str] | None = None,
+        model_kind: str | None = None,
+        model_id: str | None = None,
     ) -> TaskClaim | None:
         """Atomically claim the first available task."""
 
@@ -1323,6 +1326,21 @@ class GpuTaskQueue:
 
             attempt = self._next_attempt(paths)
 
+            if attempt > 1:
+                prior_paths = sorted(
+                    paths.attempts_folder.glob("attempt-*.json")
+                )
+                prior = read_json_object(prior_paths[-1]) if prior_paths else {}
+                retry_delay = now_epoch - int(
+                    prior.get("completed_epoch", now_epoch) or now_epoch
+                )
+                if (
+                    prior.get("worker_id") == worker_id
+                    and retry_delay < SAME_WORKER_RETRY_DELAY_SECONDS
+                ):
+                    remove_empty_directory(paths.claim_folder)
+                    continue
+
             if attempt > self.configuration.max_attempts:
                 remove_empty_directory(pending_marker)
                 self._terminalize_without_claim(
@@ -1340,6 +1358,11 @@ class GpuTaskQueue:
             claim_record = {
                 "schema_version": QUEUE_SCHEMA_VERSION,
                 "task_id": task_id,
+                "task_type": task_type,
+                "model_kind": model_kind or (
+                    "chandra" if task_type == "chandra_ocr" else "granite"
+                ),
+                "model_id": model_id or "unrecorded",
                 **worker,
                 "owner_token": owner_token,
                 "claimed_epoch": now_epoch,
@@ -2224,8 +2247,12 @@ class GpuTaskQueue:
 
         return recovered
 
-    def fail_open_tasks(self, reason: str) -> dict[str, Any]:
-        """Terminalize all nonterminal work after workers have been stopped."""
+    def fail_open_tasks(
+        self,
+        reason: str,
+        task_types: set[str] | None = None,
+    ) -> dict[str, Any]:
+        """Terminalize matching nonterminal work after workers have stopped."""
 
         now_epoch = epoch_now()
         worker = {
@@ -2241,6 +2268,11 @@ class GpuTaskQueue:
             task_manifest = read_json_object(manifest_path)
 
             if not self._task_manifest_is_committed(task_manifest):
+                continue
+
+            task = dict(task_manifest["task"])
+
+            if task_types is not None and task.get("task_type") not in task_types:
                 continue
 
             paths = self.task_paths(
@@ -2260,7 +2292,6 @@ class GpuTaskQueue:
                 continue
 
             try:
-                task = dict(task_manifest["task"])
                 output_folder = Path(str(task["output_folder"])).resolve()
 
                 claim_record = self._claim_record(paths)
@@ -2387,6 +2418,39 @@ class GpuTaskQueue:
         terminal_ids = {
             str(record.get("task_id")) for record in terminals if record.get("task_id")
         }
+        task_types_by_id: dict[str, str] = {}
+
+        for manifest_path in self._iter_task_manifests():
+            try:
+                task_manifest = read_json_object(manifest_path)
+            except (json.JSONDecodeError, OSError, ValueError):
+                continue
+
+            if not self._task_manifest_is_committed(task_manifest):
+                continue
+
+            task_id = str(task_manifest.get("task_id") or "")
+            task_type = str(task_manifest.get("task", {}).get("task_type") or "")
+
+            if task_id in task_ids and task_type:
+                task_types_by_id[task_id] = task_type
+
+        task_type_counts: dict[str, int] = {}
+        terminal_task_type_counts: dict[str, int] = {}
+
+        for task_id, task_type in task_types_by_id.items():
+            task_type_counts[task_type] = task_type_counts.get(task_type, 0) + 1
+
+            if task_id in terminal_ids:
+                terminal_task_type_counts[task_type] = (
+                    terminal_task_type_counts.get(task_type, 0) + 1
+                )
+
+        nonterminal_task_type_counts = {
+            task_type: count - terminal_task_type_counts.get(task_type, 0)
+            for task_type, count in task_type_counts.items()
+            if count - terminal_task_type_counts.get(task_type, 0) > 0
+        }
         production_complete = self.production_complete_path.is_file()
         complete = bool(
             production_complete
@@ -2410,6 +2474,9 @@ class GpuTaskQueue:
             "failed_tasks": sum(
                 item.get("status") == "failed" for item in terminals
             ),
+            "task_type_counts": task_type_counts,
+            "terminal_task_type_counts": terminal_task_type_counts,
+            "nonterminal_task_type_counts": nonterminal_task_type_counts,
             "complete": complete,
         }
 
@@ -2682,6 +2749,8 @@ def worker_process(args: argparse.Namespace) -> int:
                     if model_kind == "chandra"
                     else {"chart", "photograph"}
                 ),
+                model_kind=model_kind,
+                model_id=args.model_id,
             )
 
             if claim is None:
@@ -2720,6 +2789,13 @@ def worker_process(args: argparse.Namespace) -> int:
             attempt_started = time.perf_counter()
             task_runtime: dict[str, Any] = {
                 "claim_wait_seconds": max(0, epoch_now() - claim.claimed_epoch),
+                "queue_wait_seconds": max(
+                    0,
+                    claim.claimed_epoch
+                    - int(task_manifest.get("published_epoch", claim.claimed_epoch)),
+                ),
+                "task_type": str(task.get("task_type") or "unknown"),
+                "model_kind": model_kind,
                 "model_id": args.model_id,
                 "gpu_target": args.gpu_target,
             }
@@ -3026,6 +3102,10 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--queue-root", type=Path, required=True)
     status.add_argument("--complete-only", action="store_true")
     status.add_argument("--summary-line", action="store_true")
+    status.add_argument(
+        "--nonterminal-task-type",
+        choices=("chart", "photograph", "chandra_ocr"),
+    )
 
     stop = subparsers.add_parser("stop")
     stop.add_argument("--queue-root", type=Path, required=True)
@@ -3034,6 +3114,11 @@ def build_parser() -> argparse.ArgumentParser:
     fail_open = subparsers.add_parser("fail-open-tasks")
     fail_open.add_argument("--queue-root", type=Path, required=True)
     fail_open.add_argument("--reason", required=True)
+    fail_open.add_argument(
+        "--task-type",
+        action="append",
+        choices=("chart", "photograph", "chandra_ocr"),
+    )
 
     worker = subparsers.add_parser("worker")
     worker.add_argument("--queue-root", type=Path, required=True)
@@ -3132,12 +3217,19 @@ def main() -> None:
 
         if args.complete_only and not result["complete"]:
             raise SystemExit(3)
+        if args.nonterminal_task_type and not result[
+            "nonterminal_task_type_counts"
+        ].get(args.nonterminal_task_type, 0):
+            raise SystemExit(3)
     elif args.command == "stop":
         print(json.dumps(queue.request_stop(args.reason), indent=2))
     elif args.command == "fail-open-tasks":
         print(
             json.dumps(
-                queue.fail_open_tasks(args.reason),
+                queue.fail_open_tasks(
+                    args.reason,
+                    set(args.task_type) if args.task_type else None,
+                ),
                 ensure_ascii=False,
                 indent=2,
             )

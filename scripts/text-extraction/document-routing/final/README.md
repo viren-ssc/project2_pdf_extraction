@@ -2016,3 +2016,23 @@ limits. The exact request is stored in
 `resource_configuration.json` and copied into `multicluster_summary.json`.
 Use `sacct` to compare requested resources with `AllocCPUS`, `MaxRSS`, job
 states, start times, and elapsed times.
+
+The recovery workflow now accepts PDFs by bytes, including valid PDF members
+inside ZIP containers. It writes an immutable source audit for every requested
+record and one normalized document row per unique recoverable PDF. The
+coordinator uses that normalized manifest, a durable CPU attempt ledger, exact
+experiment job IDs, resource-tier retry batches, replaceable GPU workers, and
+leased finalization attempts. It does not replace invalid source records.
+
+Inspect one run with:
+
+```bash
+python scripts/text-extraction/document-routing/final/experiment_status.py \
+  --experiment-root outputs/scale-manifests/<run-prefix> \
+  --query-slurm
+```
+
+`pipeline_success=true` requires every recoverable document, required GPU task,
+and finalization command to succeed with `pipeline_complete=true`. A smaller
+recoverable set remains fully auditable and reports
+`requested_sample_size_met=false`.

@@ -5,6 +5,14 @@ outputs/test-cleanup-test
 outputs/*
 !outputs/.gitkeep
 
+# Local scratch folders created by filesystem queue tests
+.t/
+.u/
+.w/
+scripts/text-extraction/document-routing/final/.cpu-ledger-test-*/
+scripts/text-extraction/document-routing/final/.experiment-status-test-*/
+scripts/text-extraction/document-routing/final/.prepare-inputs-test-*/
+
 # Archived and experimental generated outputs
 archive/**/outputs/
 experiments/**/outputs/

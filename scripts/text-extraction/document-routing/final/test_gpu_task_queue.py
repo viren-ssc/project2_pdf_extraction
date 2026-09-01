@@ -179,12 +179,25 @@ class GpuTaskQueueTests(unittest.TestCase):
                 "job-1",
                 "chandra-worker",
                 allowed_task_types={"chandra_ocr"},
+                model_kind="chandra",
+                model_id="datalab-to/chandra-ocr-2",
             )
             self.assertIsNotNone(chandra_claim)
             assert chandra_claim is not None
             claimed_manifest = queue.claim_task_manifest(chandra_claim)
             self.assertEqual(
                 claimed_manifest["task"]["task_type"], "chandra_ocr"
+            )
+            claim_record = QUEUE.read_json_object(
+                queue.task_paths(
+                    chandra_claim.document_index, chandra_claim.task_id
+                ).claim_folder
+                / "claim.json"
+            )
+            self.assertEqual(claim_record["task_type"], "chandra_ocr")
+            self.assertEqual(claim_record["model_kind"], "chandra")
+            self.assertEqual(
+                claim_record["model_id"], "datalab-to/chandra-ocr-2"
             )
 
     @staticmethod
@@ -687,6 +700,27 @@ class GpuTaskQueueTests(unittest.TestCase):
             self.assertEqual(failure_metadata["status"], "failed")
             self.assertEqual(failure_metadata["attempt"], 2)
 
+    def test_retry_prefers_another_healthy_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            queue, _, _ = self.make_queue(Path(temporary_folder))
+            first = queue.claim_next_task(
+                "gpsc5", "v100", "job-1", "worker-1", now_epoch=100
+            )
+            assert first is not None
+            queue.complete_claim_failure(
+                first, RuntimeError("connection failed"), completed_epoch=101
+            )
+
+            same_worker = queue.claim_next_task(
+                "gpsc5", "v100", "job-1", "worker-1", now_epoch=102
+            )
+            alternate_worker = queue.claim_next_task(
+                "gpsc7", "a100", "job-2", "worker-2", now_epoch=102
+            )
+
+            self.assertIsNone(same_worker)
+            self.assertIsNotNone(alternate_worker)
+
     def test_existing_success_wins_during_stale_recovery(self) -> None:
         """Recovery recognizes a result published before a worker crash."""
 
@@ -733,6 +767,65 @@ class GpuTaskQueueTests(unittest.TestCase):
             self.assertEqual(result["failed_tasks"], 2)
             self.assertEqual(result["pending_tasks"], 0)
             self.assertEqual(result["active_claims"], 0)
+
+    def test_fail_open_can_terminalize_one_model_family(self) -> None:
+        """An exhausted Chandra pool does not fail pending Granite work."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            root = Path(temporary_folder)
+            queue, run_folder, _ = self.make_queue(
+                root, publish=False
+            )
+            source = run_folder / "source.pdf"
+            source.write_bytes(b"pdf")
+            image = run_folder / "assets" / "chandra-page.png"
+            image.write_bytes(b"png")
+            task = {
+                "schema_version": ROUTING.CHANDRA_TASK_SCHEMA_VERSION,
+                "task_type": "chandra_ocr",
+                "source_run_folder": str(run_folder.resolve()),
+                "source_pdf": str(source.resolve()),
+                "page_number": 2,
+                "image": str(image.resolve()),
+                "output_folder": str(
+                    (run_folder / "chandra" / "page_002").resolve()
+                ),
+                "prompt_name": "ocr_layout",
+                "prompt_version": "chandra-packaged-ocr-layout-1",
+                "dpi": 200,
+                "max_tokens": 12_384,
+                "temperature": 0,
+                "top_p": 0.1,
+                "priority": "quality_fallback",
+            }
+            (run_folder / "chandra_tasks.jsonl").write_text(
+                json.dumps(task) + "\n", encoding="utf-8"
+            )
+            queue.publish_document(
+                1,
+                run_folder,
+                root / "experiment" / "run_folders.txt",
+                {"cluster": "local", "worker_id": "cpu-1"},
+                published_epoch=90,
+            )
+            queue.mark_production_complete(completed_epoch=101)
+
+            result = queue.fail_open_tasks(
+                "Chandra worker replacement limit exhausted",
+                {"chandra_ocr"},
+            )
+
+            self.assertFalse(result["complete"])
+            self.assertEqual(result["failed_tasks"], 1)
+            self.assertEqual(
+                result["nonterminal_task_type_counts"], {"chart": 1}
+            )
+            final = queue.fail_open_tasks(
+                "Granite worker replacement limit exhausted",
+                {"chart", "photograph"},
+            )
+            self.assertTrue(final["complete"])
+            self.assertEqual(final["failed_tasks"], 2)
 
     def test_empty_queue_waits_for_production_complete(self) -> None:
         """No pictures is terminal only after all CPU producers are done."""
@@ -892,7 +985,7 @@ class GpuTaskQueueTests(unittest.TestCase):
 
         first_pool_submission = coordinator.index(
             "submit_gpu_pool",
-            coordinator.index("GPU_POOL_SUBMISSIONS=0"),
+            coordinator.index("GPU_POOL_SUBMISSIONS="),
         )
         coordination_loop = coordinator.index("while true", coordinator.index("CPU_CLOSED=0"))
         readiness_reconciliation = coordinator.index(
@@ -913,33 +1006,38 @@ class GpuTaskQueueTests(unittest.TestCase):
         self.assertGreater(bounded_submission_call, coordination_loop)
         self.assertLess(queue_publication, cpu_status_publication)
         self.assertIn("GPU_POOL_SUBMISSIONS == 0", coordinator)
-        self.assertIn("cancel_and_settle_jobs '^gpu_worker_'", coordinator)
+        self.assertIn(
+            "cancel_and_settle_jobs '^(gpu_worker_|chandra_worker$)'",
+            coordinator,
+        )
         self.assertIn("'^finalize_batch_'", coordinator)
         cleanup_marker = coordinator.index('cleanup_file="$cleanup_folder/$job_id"')
         exact_cancel = coordinator.index('scancel -M "$cluster" "$job_id"')
         self.assertLess(cleanup_marker, exact_cancel)
         self.assertIn('status_value="expected_cleanup"', gpu_worker)
-        gpu_deadline = coordinator.index("now >= DEADLINE_EPOCH")
-        post_deadline_reconcile = coordinator.index(
-            '"$FINALIZATION_QUEUE_SCRIPT" reconcile', gpu_deadline
-        )
-        finalization_cutoff = coordinator.index(
-            "if cancel_and_settle_jobs \\\n"
-            "            '^finalize_batch_'",
-            post_deadline_reconcile,
-        )
-        self.assertLess(gpu_deadline, post_deadline_reconcile)
-        self.assertLess(post_deadline_reconcile, finalization_cutoff)
-        gpu_settlement = coordinator.index(
-            "DEADLINE_HANDLED == 1 && GPU_WORKERS_STOPPED == 0"
-        )
-        gpu_fail_open = coordinator.index("fail-open-tasks", gpu_settlement)
-        gpu_settlement_block = coordinator[gpu_settlement:gpu_fail_open]
-        self.assertIn("if cancel_and_settle_jobs", gpu_settlement_block)
-        self.assertIn("GPU_WORKERS_STOPPED=1", gpu_settlement_block)
+        requeue_check = coordinator.index("now >= REQUEUE_EPOCH")
+        self.assertGreater(requeue_check, coordination_loop)
+        self.assertIn("checkpoint_and_requeue", coordinator[requeue_check:])
+        self.assertIn('scontrol requeue "$SLURM_JOB_ID"', coordinator)
+        self.assertIn("coordinator_interrupted.json", coordinator)
+        self.assertIn("mark_coordinator_interrupted", coordinator)
+        self.assertIn("ArrayTaskID", coordinator)
+        self.assertIn("submit_completed_gpu_continuations", coordinator)
+        self.assertIn("max_tasks|worker_deadline", coordinator)
+        self.assertIn("gpu_exhaustion_recorded", coordinator)
+        self.assertIn('gpu_jobs_are_live "$model_kind"', coordinator)
+        self.assertIn("--task-type chart --task-type photograph", coordinator)
+        self.assertIn("--task-type chandra_ocr", coordinator)
+        self.assertIn("record_gpu_exhaustion granite initial-submission", coordinator)
+        self.assertIn("MODEL_ENDPOINT=$selected_endpoint", coordinator)
+        self.assertIn("replacement_endpoint", coordinator)
         self.assertIn(
-            "GPU workers could not be confirmed settled", coordinator
+            "generic-job:ubuntu24.04",
+            coordinator,
         )
+        self.assertNotIn("cpu_deadline_missing_producer_status", coordinator)
+        self.assertNotIn("coordinator_gpu_deadline", coordinator)
+        self.assertNotIn("fail-open-documents", coordinator)
         normal_completion = coordinator.index(
             '"$FINALIZATION_QUEUE_ROOT" --complete-only; then'
         )
@@ -949,14 +1047,6 @@ class GpuTaskQueueTests(unittest.TestCase):
         self.assertNotIn("cancel_and_settle_jobs", normal_block)
         self.assertIn(
             "if settle_recorded_jobs '^finalize_batch_'", normal_block
-        )
-        cutoff_block = coordinator[finalization_cutoff:]
-        self.assertLess(
-            cutoff_block.index("cancel_and_settle_jobs"),
-            cutoff_block.index("fail-open-documents"),
-        )
-        self.assertIn(
-            "preserving live claims and skipping the final report", coordinator
         )
         self.assertIn("release-submission", coordinator)
         self.assertIn("write-failure-report", coordinator)

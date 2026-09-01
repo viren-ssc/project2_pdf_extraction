@@ -87,8 +87,9 @@ printf '%s\n' "$INVALID_PDF_NAME" \
   >> "$MANIFEST_ROOT/picture_scale_100_v2_records.txt"
 ```
 
-Submit with a new prefix. The submitter validates all 100 records, distributes
-the 99 valid PDFs round-robin across GPSC5 through GPSC8, and starts a GPSC5
+Submit with a new prefix. The submitter audits every source by content, safely
+recovers all valid PDF members from ZIP containers, distributes the unique
+recoverable PDFs round-robin across GPSC5 through GPSC8, and starts a GPSC5
 coordinator:
 
 ```bash
@@ -109,12 +110,17 @@ the CPU stage is no longer a barrier before Granite processing.
 The default pool and queue settings can be changed for a new experiment:
 
 ```bash
-V100_WORKERS=12 \
-A100_WORKERS=48 \
+V100_WORKERS=2 \
+A100_WORKERS=4 \
 GPU_TASK_MAX_ATTEMPTS=3 \
+GPU_WORKER_REPLACEMENT_LIMIT=3 \
 GPU_CLAIM_LEASE_SECONDS=900 \
 GPU_WORKER_IDLE_SECONDS=30 \
 GPU_WORKER_MAX_TASKS=1000 \
+CPU_MAX_ATTEMPTS=12 \
+CPU_MEMORY_TIERS=7G,14G,28G \
+CPU_WALLTIME_TIERS=01:00:00,02:00:00,04:00:00 \
+CPU_RETRY_BACKOFF_SECONDS=120,600,1800 \
 FINALIZATION_BATCH_SIZE=100 \
 FINALIZATION_MAX_ATTEMPTS=3 \
 FINALIZATION_CLAIM_LEASE_SECONDS=900 \
@@ -136,6 +142,46 @@ written to temporary directories beneath each run's `charts/` folder and
 renamed into place only after validation. The terminal success marker is
 written last. A valid published success takes precedence over an expired
 claim.
+
+Worker submission, replacement, and capacity-continuation limits are tracked
+separately for Granite and Chandra. If one model family exhausts its recovery
+budget, only that family's remaining task types become terminal failures. A
+healthy Granite pool cannot hide stranded Chandra work, and a Chandra worker
+does not prevent Granite chart or photograph recovery.
+
+Input preparation seals `source_audit.jsonl` and `documents.jsonl` before the
+CPU, GPU, and finalization expected counts are initialized. Invalid source
+records are reported and are not replaced. Recovered ZIP payloads stay under
+the ignored experiment root and never modify the shared PDF corpus.
+
+The coordinator owns `cpu-attempt-ledger/`. It reconciles only job IDs recorded
+in the experiment, submits retries in cluster and resource-tier batches, and
+keeps partial failed run folders in the ledger archive. OOM retries use 7, 14,
+and 28 GB. Timeout retries use one, two, and four hours. Infrastructure retries
+rotate through GPSC5, GPSC6, GPSC7, and GPSC8. The coordinator checkpoints and
+requeues itself before its allocation ends instead of creating generic failure
+markers for unfinished work.
+
+Use the scoped status command instead of a user-wide monitoring loop:
+
+```bash
+python scripts/text-extraction/document-routing/final/experiment_status.py \
+  --experiment-root "outputs/scale-manifests/$RUN_PREFIX" \
+  --query-slurm
+```
+
+The report separates input reconciliation, processing completion, strict
+pipeline success, and whether the requested sample size was actually met. It
+also separates Granite charts, Granite photographs, explicit Chandra work,
+automatic shadow selections, and Chandra failure fallback work.
+
+Archive safety defaults are 512 MiB per member, 1 GiB total uncompressed
+content, 1,000 members, and a 100:1 compression ratio. Override the matching
+`MAX_ARCHIVE_*` settings only for a separately reviewed experiment. Chandra
+failure fallback remains disabled until its calibration gate passes. After
+that gate, enable only the failure path with
+`CHANDRA_FAILURE_FALLBACK=enabled`; this does not enable automatic Chandra
+routing. Supply the calibrated service list through `CHANDRA_ENDPOINT_FILE`.
 
 Queue state is divided into bounded document batches:
 

@@ -106,6 +106,15 @@ def extract_response_text(response: dict[str, Any]) -> str:
     return content
 
 
+def response_finish_reason(response: dict[str, Any]) -> str:
+    """Return the server finish reason used to reject truncated generations."""
+
+    try:
+        return str(response["choices"][0].get("finish_reason") or "unknown")
+    except (KeyError, IndexError, TypeError) as error:
+        raise ValueError("Chandra response has no finish reason") from error
+
+
 def process_task(
     task: dict[str, Any],
     trusted_run_roots: set[Path],
@@ -139,6 +148,11 @@ def process_task(
                 timeout_seconds,
             )
             final_text = extract_response_text(response)
+            finish_reason = response_finish_reason(response)
+            if finish_reason not in {"stop", "eos_token"}:
+                raise ValueError(
+                    f"Chandra generation may be truncated: {finish_reason}"
+                )
             parsed_markdown = str(parse_markdown(final_text) or "").strip()
             if not parsed_markdown:
                 raise ValueError("Chandra parsed Markdown is empty")
@@ -148,6 +162,7 @@ def process_task(
                 "status": "repetition" if repeated else "success",
                 "runtime_seconds": round(time.perf_counter() - attempt_started, 4),
                 "raw_response": response,
+                "finish_reason": finish_reason,
             })
             if not repeated:
                 status = "success"
@@ -176,6 +191,11 @@ def process_task(
         "raw_html": final_text,
         "parsed_markdown": parsed_markdown if status == "success" else "",
         "layout_blocks": [],
+        "output_validation": {
+            "nonempty": bool(parsed_markdown) and status == "success",
+            "nonrepetitive": status == "success",
+            "nontruncated": status == "success",
+        },
         "attempts": attempts,
         "runtime_seconds": round(time.perf_counter() - started, 4),
     }

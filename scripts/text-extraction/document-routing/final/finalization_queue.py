@@ -16,7 +16,7 @@ from typing import Any
 from gpu_task_queue import GpuTaskQueue
 
 
-QUEUE_SCHEMA_VERSION = "1.0-document-finalization"
+QUEUE_SCHEMA_VERSION = "1.1-finalization-heartbeats"
 
 
 def epoch_now() -> int:
@@ -87,6 +87,7 @@ class DocumentPaths:
     terminal_record: Path
     submission_claim: Path
     attempts_folder: Path
+    filesystem_lock: Path
 
 
 class FinalizationQueue:
@@ -193,6 +194,7 @@ class FinalizationQueue:
             terminal_record=batch_root / "terminal" / f"{stem}.json",
             submission_claim=batch_root / "submission-claims" / f"{stem}.claim",
             attempts_folder=batch_root / "attempts" / stem,
+            filesystem_lock=batch_root / "filesystem-locks" / f"{stem}.lock",
         )
 
     @staticmethod
@@ -208,6 +210,7 @@ class FinalizationQueue:
             "terminal",
             "submission-claims",
             "attempts",
+            "filesystem-locks",
         ):
             (batch_root / name).mkdir(mode=0o700, exist_ok=True)
 
@@ -379,8 +382,11 @@ class FinalizationQueue:
         if paths.terminal_record.is_file():
             terminal = read_json_object(paths.terminal_record)
 
-            if terminal.get("finalization_command_success"):
+            if terminal.get("finalization_command_success") and terminal.get(
+                "pipeline_complete"
+            ):
                 shutil.rmtree(paths.claim_folder, ignore_errors=True)
+                shutil.rmtree(paths.filesystem_lock, ignore_errors=True)
                 return True
 
         stale = paths.claim_folder.with_name(
@@ -399,12 +405,14 @@ class FinalizationQueue:
             else {"document_index": document_index}
         )
         claim.update({"outcome": "stale_recovered", "recovered_epoch": now_epoch})
+        claim["command_attempt"] = False
         write_json_atomically(
             paths.attempts_folder
             / f"attempt-{int(claim.get('attempt', 0)):04d}-stale-{uuid.uuid4().hex}.json",
             claim,
         )
         shutil.rmtree(stale, ignore_errors=True)
+        shutil.rmtree(paths.filesystem_lock, ignore_errors=True)
 
         if not paths.terminal_record.exists():
             create_marker_directory(paths.pending_marker)
@@ -430,12 +438,18 @@ class FinalizationQueue:
         if not paths.pending_marker.is_dir():
             return None
 
-        attempts = list(paths.attempts_folder.glob("*.json"))
+        attempts = [
+            read_json_object(path)
+            for path in paths.attempts_folder.glob("*.json")
+        ]
+        command_attempts = sum(
+            bool(attempt.get("command_attempt")) for attempt in attempts
+        )
         claim = {
             "schema_version": QUEUE_SCHEMA_VERSION,
             "document_index": document_index,
             "owner_token": uuid.uuid4().hex,
-            "attempt": len(attempts) + 1,
+            "attempt": command_attempts + 1,
             "claimed_epoch": now_epoch,
             "lease_expires_epoch": now_epoch + self.configuration.lease_seconds,
             **worker,
@@ -457,13 +471,70 @@ class FinalizationQueue:
                 raise
 
             shutil.rmtree(paths.pending_marker, ignore_errors=True)
+            if not create_marker_directory(paths.filesystem_lock):
+                raise RuntimeError(
+                    f"Finalization filesystem lock exists: {document_index}"
+                )
+            write_json_atomically(paths.filesystem_lock / "owner.json", claim)
         except Exception:
             shutil.rmtree(paths.claim_folder, ignore_errors=True)
+            shutil.rmtree(paths.filesystem_lock, ignore_errors=True)
             raise
         finally:
             shutil.rmtree(temporary_claim, ignore_errors=True)
 
         return claim
+
+    def refresh_claim(
+        self,
+        claim: dict[str, Any],
+        now_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Renew a finalization lease while retaining filesystem ownership."""
+
+        now_epoch = now_epoch or epoch_now()
+        paths = self.paths(int(claim["document_index"]))
+        if not self._claim_matches(paths, claim):
+            raise RuntimeError("Finalization claim ownership was lost")
+        if not paths.filesystem_lock.is_dir():
+            raise RuntimeError("Finalization filesystem lock was lost")
+        active = read_json_object(paths.claim_record)
+        active["heartbeat_epoch"] = now_epoch
+        active["lease_expires_epoch"] = now_epoch + self.configuration.lease_seconds
+        write_json_atomically(paths.claim_record, active)
+        write_json_atomically(paths.filesystem_lock / "owner.json", active)
+        return active
+
+    def abandon_claim(
+        self,
+        claim: dict[str, Any],
+        reason: str,
+        now_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Release infrastructure-lost work without spending a command attempt."""
+
+        now_epoch = now_epoch or epoch_now()
+        paths = self.paths(int(claim["document_index"]))
+        if not self._claim_matches(paths, claim):
+            raise RuntimeError("Finalization claim ownership was lost")
+        paths.attempts_folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        record = {
+            **claim,
+            "command_attempt": False,
+            "outcome": "infrastructure_failure",
+            "error": reason,
+            "completed_epoch": now_epoch,
+        }
+        write_json_atomically(
+            paths.attempts_folder
+            / f"infrastructure-{now_epoch}-{claim['owner_token']}.json",
+            record,
+        )
+        shutil.rmtree(paths.claim_folder, ignore_errors=True)
+        shutil.rmtree(paths.filesystem_lock, ignore_errors=True)
+        shutil.rmtree(paths.submission_claim, ignore_errors=True)
+        create_marker_directory(paths.pending_marker)
+        return {**record, "terminal_status": "retry_pending"}
 
     def _claim_matches(self, paths: DocumentPaths, claim: dict[str, Any]) -> bool:
         """Verify that a completion record still owns the active claim."""
@@ -492,20 +563,27 @@ class FinalizationQueue:
         if paths.terminal_record.is_file():
             terminal = read_json_object(paths.terminal_record)
 
-            if terminal.get("finalization_command_success"):
+            if terminal.get("finalization_command_success") and terminal.get(
+                "pipeline_complete"
+            ):
                 return terminal
 
         if not self._claim_matches(paths, claim):
             raise RuntimeError(f"Finalization claim ownership was lost: {document_index}")
 
         paths.attempts_folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        effective_success = command_success and pipeline_complete is True
+        effective_error = error
+        if command_success and pipeline_complete is not True and not effective_error:
+            effective_error = "Finalization did not publish pipeline_complete=true"
         attempt = {
             **claim,
+            "command_attempt": True,
             "completed_epoch": now_epoch,
             "command_success": command_success,
             "pipeline_complete": pipeline_complete,
-            "error": error,
-            "outcome": "success" if command_success else "command_failed",
+            "error": effective_error,
+            "outcome": "success" if effective_success else "command_failed",
         }
         write_json_atomically(
             paths.attempts_folder
@@ -513,24 +591,26 @@ class FinalizationQueue:
             attempt,
         )
 
-        if command_success or int(claim["attempt"]) >= self.configuration.max_attempts:
+        if effective_success or int(claim["attempt"]) >= self.configuration.max_attempts:
             task = read_json_object(paths.task_record)
             terminal = {
                 **task,
                 "attempt_count": int(claim["attempt"]),
-                "finalization_command_success": command_success,
+                "finalization_command_success": effective_success,
                 "pipeline_complete": pipeline_complete,
-                "terminal_status": "success" if command_success else "failed",
+                "terminal_status": "success" if effective_success else "failed",
                 "terminal_epoch": now_epoch,
                 "final_cluster": claim.get("cluster"),
                 "final_slurm_job_id": claim.get("slurm_job_id"),
-                "error": error,
+                "error": effective_error,
             }
 
             if paths.terminal_record.is_file():
                 existing = read_json_object(paths.terminal_record)
 
-                if existing.get("finalization_command_success"):
+                if existing.get("finalization_command_success") and existing.get(
+                    "pipeline_complete"
+                ):
                     return existing
 
             write_json_atomically(paths.terminal_record, terminal)
@@ -540,6 +620,7 @@ class FinalizationQueue:
             outcome = {**attempt, "terminal_status": "retry_pending"}
 
         shutil.rmtree(paths.claim_folder, ignore_errors=True)
+        shutil.rmtree(paths.filesystem_lock, ignore_errors=True)
         shutil.rmtree(paths.submission_claim, ignore_errors=True)
         return outcome
 
@@ -687,6 +768,7 @@ class FinalizationQueue:
             write_json_atomically(paths.terminal_record, terminal)
             shutil.rmtree(paths.pending_marker, ignore_errors=True)
             shutil.rmtree(paths.claim_folder, ignore_errors=True)
+            shutil.rmtree(paths.filesystem_lock, ignore_errors=True)
             shutil.rmtree(paths.submission_claim, ignore_errors=True)
             newly_terminal += 1
 
@@ -717,9 +799,17 @@ class FinalizationQueue:
                 document_index = int(pending.name.removesuffix(".pending"))
                 paths = self.paths(document_index)
                 self._recover_submission_claim(paths, now_epoch)
+                attempted_clusters = {
+                    str(attempt.get("cluster"))
+                    for path in paths.attempts_folder.glob("*.json")
+                    if (attempt := read_json_object(path)).get("command_attempt")
+                    and attempt.get("cluster")
+                }
 
-                if paths.terminal_record.exists() or not create_marker_directory(
-                    paths.submission_claim
+                if (
+                    cluster in attempted_clusters
+                    or paths.terminal_record.exists()
+                    or not create_marker_directory(paths.submission_claim)
                 ):
                     continue
 
@@ -929,6 +1019,15 @@ def build_parser() -> argparse.ArgumentParser:
     complete.add_argument("--error")
     complete.add_argument("--outcome-file", type=Path)
 
+    heartbeat = subparsers.add_parser("heartbeat")
+    heartbeat.add_argument("--queue-root", type=Path, required=True)
+    heartbeat.add_argument("--claim-file", type=Path, required=True)
+
+    abandon = subparsers.add_parser("abandon")
+    abandon.add_argument("--queue-root", type=Path, required=True)
+    abandon.add_argument("--claim-file", type=Path, required=True)
+    abandon.add_argument("--reason", required=True)
+
     status = subparsers.add_parser("status")
     status.add_argument("--queue-root", type=Path, required=True)
     status.add_argument("--complete-only", action="store_true")
@@ -1014,6 +1113,12 @@ def main() -> None:
                 )
                 temporary.write_text(outcome_value + "\n", encoding="utf-8")
                 os.replace(temporary, args.outcome_file)
+        elif args.command == "heartbeat":
+            result = queue.refresh_claim(read_json_object(args.claim_file))
+        elif args.command == "abandon":
+            result = queue.abandon_claim(
+                read_json_object(args.claim_file), args.reason
+            )
         elif args.command == "status":
             result = queue.status()
 

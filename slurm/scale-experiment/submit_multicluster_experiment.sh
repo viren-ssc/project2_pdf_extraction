@@ -8,27 +8,39 @@ PDF_ROOT="${PDF_ROOT:?Set PDF_ROOT to the directory containing the PDFs}"
 SOURCE_PDF_LIST="${SOURCE_PDF_LIST:?Set SOURCE_PDF_LIST to the 100-record manifest}"
 RUN_PREFIX="${RUN_PREFIX:-multicluster_100_v1}"
 CPU_CONCURRENCY="${CPU_CONCURRENCY:-25}"
-CPU_CPUS_PER_TASK="${CPU_CPUS_PER_TASK:-2}"
+CPU_CPUS_PER_TASK="${CPU_CPUS_PER_TASK:-1}"
 CPU_MEMORY="${CPU_MEMORY:-7G}"
 FINAL_CONCURRENCY="${FINAL_CONCURRENCY:-25}"
 FINALIZATION_BATCH_SIZE="${FINALIZATION_BATCH_SIZE:-100}"
 FINALIZATION_MAX_ATTEMPTS="${FINALIZATION_MAX_ATTEMPTS:-3}"
 FINALIZATION_CLAIM_LEASE_SECONDS="${FINALIZATION_CLAIM_LEASE_SECONDS:-900}"
 FINALIZATION_SUBMISSION_LEASE_SECONDS="${FINALIZATION_SUBMISSION_LEASE_SECONDS:-3600}"
-V100_WORKERS="${V100_WORKERS:-12}"
-A100_WORKERS="${A100_WORKERS:-48}"
+V100_WORKERS="${V100_WORKERS:-2}"
+A100_WORKERS="${A100_WORKERS:-4}"
 GPU_TASK_MAX_ATTEMPTS="${GPU_TASK_MAX_ATTEMPTS:-3}"
+GPU_WORKER_REPLACEMENT_LIMIT="${GPU_WORKER_REPLACEMENT_LIMIT:-3}"
 GPU_CLAIM_LEASE_SECONDS="${GPU_CLAIM_LEASE_SECONDS:-900}"
 GPU_WORKER_IDLE_SECONDS="${GPU_WORKER_IDLE_SECONDS:-30}"
 GPU_WORKER_MAX_TASKS="${GPU_WORKER_MAX_TASKS:-1000}"
 POLL_SECONDS="${POLL_SECONDS:-30}"
 TIMEOUT_SECONDS="${TIMEOUT_SECONDS:-100800}"
 CHANDRA_ROUTING_MODE="${CHANDRA_ROUTING_MODE:-shadow}"
+CHANDRA_FAILURE_FALLBACK="${CHANDRA_FAILURE_FALLBACK:-disabled}"
 CHANDRA_ENDPOINT_FILE="${CHANDRA_ENDPOINT_FILE:-}"
+CPU_MAX_ATTEMPTS="${CPU_MAX_ATTEMPTS:-12}"
+CPU_MEMORY_TIERS="${CPU_MEMORY_TIERS:-7G,14G,28G}"
+CPU_WALLTIME_TIERS="${CPU_WALLTIME_TIERS:-01:00:00,02:00:00,04:00:00}"
+CPU_RETRY_BACKOFF_SECONDS="${CPU_RETRY_BACKOFF_SECONDS:-120,600,1800}"
+MAX_ARCHIVE_MEMBER_BYTES="${MAX_ARCHIVE_MEMBER_BYTES:-536870912}"
+MAX_ARCHIVE_TOTAL_BYTES="${MAX_ARCHIVE_TOTAL_BYTES:-1073741824}"
+MAX_ARCHIVE_MEMBERS="${MAX_ARCHIVE_MEMBERS:-1000}"
+MAX_ARCHIVE_COMPRESSION_RATIO="${MAX_ARCHIVE_COMPRESSION_RATIO:-100}"
+REQUESTED_SAMPLE_SIZE="${REQUESTED_SAMPLE_SIZE:-1000}"
 
-if [[ "$CHANDRA_ROUTING_MODE" == "enabled" && \
+if [[ ( "$CHANDRA_ROUTING_MODE" == "enabled" || \
+        "$CHANDRA_FAILURE_FALLBACK" == "enabled" ) && \
       ! -f "$CHANDRA_ENDPOINT_FILE" ]]; then
-    echo "Enabled routing requires a readable CHANDRA_ENDPOINT_FILE." >&2
+    echo "Enabled Chandra work requires a readable CHANDRA_ENDPOINT_FILE." >&2
     exit 2
 fi
 
@@ -38,11 +50,12 @@ if [[ ! "$RUN_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
 fi
 
 for setting in CPU_CONCURRENCY CPU_CPUS_PER_TASK FINAL_CONCURRENCY \
-    GPU_TASK_MAX_ATTEMPTS \
+    GPU_TASK_MAX_ATTEMPTS GPU_WORKER_REPLACEMENT_LIMIT CPU_MAX_ATTEMPTS \
     GPU_CLAIM_LEASE_SECONDS GPU_WORKER_IDLE_SECONDS GPU_WORKER_MAX_TASKS \
     FINALIZATION_BATCH_SIZE FINALIZATION_MAX_ATTEMPTS \
     FINALIZATION_CLAIM_LEASE_SECONDS FINALIZATION_SUBMISSION_LEASE_SECONDS \
-    POLL_SECONDS TIMEOUT_SECONDS
+    POLL_SECONDS TIMEOUT_SECONDS MAX_ARCHIVE_MEMBER_BYTES \
+    MAX_ARCHIVE_TOTAL_BYTES MAX_ARCHIVE_MEMBERS REQUESTED_SAMPLE_SIZE
 do
     value="${!setting}"
 
@@ -54,6 +67,22 @@ done
 
 if [[ ! "$CPU_MEMORY" =~ ^[1-9][0-9]*[KMGT]$ ]]; then
     echo "CPU_MEMORY must be a positive SLURM memory value such as 7G." >&2
+    exit 2
+fi
+
+if (( CPU_CPUS_PER_TASK != 1 )); then
+    echo "CPU_CPUS_PER_TASK must remain 1 for the configured retry profiles." >&2
+    exit 2
+fi
+
+if [[ ! "$MAX_ARCHIVE_COMPRESSION_RATIO" =~ ^[1-9][0-9]*([.][0-9]+)?$ ]]; then
+    echo "MAX_ARCHIVE_COMPRESSION_RATIO must be positive." >&2
+    exit 2
+fi
+
+if [[ "$CHANDRA_FAILURE_FALLBACK" != "disabled" && \
+      "$CHANDRA_FAILURE_FALLBACK" != "enabled" ]]; then
+    echo "CHANDRA_FAILURE_FALLBACK must be disabled or enabled." >&2
     exit 2
 fi
 
@@ -78,19 +107,21 @@ if (( TIMEOUT_SECONDS > 100800 )); then
 fi
 
 EXPERIMENT_ROOT="$PROJECT_ROOT/outputs/scale-manifests/$RUN_PREFIX"
-VALID_PDF_LIST="$EXPERIMENT_ROOT/valid_pdf_list.txt"
-INVALID_REPORT="$EXPERIMENT_ROOT/invalid_payloads.tsv"
 IMMUTABLE_SOURCE_LIST="$EXPERIMENT_ROOT/source_pdf_list.txt"
+SOURCE_AUDIT="$EXPERIMENT_ROOT/source_audit.jsonl"
+DOCUMENT_MANIFEST="$EXPERIMENT_ROOT/documents.jsonl"
 RUN_FOLDER_LIST="$EXPERIMENT_ROOT/run_folders.txt"
 INDEX_FOLDER="$EXPERIMENT_ROOT/indices"
 CPU_STATUS_FOLDER="$EXPERIMENT_ROOT/cpu-status"
 CPU_TIMING_FOLDER="$EXPERIMENT_ROOT/cpu-timing"
+CPU_ATTEMPT_LEDGER_ROOT="$EXPERIMENT_ROOT/cpu-attempt-ledger"
 GPU_QUEUE_ROOT="$EXPERIMENT_ROOT/gpu-queue"
 FINALIZATION_QUEUE_ROOT="$EXPERIMENT_ROOT/finalize-queue"
 FINAL_STATUS_FOLDER="$EXPERIMENT_ROOT/final-status"
 FINAL_TIMING_FOLDER="$EXPERIMENT_ROOT/final-timing"
-VALIDATOR="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/validate_pdf_manifest.py"
+PREPARATION_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_prepare_pdf_inputs.sh"
 QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
+CPU_LEDGER_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/cpu_attempt_ledger.py"
 FINALIZATION_QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/finalization_queue.py"
 CPU_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_cpu_array.sh"
 COORDINATOR="$PROJECT_ROOT/slurm/scale-experiment/run_multicluster_coordinator.sh"
@@ -108,35 +139,25 @@ fi
 mkdir -m 700 "$INDEX_FOLDER" "$CPU_STATUS_FOLDER" "$CPU_TIMING_FOLDER" \
     "$FINAL_STATUS_FOLDER" "$FINAL_TIMING_FOLDER"
 
-python3 - "$EXPERIMENT_ROOT/resource_configuration.json" \
-    "$CPU_CPUS_PER_TASK" "$CPU_MEMORY" "$CPU_CONCURRENCY" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-configuration = {
-    "cpu_cpus_per_pdf": int(sys.argv[2]),
-    "cpu_memory_per_pdf": sys.argv[3],
-    "cpu_array_concurrency_per_cluster": int(sys.argv[4]),
-}
-path.write_text(
-    json.dumps(configuration, ensure_ascii=False, indent=2) + "\n",
-    encoding="utf-8",
-)
-PY
-chmod 0400 "$EXPERIMENT_ROOT/resource_configuration.json"
-
 cp -- "$SOURCE_PDF_LIST" "$IMMUTABLE_SOURCE_LIST"
+ORIGINAL_RECORDS="$(awk 'END {print NR + 0}' "$IMMUTABLE_SOURCE_LIST")"
 
-python3 "$VALIDATOR" \
-    --input-list "$IMMUTABLE_SOURCE_LIST" \
-    --pdf-root "$PDF_ROOT" \
-    --valid-list "$VALID_PDF_LIST" \
-    --invalid-report "$INVALID_REPORT"
+preparation_export="PROJECT_ROOT=$PROJECT_ROOT,SOURCE_PDF_LIST=$IMMUTABLE_SOURCE_LIST,PDF_ROOT=$PDF_ROOT,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,MAX_ARCHIVE_MEMBER_BYTES=$MAX_ARCHIVE_MEMBER_BYTES,MAX_ARCHIVE_TOTAL_BYTES=$MAX_ARCHIVE_TOTAL_BYTES,MAX_ARCHIVE_MEMBERS=$MAX_ARCHIVE_MEMBERS,MAX_ARCHIVE_COMPRESSION_RATIO=$MAX_ARCHIVE_COMPRESSION_RATIO,HOME=$HOME,PATH=$PATH"
+if ! preparation_submission="$(sbatch --parsable --wait \
+    --clusters=gpsc5 \
+    --export="$preparation_export" \
+    "$PREPARATION_SCRIPT")"; then
+    echo "Input preparation failed; no processing jobs were submitted." >&2
+    exit 1
+fi
+preparation_job="${preparation_submission%%;*}"
 
-ORIGINAL_RECORDS="$(awk 'NF {count += 1} END {print count + 0}' "$IMMUTABLE_SOURCE_LIST")"
-NUM_PDFS="$(awk 'NF {count += 1} END {print count + 0}' "$VALID_PDF_LIST")"
+if [[ ! -f "$EXPERIMENT_ROOT/input_preparation_sealed" ]]; then
+    echo "Input preparation ended without sealing its manifests." >&2
+    exit 1
+fi
+
+NUM_PDFS="$(awk 'NF {count += 1} END {print count + 0}' "$DOCUMENT_MANIFEST")"
 
 if (( NUM_PDFS == 0 )); then
     echo "No valid PDFs are available." >&2
@@ -149,14 +170,12 @@ do
 done
 
 sample_number=0
-while IFS= read -r pdf_name
+while IFS= read -r document_json
 do
-    [[ -n "$pdf_name" ]] || continue
+    [[ -n "$document_json" ]] || continue
     sample_number=$((sample_number + 1))
-    pdf_stem="${pdf_name%.*}"
-    safe_stem="$(printf '%s' "$pdf_stem" | tr -cs '[:alnum:]_-' '_' | sed 's/^_*//; s/_*$//')"
-    safe_stem="${safe_stem:-pdf}"
-    run_name="$(printf '%s_%06d_%s' "$RUN_PREFIX" "$sample_number" "$safe_stem")"
+    document_id="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["document_id"])' "$document_json")"
+    run_name="$(printf '%s_%06d_%s' "$RUN_PREFIX" "$sample_number" "${document_id:0:16}")"
     run_folder="$PROJECT_ROOT/outputs/final/$run_name"
 
     if [[ -e "$run_folder" ]]; then
@@ -167,10 +186,62 @@ do
     printf '%s\n' "$run_folder" >> "$RUN_FOLDER_LIST"
     cluster="${CLUSTERS[$(((sample_number - 1) % ${#CLUSTERS[@]}))]}"
     printf '%s\n' "$((sample_number - 1))" >> "$INDEX_FOLDER/$cluster.txt"
-done < "$VALID_PDF_LIST"
+done < "$DOCUMENT_MANIFEST"
 
-chmod 0400 "$IMMUTABLE_SOURCE_LIST" "$VALID_PDF_LIST" "$INVALID_REPORT" \
+chmod 0400 "$IMMUTABLE_SOURCE_LIST" "$SOURCE_AUDIT" "$DOCUMENT_MANIFEST" \
     "$RUN_FOLDER_LIST" "$INDEX_FOLDER"/*.txt
+
+python3 - "$EXPERIMENT_ROOT/resource_configuration.json" <<PY
+import json
+from pathlib import Path
+
+configuration = {
+    "schema_version": "scale-recovery-1.0",
+    "requested_sample_size": $REQUESTED_SAMPLE_SIZE,
+    "original_source_records": $ORIGINAL_RECORDS,
+    "unique_recoverable_documents": $NUM_PDFS,
+    "requested_sample_size_met": $NUM_PDFS == $REQUESTED_SAMPLE_SIZE,
+    "input_limits": {
+        "max_member_bytes": $MAX_ARCHIVE_MEMBER_BYTES,
+        "max_total_uncompressed_bytes": $MAX_ARCHIVE_TOTAL_BYTES,
+        "max_members": $MAX_ARCHIVE_MEMBERS,
+        "max_compression_ratio": float("$MAX_ARCHIVE_COMPRESSION_RATIO"),
+    },
+    "cpu": {
+        "cpus_per_pdf": $CPU_CPUS_PER_TASK,
+        "initial_memory": "$CPU_MEMORY",
+        "memory_tiers": "$CPU_MEMORY_TIERS".split(","),
+        "walltime_tiers": "$CPU_WALLTIME_TIERS".split(","),
+        "retry_backoff_seconds": [int(value) for value in "$CPU_RETRY_BACKOFF_SECONDS".split(",")],
+        "max_attempts": $CPU_MAX_ATTEMPTS,
+        "array_concurrency_per_cluster": $CPU_CONCURRENCY,
+    },
+    "gpu": {
+        "v100_workers": $V100_WORKERS,
+        "a100_workers": $A100_WORKERS,
+        "task_max_attempts": $GPU_TASK_MAX_ATTEMPTS,
+        "worker_replacement_limit": $GPU_WORKER_REPLACEMENT_LIMIT,
+    },
+    "finalization": {"max_command_attempts": $FINALIZATION_MAX_ATTEMPTS},
+    "chandra_routing_mode": "$CHANDRA_ROUTING_MODE",
+    "chandra_failure_fallback": "$CHANDRA_FAILURE_FALLBACK",
+}
+Path("$EXPERIMENT_ROOT/resource_configuration.json").write_text(
+    json.dumps(configuration, ensure_ascii=False, indent=2) + "\n",
+    encoding="utf-8",
+)
+PY
+chmod 0400 "$EXPERIMENT_ROOT/resource_configuration.json"
+
+python3 "$CPU_LEDGER_SCRIPT" initialize \
+    --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+    --documents-jsonl "$DOCUMENT_MANIFEST" \
+    --run-folder-list "$RUN_FOLDER_LIST" \
+    --max-attempts "$CPU_MAX_ATTEMPTS" \
+    --memory-tiers "$CPU_MEMORY_TIERS" \
+    --walltime-tiers "$CPU_WALLTIME_TIERS" \
+    --backoffs "$CPU_RETRY_BACKOFF_SECONDS" \
+    --chandra-failure-fallback "$CHANDRA_FAILURE_FALLBACK" > /dev/null
 
 python3 "$QUEUE_SCRIPT" initialize \
     --queue-root "$GPU_QUEUE_ROOT" \
@@ -190,9 +261,10 @@ python3 "$FINALIZATION_QUEUE_SCRIPT" initialize \
     --lease-seconds "$FINALIZATION_CLAIM_LEASE_SECONDS" \
     --submission-lease-seconds "$FINALIZATION_SUBMISSION_LEASE_SECONDS"
 
-for export_value in "$PROJECT_ROOT" "$PDF_ROOT" "$VALID_PDF_LIST" \
+for export_value in "$PROJECT_ROOT" "$DOCUMENT_MANIFEST" \
     "$RUN_PREFIX" "$EXPERIMENT_ROOT" "$RUN_FOLDER_LIST" \
     "$CPU_TIMING_FOLDER" "$GPU_QUEUE_ROOT" "$FINALIZATION_QUEUE_ROOT" \
+    "$CPU_ATTEMPT_LEDGER_ROOT" \
     "$HOME" "$PATH"
 do
     if [[ "$export_value" == *','* || "$export_value" == *$'\n'* ]]; then
@@ -201,16 +273,22 @@ do
     fi
 done
 
-COMMON_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,PDF_ROOT=$PDF_ROOT,PDF_LIST=$VALID_PDF_LIST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,HOME=$HOME,PATH=$PATH"
+COMMON_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,CHANDRA_FAILURE_FALLBACK=$CHANDRA_FAILURE_FALLBACK,HOME=$HOME,PATH=$PATH"
 JOB_FILE="$EXPERIMENT_ROOT/job_ids.tsv"
 SUBMITTED_EPOCH="$(date +%s)"
 printf 'stage\tcluster\tjob_id\n' > "$JOB_FILE"
+printf 'input_preparation\tgpsc5\t%s\n' "$preparation_job" >> "$JOB_FILE"
 
 for cluster in "${CLUSTERS[@]}"
 do
     index_list="$INDEX_FOLDER/$cluster.txt"
     task_count="$(awk 'NF {count += 1} END {print count + 0}' "$index_list")"
     (( task_count > 0 )) || continue
+    python3 "$CPU_LEDGER_SCRIPT" record-initial-submission \
+        --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+        --index-list "$index_list" \
+        --cluster "$cluster" \
+        --job-id submission-pending > /dev/null
     if submission="$(sbatch --parsable \
         --clusters="$cluster" \
         --job-name="pdf-scale-cpu-$cluster" \
@@ -229,20 +307,24 @@ do
         fi
 
         printf 'cpu\t%s\t%s\n' "$cluster" "$job_id" >> "$JOB_FILE"
+        python3 "$CPU_LEDGER_SCRIPT" record-initial-submission \
+            --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+            --index-list "$index_list" \
+            --cluster "$cluster" \
+            --job-id "$job_id" > /dev/null
         echo "CPU array on $cluster: $job_id ($task_count PDFs)"
     else
-        echo "CPU submission failed on $cluster; marking its PDFs failed." >&2
+        echo "CPU submission failed on $cluster; recording retryable attempts." >&2
         printf 'cpu_submit_failed\t%s\t-\n' "$cluster" >> "$JOB_FILE"
-
-        while IFS= read -r global_index
-        do
-            printf 'failed\n' > "$(printf '%s/%06d.status' \
-                "$CPU_STATUS_FOLDER" "$((global_index + 1))")"
-        done < "$index_list"
+        python3 "$CPU_LEDGER_SCRIPT" record-submission-failure \
+            --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+            --index-list "$index_list" \
+            --cluster "$cluster" \
+            --error "Initial CPU array submission failed"
     fi
 done
 
-COORDINATOR_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,RUN_PREFIX=$RUN_PREFIX,NUM_PDFS=$NUM_PDFS,ORIGINAL_RECORDS=$ORIGINAL_RECORDS,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,INDEX_FOLDER=$INDEX_FOLDER,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,FINALIZATION_QUEUE_ROOT=$FINALIZATION_QUEUE_ROOT,FINAL_STATUS_FOLDER=$FINAL_STATUS_FOLDER,FINAL_TIMING_FOLDER=$FINAL_TIMING_FOLDER,V100_WORKERS=$V100_WORKERS,A100_WORKERS=$A100_WORKERS,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,FINAL_CONCURRENCY=$FINAL_CONCURRENCY,FINALIZATION_BATCH_SIZE=$FINALIZATION_BATCH_SIZE,POLL_SECONDS=$POLL_SECONDS,TIMEOUT_SECONDS=$TIMEOUT_SECONDS,SUBMITTED_EPOCH=$SUBMITTED_EPOCH,JOB_FILE=$JOB_FILE,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,CHANDRA_ENDPOINT_FILE=$CHANDRA_ENDPOINT_FILE,HOME=$HOME,PATH=$PATH"
+COORDINATOR_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,RUN_PREFIX=$RUN_PREFIX,NUM_PDFS=$NUM_PDFS,ORIGINAL_RECORDS=$ORIGINAL_RECORDS,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,INDEX_FOLDER=$INDEX_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_CONCURRENCY=$CPU_CONCURRENCY,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,FINALIZATION_QUEUE_ROOT=$FINALIZATION_QUEUE_ROOT,FINAL_STATUS_FOLDER=$FINAL_STATUS_FOLDER,FINAL_TIMING_FOLDER=$FINAL_TIMING_FOLDER,V100_WORKERS=$V100_WORKERS,A100_WORKERS=$A100_WORKERS,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,GPU_WORKER_REPLACEMENT_LIMIT=$GPU_WORKER_REPLACEMENT_LIMIT,FINAL_CONCURRENCY=$FINAL_CONCURRENCY,FINALIZATION_BATCH_SIZE=$FINALIZATION_BATCH_SIZE,POLL_SECONDS=$POLL_SECONDS,TIMEOUT_SECONDS=$TIMEOUT_SECONDS,SUBMITTED_EPOCH=$SUBMITTED_EPOCH,JOB_FILE=$JOB_FILE,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,CHANDRA_FAILURE_FALLBACK=$CHANDRA_FAILURE_FALLBACK,CHANDRA_ENDPOINT_FILE=$CHANDRA_ENDPOINT_FILE,HOME=$HOME,PATH=$PATH"
 if ! coordinator_submission="$(sbatch --parsable \
     --clusters=gpsc5 \
     --export="$COORDINATOR_EXPORT" \
@@ -271,7 +353,8 @@ mv -- "$job_file_ready" "$EXPERIMENT_ROOT/job_ids_ready"
 
 echo "Multi-cluster experiment submitted."
 echo "Original records: $ORIGINAL_RECORDS"
-echo "Valid PDFs:      $NUM_PDFS"
+echo "Recoverable PDFs: $NUM_PDFS"
+echo "Requested sample met: $([[ $NUM_PDFS -eq $REQUESTED_SAMPLE_SIZE ]] && echo true || echo false)"
 echo "Coordinator:     $coordinator_job on gpsc5"
 echo "GPU workers:     $V100_WORKERS V100, $A100_WORKERS A100"
 echo "CPU per PDF:     $CPU_CPUS_PER_TASK CPU, $CPU_MEMORY memory"

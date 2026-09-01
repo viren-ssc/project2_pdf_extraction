@@ -1,0 +1,490 @@
+"""Tests for durable CPU attempts and bounded cause-aware retries."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import unittest
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from unittest import mock
+
+
+SCRIPT_FOLDER = Path(__file__).resolve().parent
+if str(SCRIPT_FOLDER) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_FOLDER))
+
+import cpu_attempt_ledger as LEDGER  # noqa: E402
+
+
+@contextmanager
+def test_directory():
+    root = SCRIPT_FOLDER / f".cpu-ledger-test-{uuid.uuid4().hex}"
+    root.mkdir()
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+class CpuAttemptLedgerTests(unittest.TestCase):
+    def make_ledger(
+        self,
+        root: Path,
+        *,
+        fallback: bool = False,
+        max_attempts: int = 12,
+        document_count: int = 1,
+    ) -> LEDGER.CpuAttemptLedger:
+        documents = root / "documents.jsonl"
+        runs = root / "runs.txt"
+        document_rows = []
+        run_rows = []
+        for index in range(1, document_count + 1):
+            document_id = f"doc-{index}"
+            source = root / f"{document_id}.pdf"
+            source.write_bytes(b"%PDF-test")
+            run = root / f"run-{index}"
+            document_rows.append({
+                "document_id": document_id,
+                "sha256": f"hash-{index}",
+                "effective_path": str(source),
+            })
+            run_rows.append(str(run))
+        documents.write_text(
+            "".join(json.dumps(row) + "\n" for row in document_rows),
+            encoding="utf-8",
+        )
+        runs.write_text("\n".join(run_rows) + "\n", encoding="utf-8")
+        return LEDGER.CpuAttemptLedger.initialize(
+            root / "ledger",
+            documents,
+            runs,
+            LEDGER.RetryConfiguration(
+                max_attempts=max_attempts,
+                backoff_seconds=(0, 0, 0),
+                chandra_failure_fallback=fallback,
+            ),
+        )
+
+    def fail_attempt(
+        self,
+        ledger: LEDGER.CpuAttemptLedger,
+        cause: str,
+        cluster: str = "gpsc5",
+        attempt_job: str = "1",
+    ) -> dict[str, object]:
+        ledger.begin_attempt("doc-1", cluster, attempt_job, "0", started_epoch=100)
+        return ledger.complete_attempt(
+            "doc-1",
+            success=False,
+            state="FAILED",
+            exit_code="1:0",
+            error=cause,
+            failure_cause=cause,
+            ended_epoch=101,
+            allocation_terminal_confirmed=True,
+        )["document"]
+
+    def test_scheduler_failure_classification(self) -> None:
+        cases = {
+            ("NODE_FAIL", "1:0", ""): "node_failure",
+            ("OUT_OF_MEMORY", "0:125", ""): "out_of_memory",
+            ("TIMEOUT", "0:0", ""): "timeout",
+            ("FAILED", "1:0", "stale file handle"): "transient_environment",
+            ("FAILED", "1:0", "Docling conversion failed"): "extraction_error",
+            ("FAILED", "1:0", "invalid PDF"): "invalid_input",
+        }
+        for values, expected in cases.items():
+            with self.subTest(values=values):
+                self.assertEqual(LEDGER.classify_failure(*values), expected)
+
+    def test_node_failure_rotates_cluster_without_escalating_resources(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            document = self.fail_attempt(ledger, "node_failure")
+
+            self.assertEqual(document["status"], "retry_pending")
+            self.assertEqual(document["next_cluster"], "gpsc6")
+            self.assertEqual(document["resource_profile"]["memory_gb"], 7)
+
+    def test_oom_and_timeout_escalate_only_their_resource(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            document = self.fail_attempt(ledger, "out_of_memory")
+            self.assertEqual(document["resource_profile"]["memory_gb"], 14)
+            self.assertEqual(document["resource_profile"]["walltime_seconds"], 3600)
+
+            document = self.fail_attempt(ledger, "timeout", "gpsc6", "2")
+            self.assertEqual(document["resource_profile"]["memory_gb"], 14)
+            self.assertEqual(document["resource_profile"]["walltime_seconds"], 7200)
+
+    def test_environment_failure_requires_preflight_and_three_clusters(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            first = self.fail_attempt(ledger, "transient_environment", "gpsc5", "1")
+            self.assertTrue(first["dependency_preflight_required"])
+            self.assertFalse(first["terminal"])
+            self.fail_attempt(ledger, "transient_environment", "gpsc6", "2")
+            third = self.fail_attempt(ledger, "transient_environment", "gpsc7", "3")
+            self.assertTrue(third["terminal"])
+            self.assertEqual(third["status"], "failed")
+
+    def test_environment_cluster_budget_ignores_other_failure_causes(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            self.fail_attempt(ledger, "node_failure", "gpsc5", "1")
+            self.fail_attempt(ledger, "node_failure", "gpsc6", "2")
+            document = self.fail_attempt(
+                ledger, "transient_environment", "gpsc7", "3"
+            )
+
+            self.assertFalse(document["terminal"])
+            self.assertEqual(document["status"], "retry_pending")
+
+    def test_two_application_failures_route_to_explicit_fallback(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, fallback=True)
+            first = self.fail_attempt(ledger, "extraction_error", "gpsc5", "1")
+            self.assertTrue(first["clean_docling_retry"])
+            second = self.fail_attempt(ledger, "extraction_error", "gpsc6", "2")
+            self.assertEqual(second["status"], "chandra_fallback_pending")
+            self.assertEqual(second["fallback_type"], "chandra_failure")
+            self.assertFalse(second["terminal"])
+
+    def test_fallback_is_planned_and_only_terminal_after_gpu_validation(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, fallback=True)
+            self.fail_attempt(ledger, "extraction_error", "gpsc5", "1")
+            self.fail_attempt(ledger, "extraction_error", "gpsc6", "2")
+            batch = ledger.plan_fallback_batch(now_epoch=500)
+            self.assertIsNotNone(batch)
+            assert batch is not None
+            self.assertEqual(
+                Path(batch["index_path"]).read_text(encoding="utf-8"), "0\n"
+            )
+            ledger.record_fallback_submission(
+                batch["reservation_id"], True, "3", now_epoch=501
+            )
+            ledger.begin_attempt("doc-1", batch["cluster"], "3", "0", started_epoch=502)
+            prepared = ledger.complete_fallback_preparation(
+                "doc-1", True, now_epoch=503
+            )["document"]
+            self.assertFalse(prepared["terminal"])
+
+            queue = root / "queue"
+            (queue / "producers").mkdir(parents=True)
+            (queue / "queue_metadata.json").write_text(
+                json.dumps({"batch_documents": 50}), encoding="utf-8"
+            )
+            (queue / "producers" / "000001.json").write_text(
+                json.dumps({
+                    "status": "success",
+                    "task_count": 0,
+                    "task_ids": [],
+                }),
+                encoding="utf-8",
+            )
+            (root / "run-1").mkdir()
+            (root / "run-1" / "routing_manifest.json").write_text(
+                json.dumps({
+                    "fallback_type": "chandra_failure",
+                    "chandra_task_count": 0,
+                }),
+                encoding="utf-8",
+            )
+            result = ledger.reconcile_fallback_results(queue)
+            self.assertEqual(result, {"completed": 1, "failed": 0})
+            self.assertTrue(ledger.documents()[0]["terminal"])
+            self.assertEqual(
+                ledger.documents()[0]["extraction_method"],
+                "chandra_failure_fallback",
+            )
+
+    def test_started_fallback_preparation_failure_is_retryable(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, fallback=True)
+            self.fail_attempt(ledger, "extraction_error", "gpsc5", "1")
+            self.fail_attempt(ledger, "extraction_error", "gpsc6", "2")
+            batch = ledger.plan_fallback_batch(now_epoch=500)
+            assert batch is not None
+            ledger.record_fallback_submission(
+                batch["reservation_id"], True, "3", now_epoch=501
+            )
+            ledger.begin_attempt(
+                "doc-1", batch["cluster"], "3", "0", started_epoch=502
+            )
+
+            document = ledger.complete_fallback_preparation(
+                "doc-1", False, "render failed", now_epoch=503
+            )["document"]
+
+            self.assertFalse(document["terminal"])
+            self.assertEqual(document["status"], "chandra_fallback_pending")
+            self.assertEqual(document["attempt_count"], 3)
+
+    def test_completed_fallback_without_marker_reconciles_as_gpu_pending(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, fallback=True)
+            self.fail_attempt(ledger, "extraction_error", "gpsc5", "1")
+            self.fail_attempt(ledger, "extraction_error", "gpsc6", "2")
+            batch = ledger.plan_fallback_batch(now_epoch=500)
+            assert batch is not None
+            ledger.record_fallback_submission(
+                batch["reservation_id"], True, "3", now_epoch=501
+            )
+            ledger.begin_attempt(
+                "doc-1", batch["cluster"], "3", "0", started_epoch=502
+            )
+            run = root / "run-1"
+            run.mkdir()
+            (run / "routing_manifest.json").write_text(
+                json.dumps({
+                    "page_count": 1,
+                    "source_pdf": str(root / "doc-1.pdf"),
+                    "pages": [{"page_number": 1}],
+                }),
+                encoding="utf-8",
+            )
+            (run / "document.json").write_text(
+                json.dumps({"pages": {"1": {}}}), encoding="utf-8"
+            )
+            (run / "document.md").write_text("pending", encoding="utf-8")
+            (run / "picture_tasks.jsonl").write_text("", encoding="utf-8")
+            (run / "chandra_tasks.jsonl").write_text("", encoding="utf-8")
+            records = [{
+                "JobIDRaw": "3001",
+                "ArrayTaskID": "0",
+                "State": "COMPLETED",
+                "Reason": "None",
+                "ExitCode": "0:0",
+                "MaxRSS": "1G",
+            }]
+
+            result = ledger.reconcile_allocation_records(
+                records, [0], batch["cluster"], "3", now_epoch=503
+            )
+            document = ledger.documents()[0]
+
+            self.assertEqual(result, {"reconciled": 1, "skipped": 0})
+            self.assertFalse(document["terminal"])
+            self.assertEqual(document["status"], "chandra_fallback_queued")
+
+    def test_hard_attempt_limit_is_terminal(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, max_attempts=2)
+            self.fail_attempt(ledger, "node_failure", "gpsc5", "1")
+            document = self.fail_attempt(ledger, "node_failure", "gpsc6", "2")
+            self.assertTrue(document["terminal"])
+            self.assertEqual(document["attempt_count"], 2)
+
+    def test_initial_submission_sets_exact_scheduler_provenance(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            index_path = root / "initial-indices.txt"
+            index_path.write_text("0\n", encoding="utf-8")
+
+            result = ledger.record_initial_submission(
+                index_path, "gpsc5", "8515000", now_epoch=90
+            )
+            ledger.begin_attempt(
+                "doc-1", "gpsc5", "8515703", "0", started_epoch=100
+            )
+            attempt = LEDGER.read_json(
+                ledger.root / "attempts" / "doc-1" / "attempt-0001.json"
+            )
+
+            self.assertEqual(result, {"recorded": 1})
+            self.assertEqual(attempt["scheduled_epoch"], 90)
+            self.assertEqual(attempt["slurm_allocation_id"], "8515703")
+
+    def test_missing_worker_marker_can_be_reconciled_as_node_failure(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            result = ledger.record_unstarted_failure(
+                "doc-1",
+                "node_failure",
+                cluster="gpsc7",
+                slurm_job_id="8515703",
+                array_index="0",
+                state="NODE_FAIL",
+                exit_code="1:0",
+                now_epoch=100,
+            )
+            self.assertEqual(result["attempt"]["failure_cause"], "node_failure")
+            self.assertEqual(result["document"]["status"], "retry_pending")
+
+    def test_synchronized_node_fail_rows_reconcile_each_document_once(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, document_count=2)
+            records = [
+                {
+                    "JobIDRaw": "8515703",
+                    "ArrayTaskID": str(index),
+                    "State": "NODE_FAIL",
+                    "Reason": "None",
+                    "ExitCode": "1:0",
+                    "MaxRSS": "",
+                }
+                for index in range(2)
+            ]
+
+            first = ledger.reconcile_allocation_records(
+                records, [0, 1], "gpsc7", "8515066", now_epoch=100
+            )
+            second = ledger.reconcile_allocation_records(
+                records, [0, 1], "gpsc7", "8515066", now_epoch=101
+            )
+
+            self.assertEqual(first, {"reconciled": 2, "skipped": 0})
+            self.assertEqual(second, {"reconciled": 0, "skipped": 2})
+            self.assertEqual(
+                ledger.status()["failure_categories"], {"node_failure": 2}
+            )
+
+    def test_complete_partial_output_is_recovered_before_retry(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            run = root / "run-1"
+            run.mkdir()
+            (run / "routing_manifest.json").write_text(
+                json.dumps({
+                    "page_count": 1,
+                    "source_pdf": str(root / "doc-1.pdf"),
+                    "pages": [{"page_number": 1}],
+                }),
+                encoding="utf-8",
+            )
+            (run / "document.json").write_text(
+                json.dumps({"pages": {"1": {}}}), encoding="utf-8"
+            )
+            (run / "document.md").write_text("content", encoding="utf-8")
+            (run / "picture_tasks.jsonl").write_text("", encoding="utf-8")
+            (run / "chandra_tasks.jsonl").write_text("", encoding="utf-8")
+            ledger.begin_attempt("doc-1", "gpsc5", "1", "0", started_epoch=100)
+            result = ledger.complete_attempt(
+                "doc-1",
+                success=False,
+                state="NODE_FAIL",
+                exit_code="1:0",
+                failure_cause="node_failure",
+                ended_epoch=101,
+            )
+            self.assertEqual(result["attempt"]["outcome"], "recovered_success")
+            self.assertTrue(result["document"]["terminal"])
+
+    def test_incomplete_partial_output_is_archived_not_deleted(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            run = root / "run-1"
+            run.mkdir()
+            (run / "partial.txt").write_text("keep", encoding="utf-8")
+            ledger.begin_attempt("doc-1", "gpsc5", "1", "0", started_epoch=100)
+
+            with self.assertRaisesRegex(RuntimeError, "terminal"):
+                ledger.archive_partial_run("doc-1", False, now_epoch=101)
+            result = ledger.archive_partial_run("doc-1", True, now_epoch=101)
+
+            archive = Path(str(result["archive_path"]))
+            self.assertFalse(run.exists())
+            self.assertEqual((archive / "partial.txt").read_text(encoding="utf-8"), "keep")
+
+    def test_retry_plans_batch_documents_by_cluster_and_resource(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, document_count=2)
+            self.fail_attempt(ledger, "out_of_memory", "gpsc5", "1")
+            ledger.begin_attempt("doc-2", "gpsc5", "1", "1", started_epoch=100)
+            ledger.complete_attempt(
+                "doc-2",
+                success=False,
+                state="OUT_OF_MEMORY",
+                exit_code="0:125",
+                failure_cause="out_of_memory",
+                ended_epoch=101,
+                allocation_terminal_confirmed=True,
+            )
+
+            batches = ledger.plan_retry_batches(now_epoch=102)
+
+            self.assertEqual(len(batches), 1)
+            self.assertEqual(batches[0]["cluster"], "gpsc6")
+            self.assertEqual(batches[0]["memory_gb"], 14)
+            self.assertEqual(batches[0]["document_indices"], [1, 2])
+            self.assertEqual(
+                Path(batches[0]["index_path"]).read_text(encoding="utf-8"),
+                "0\n1\n",
+            )
+
+    def test_retry_waits_for_exact_allocation_terminal_confirmation(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            ledger.begin_attempt(
+                "doc-1", "gpsc5", "8515703", "0", started_epoch=100
+            )
+            ledger.complete_attempt(
+                "doc-1",
+                success=False,
+                state="FAILED",
+                exit_code="1:0",
+                failure_cause="node_failure",
+                ended_epoch=101,
+            )
+
+            self.assertEqual(ledger.plan_retry_batches(now_epoch=102), [])
+            ledger.reconcile_allocation_records(
+                [{
+                    "JobIDRaw": "8515703",
+                    "ArrayTaskID": "0",
+                    "State": "COMPLETED",
+                    "Reason": "None",
+                    "ExitCode": "0:0",
+                }],
+                [0],
+                "gpsc5",
+                "8515066",
+                now_epoch=103,
+            )
+
+            batches = ledger.plan_retry_batches(now_epoch=104)
+            self.assertEqual(len(batches), 1)
+            self.assertEqual(batches[0]["cluster"], "gpsc6")
+
+    def test_retry_submission_failure_returns_documents_to_bounded_policy(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            self.fail_attempt(ledger, "node_failure", "gpsc5", "1")
+            batch = ledger.plan_retry_batches(now_epoch=102)[0]
+
+            ledger.record_retry_submission(
+                batch["reservation_id"],
+                False,
+                error="sbatch rejected request",
+                now_epoch=103,
+            )
+            document = ledger.documents()[0]
+
+            self.assertEqual(document["failure_cause"], "submission_failure")
+            self.assertEqual(document["attempt_count"], 2)
+            self.assertEqual(document["status"], "retry_pending")
+
+    def test_restart_reads_identical_durable_status(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            self.fail_attempt(ledger, "node_failure")
+            before = ledger.status()
+            reopened = LEDGER.CpuAttemptLedger.open(root / "ledger")
+            self.assertEqual(reopened.status(), before)
+
+    def test_document_lock_rejects_duplicate_coordinator_action(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            with LEDGER.document_lock(ledger.root, "doc-1"):
+                with self.assertRaisesRegex(RuntimeError, "already locked"):
+                    with LEDGER.document_lock(ledger.root, "doc-1"):
+                        pass
+
+
+if __name__ == "__main__":
+    unittest.main()

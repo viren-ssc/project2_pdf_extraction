@@ -13,7 +13,7 @@
 #SBATCH --mem=7G
 #SBATCH --gres=gpu:1
 #SBATCH --no-requeue
-#SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04_nvidia_580"
+#SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
 
 set -euo pipefail
 

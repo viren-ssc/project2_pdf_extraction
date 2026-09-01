@@ -79,6 +79,38 @@ class OcrRoutingTests(unittest.TestCase):
         )
         self.assertTrue(decision["submit"])
 
+    def test_routing_decision_preserves_scan_candidate_input(self) -> None:
+        decision = ROUTING.route_page(
+            ROUTING.compute_quality_features("short"),
+            mode="shadow",
+            is_scan_candidate=True,
+        )
+        self.assertTrue(decision["is_scan_candidate"])
+        self.assertEqual(decision["schema_version"], "chandra-routing-1.1")
+
+    def test_clipped_coverage_is_page_local(self) -> None:
+        first_page_boxes = [
+            {"left": -10, "top": 10, "right": 60, "bottom": 60}
+        ]
+        second_page_boxes = [
+            {"left": 0, "top": 0, "right": 100, "bottom": 100}
+        ]
+
+        first = PIPELINE.clipped_box_coverage(first_page_boxes, 100, 100)
+        second = PIPELINE.clipped_box_coverage(second_page_boxes, 100, 100)
+
+        self.assertEqual(first, 0.3)
+        self.assertEqual(second, 1.0)
+        self.assertNotEqual(first, second)
+
+    def test_coverage_accepts_bottom_left_docling_coordinates(self) -> None:
+        coverage = PIPELINE.clipped_box_coverage(
+            [{"left": 10, "top": 90, "right": 60, "bottom": 40}],
+            100,
+            100,
+        )
+        self.assertEqual(coverage, 0.25)
+
     def test_task_validation_rejects_path_escape(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
@@ -176,7 +208,7 @@ class OcrRoutingTests(unittest.TestCase):
             / "scale-experiment"
             / "submit_multicluster_experiment.sh"
         ).read_text(encoding="utf-8")
-        self.assertIn('CPU_CPUS_PER_TASK="${CPU_CPUS_PER_TASK:-2}"', submit_script)
+        self.assertIn('CPU_CPUS_PER_TASK="${CPU_CPUS_PER_TASK:-1}"', submit_script)
         self.assertIn('CPU_MEMORY="${CPU_MEMORY:-7G}"', submit_script)
         self.assertEqual(submit_script.count('--cpus-per-task="$CPU_CPUS_PER_TASK"'), 1)
         self.assertEqual(submit_script.count('--mem="$CPU_MEMORY"'), 1)

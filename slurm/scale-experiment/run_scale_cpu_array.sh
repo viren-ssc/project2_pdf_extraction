@@ -8,7 +8,7 @@
 #SBATCH --time=01:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=2
+#SBATCH --cpus-per-task=1
 #SBATCH --mem=7G
 #SBATCH --no-requeue
 #SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04"
@@ -16,13 +16,13 @@
 set -euo pipefail
 
 : "${PROJECT_ROOT:?PROJECT_ROOT was not supplied}"
-: "${PDF_ROOT:?PDF_ROOT was not supplied}"
-: "${PDF_LIST:?PDF_LIST was not supplied}"
+: "${DOCUMENT_MANIFEST:?DOCUMENT_MANIFEST was not supplied}"
 : "${RUN_PREFIX:?RUN_PREFIX was not supplied}"
 : "${ARRAY_OFFSET:?ARRAY_OFFSET was not supplied}"
 : "${EXPERIMENT_ROOT:?EXPERIMENT_ROOT was not supplied}"
 : "${RUN_FOLDER_LIST:?RUN_FOLDER_LIST was not supplied}"
 : "${GPU_QUEUE_ROOT:?GPU_QUEUE_ROOT was not supplied}"
+: "${CPU_ATTEMPT_LEDGER_ROOT:?CPU_ATTEMPT_LEDGER_ROOT was not supplied}"
 
 START_EPOCH="$(date +%s)"
 
@@ -43,39 +43,56 @@ else
     GLOBAL_INDEX=$((ARRAY_OFFSET + SLURM_ARRAY_TASK_ID))
 fi
 SAMPLE_NUMBER=$((GLOBAL_INDEX + 1))
-PDF_NAME="$(sed -n "${SAMPLE_NUMBER}p" "$PDF_LIST")"
+DOCUMENT_JSON="$(sed -n "${SAMPLE_NUMBER}p" "$DOCUMENT_MANIFEST")"
 
-if [[ -z "$PDF_NAME" || "$PDF_NAME" == */* || "$PDF_NAME" == *\\* ]]; then
-    echo "Missing or unsafe PDF entry at line $SAMPLE_NUMBER: $PDF_NAME" >&2
+if [[ -z "$DOCUMENT_JSON" ]]; then
+    echo "Missing normalized document at line $SAMPLE_NUMBER" >&2
     exit 1
 fi
+mapfile -t document_values < <(python3 - "$DOCUMENT_JSON" <<'PY'
+import json
+import sys
 
-PDF_ROOT="$(realpath -e -- "$PDF_ROOT")"
-PDF_PATH="$(realpath -e -- "$PDF_ROOT/$PDF_NAME")"
+document = json.loads(sys.argv[1])
+print(document["document_id"])
+print(document["effective_path"])
+PY
+)
+DOCUMENT_ID="${document_values[0]:-}"
+PDF_PATH="${document_values[1]:-}"
+RUN_FOLDER="$(sed -n "${SAMPLE_NUMBER}p" "$RUN_FOLDER_LIST")"
 
-case "$PDF_PATH" in
-    "$PDF_ROOT"/*) ;;
-    *) echo "PDF path escapes the expected root: $PDF_PATH" >&2; exit 1 ;;
-esac
-
-PDF_STEM="${PDF_NAME%.*}"
-SAFE_STEM="$(printf '%s' "$PDF_STEM" | tr -cs '[:alnum:]_-' '_' | sed 's/^_*//; s/_*$//')"
-SAFE_STEM="${SAFE_STEM:-pdf}"
-RUN_NAME="$(printf '%s_%06d_%s' "$RUN_PREFIX" "$SAMPLE_NUMBER" "$SAFE_STEM")"
+if [[ ! "$DOCUMENT_ID" =~ ^[A-Za-z0-9_-]+$ || ! -f "$PDF_PATH" || \
+      -z "$RUN_FOLDER" ]]; then
+    echo "Invalid normalized document at line $SAMPLE_NUMBER" >&2
+    exit 1
+fi
+RUN_NAME="$(basename -- "$RUN_FOLDER")"
 
 export PDF_PATH RUN_NAME
 export FAIL_IF_OUTPUT_EXISTS=1
 
 echo "Global index: $GLOBAL_INDEX"
-echo "PDF:          $PDF_NAME"
+echo "Document ID:  $DOCUMENT_ID"
+echo "PDF:          $PDF_PATH"
 echo "Run name:     $RUN_NAME"
+
+LEDGER_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/cpu_attempt_ledger.py"
+python3 "$LEDGER_SCRIPT" \
+    begin \
+    --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+    --document-id "$DOCUMENT_ID" \
+    --cluster "${SLURM_CLUSTER_NAME:-unknown}" \
+    --slurm-job-id "$SLURM_JOB_ID" \
+    --array-index "$SLURM_ARRAY_TASK_ID" \
+    --node "${HOSTNAME:-unknown}" > /dev/null
+
 set +e
 bash "$PROJECT_ROOT/slurm/final/run_final_cpu.sh"
 cpu_status=$?
 set -e
 
 QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
-RUN_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
 PRODUCER_ID="${SLURM_CLUSTER_NAME:-unknown}-${SLURM_JOB_ID}-${SLURM_ARRAY_TASK_ID}"
 
 if (( cpu_status == 0 )); then
@@ -93,33 +110,104 @@ if (( cpu_status == 0 )); then
 
     if (( queue_status != 0 )); then
         echo "GPU task publication failed with status $queue_status." >&2
+        echo "The coordinator will retry publication from the durable CPU output." >&2
         cpu_status=$queue_status
     fi
+fi
+
+status_value="success"
+MAX_RSS="$(sstat -M "${SLURM_CLUSTER_NAME:-}" \
+    -j "${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}_${SLURM_ARRAY_TASK_ID}.batch" \
+    --noheader --parsable2 --format=MaxRSS 2>/dev/null | \
+    awk -F '|' 'NF && $1 {print $1; exit}' || true)"
+STDOUT_LOG="$PROJECT_ROOT/logs/scale-experiment/${SLURM_JOB_NAME}-${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}_${SLURM_ARRAY_TASK_ID}.out"
+STDERR_LOG="$PROJECT_ROOT/logs/scale-experiment/${SLURM_JOB_NAME}-${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}_${SLURM_ARRAY_TASK_ID}.err"
+ledger_arguments=(
+    complete
+    --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT"
+    --document-id "$DOCUMENT_ID"
+    --status success
+    --state COMPLETED
+    --exit-code 0:0
+    --stdout-log "$STDOUT_LOG"
+    --stderr-log "$STDERR_LOG"
+)
+
+if [[ -n "$MAX_RSS" ]]; then
+    ledger_arguments+=(--max-rss "$MAX_RSS")
+fi
+
+if (( cpu_status != 0 )); then
+    status_value="failed"
+    failure_cause="extraction_error"
+    error_excerpt="$(tail -n 200 "$STDOUT_LOG" "$STDERR_LOG" 2>/dev/null || true)"
+    if grep -Eqi 'out of memory|oom-kill|cuda out of memory' <<< "$error_excerpt"; then
+        failure_cause="out_of_memory"
+    elif grep -Eqi 'stale file handle|input/output error|container|prolog|module not found|dependency preflight' <<< "$error_excerpt"; then
+        failure_cause="transient_environment"
+    elif grep -Eqi 'invalid pdf|encrypted pdf|unsafe input' <<< "$error_excerpt"; then
+        failure_cause="invalid_input"
+    fi
+    ledger_arguments=(
+        complete
+        --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT"
+        --document-id "$DOCUMENT_ID"
+        --status failed
+        --state FAILED
+        --exit-code "$cpu_status:0"
+        --error "CPU extraction or queue publication failed with status $cpu_status"
+        --failure-cause "$failure_cause"
+        --stdout-log "$STDOUT_LOG"
+        --stderr-log "$STDERR_LOG"
+    )
+    if [[ -n "$MAX_RSS" ]]; then
+        ledger_arguments+=(--max-rss "$MAX_RSS")
+    fi
+fi
+
+ledger_result="${SLURM_TMPDIR:-/tmp}/cpu-ledger-${SLURM_JOB_ID}-${SLURM_ARRAY_TASK_ID}.json"
+python3 "$LEDGER_SCRIPT" "${ledger_arguments[@]}" > "$ledger_result"
+mapfile -t terminal_values < <(python3 - "$ledger_result" <<'PY'
+import json
+import sys
+
+result = json.load(open(sys.argv[1], encoding="utf-8"))
+document = result["document"]
+print("true" if document["terminal"] else "false")
+print(document["status"])
+PY
+)
+is_terminal="${terminal_values[0]}"
+document_status="${terminal_values[1]}"
+
+if [[ "$document_status" == "success" ]]; then
+    status_value="success"
 else
+    status_value="failed"
+fi
+
+if [[ "$is_terminal" == "true" && "$document_status" == "failed" ]]; then
     PRODUCER_FAILURE_COMMAND=(
         python3
         "$QUEUE_SCRIPT"
         producer-failed
         --queue-root "$GPU_QUEUE_ROOT"
         --document-index "$SAMPLE_NUMBER"
-        --error "CPU extraction failed with status $cpu_status"
+        --error "CPU retry policy exhausted after status $cpu_status"
         --cluster "${SLURM_CLUSTER_NAME:-unknown}"
         --slurm-job-id "$SLURM_JOB_ID"
         --worker-id "$PRODUCER_ID"
     )
-
     if [[ -d "$RUN_FOLDER" ]]; then
         PRODUCER_FAILURE_COMMAND+=(--run-folder "$RUN_FOLDER")
     fi
-
     "${PRODUCER_FAILURE_COMMAND[@]}" || \
-        echo "Could not publish the CPU producer failure marker." >&2
+        echo "Could not publish the terminal CPU producer failure." >&2
 fi
 
-status_value="failed"
-
-if (( cpu_status == 0 )); then
-    status_value="success"
+if [[ "$is_terminal" != "true" ]]; then
+    echo "CPU attempt ended with $document_status; coordinator will schedule the retry."
+    exit 0
 fi
 
 status_file="$(printf '%s/cpu-status/%06d.status' "$EXPERIMENT_ROOT" "$SAMPLE_NUMBER")"

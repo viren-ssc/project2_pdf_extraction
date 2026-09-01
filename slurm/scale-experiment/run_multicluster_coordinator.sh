@@ -10,17 +10,19 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=2G
-#SBATCH --no-requeue
+#SBATCH --requeue
 #SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04"
 
 set -euo pipefail
 umask 0077
 
 for name in PROJECT_ROOT RUN_PREFIX NUM_PDFS ORIGINAL_RECORDS EXPERIMENT_ROOT \
-    RUN_FOLDER_LIST INDEX_FOLDER GPU_QUEUE_ROOT FINAL_STATUS_FOLDER \
+    DOCUMENT_MANIFEST RUN_FOLDER_LIST INDEX_FOLDER GPU_QUEUE_ROOT FINAL_STATUS_FOLDER \
+    CPU_ATTEMPT_LEDGER_ROOT CPU_TIMING_FOLDER CPU_CONCURRENCY \
     FINALIZATION_QUEUE_ROOT FINAL_TIMING_FOLDER V100_WORKERS A100_WORKERS \
     GPU_WORKER_IDLE_SECONDS GPU_WORKER_MAX_TASKS FINAL_CONCURRENCY \
-    FINALIZATION_BATCH_SIZE POLL_SECONDS TIMEOUT_SECONDS SUBMITTED_EPOCH JOB_FILE
+    GPU_WORKER_REPLACEMENT_LIMIT FINALIZATION_BATCH_SIZE POLL_SECONDS \
+    TIMEOUT_SECONDS SUBMITTED_EPOCH JOB_FILE
 do
     if [[ -z "${!name:-}" ]]; then
         echo "$name was not supplied" >&2
@@ -35,56 +37,103 @@ FINAL_FAILURE_REPORT="$EXPERIMENT_ROOT/final_failures.tsv"
 SUMMARIZER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/summarize_multicluster_experiment.py"
 QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
 FINALIZATION_QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/finalization_queue.py"
+CPU_LEDGER_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/cpu_attempt_ledger.py"
+CPU_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_cpu_array.sh"
+FALLBACK_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_chandra_failure_fallback_array.sh"
 GPU_WORKER_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_shared_gpu_worker.sh"
 MODEL_QUEUE_WORKER_SCRIPT="$PROJECT_ROOT/slurm/final/run_model_queue_worker.sh"
 GPU_SUBMISSION_REPORT="$EXPERIMENT_ROOT/gpu_worker_submissions.tsv"
 FINAL_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_finalize_array.sh"
 CLUSTERS=(gpsc5 gpsc6 gpsc7 gpsc8)
 COORDINATOR_STARTED="$(date +%s)"
-DEADLINE_EPOCH=$((COORDINATOR_STARTED + TIMEOUT_SECONDS))
-SETTLE_DEADLINE_EPOCH=$((COORDINATOR_STARTED + 107400))
-FINALIZATION_DEADLINE_EPOCH=$((SETTLE_DEADLINE_EPOCH - 600))
+SESSION_SECONDS="$TIMEOUT_SECONDS"
+if (( SESSION_SECONDS > 104400 )); then
+    SESSION_SECONDS=104400
+fi
+REQUEUE_EPOCH=$((COORDINATOR_STARTED + SESSION_SECONDS))
+SETTLE_DEADLINE_EPOCH="$REQUEUE_EPOCH"
 FINAL_SUBMISSION_RECHECK_SECONDS=120
 SETTLE_RETRY_SECONDS=60
+COORDINATOR_LEASE="$EXPERIMENT_ROOT/coordinator-lease"
+COORDINATOR_STATE="$EXPERIMENT_ROOT/coordinator_checkpoint.json"
+COORDINATOR_OWNER="${SLURM_JOB_ID:-manual}"
+COORDINATOR_REQUEUE_REQUESTED=0
+INTERRUPTED_MARKER="$EXPERIMENT_ROOT/coordinator_interrupted.json"
 
-count_markers() {
-    find "$1" -maxdepth 1 -type f -name '*.status' -printf '.' | wc -c
+acquire_coordinator_lease() {
+    if mkdir -m 700 "$COORDINATOR_LEASE" 2>/dev/null; then
+        :
+    elif [[ -f "$COORDINATOR_LEASE/owner" && \
+            "$(<"$COORDINATOR_LEASE/owner")" == "$COORDINATOR_OWNER" ]]; then
+        :
+    elif [[ -f "$COORDINATOR_LEASE/heartbeat_epoch" ]] && \
+         (( $(date +%s) - $(<"$COORDINATOR_LEASE/heartbeat_epoch") > 300 )); then
+        stale_folder="$EXPERIMENT_ROOT/coordinator-stale-leases"
+        mkdir -m 700 -p "$stale_folder"
+        mv -- "$COORDINATOR_LEASE" \
+            "$stale_folder/lease-$(date +%s)-${COORDINATOR_OWNER}"
+        mkdir -m 700 "$COORDINATOR_LEASE"
+    else
+        echo "Another coordinator owns $COORDINATOR_LEASE" >&2
+        exit 1
+    fi
+    printf '%s\n' "$COORDINATOR_OWNER" > "$COORDINATOR_LEASE/owner"
+    date +%s > "$COORDINATOR_LEASE/heartbeat_epoch"
 }
 
-wait_for_markers() {
-    folder="$1"
-    expected="$2"
-    label="$3"
-    deadline="${4:-$DEADLINE_EPOCH}"
-    while (( $(count_markers "$folder") < expected )); do
-        now="$(date +%s)"
-
-        if (( now >= deadline )); then
-            echo "Timed out waiting for $label markers in $folder" >&2
-            return 1
-        fi
-
-        echo "Waiting for $label: $(count_markers "$folder") of $expected"
-        sleep "$POLL_SECONDS"
-    done
+heartbeat_coordinator_lease() {
+    temporary="$COORDINATOR_LEASE/heartbeat_epoch.tmp.${SLURM_JOB_ID:-manual}"
+    date +%s > "$temporary"
+    mv -- "$temporary" "$COORDINATOR_LEASE/heartbeat_epoch"
 }
 
-mark_missing_range_failed() {
-    folder="$1"
-    first="$2"
-    last="$3"
-    width="$4"
-
-    for ((index=first; index<=last; index++)); do
-        status_file="$(printf "%s/%0${width}d.status" "$folder" "$index")"
-
-        if [[ ! -f "$status_file" ]]; then
-            temporary_status="${status_file}.tmp.${SLURM_JOB_ID}"
-            printf 'failed\n' > "$temporary_status"
-            mv -- "$temporary_status" "$status_file"
-        fi
-    done
+release_coordinator_lease() {
+    if [[ -f "$COORDINATOR_LEASE/owner" && \
+          "$(<"$COORDINATOR_LEASE/owner")" == "$COORDINATOR_OWNER" ]]; then
+        rm -f -- "$COORDINATOR_LEASE/owner" \
+            "$COORDINATOR_LEASE/heartbeat_epoch"
+        rmdir -- "$COORDINATOR_LEASE" 2>/dev/null || true
+    fi
 }
+
+mark_coordinator_interrupted() {
+    signal_name="$1"
+    (( COORDINATOR_REQUEUE_REQUESTED == 0 )) || return 0
+    temporary="$INTERRUPTED_MARKER.tmp.${SLURM_JOB_ID:-manual}"
+    printf '{"schema_version":"scale-coordinator-interruption-1.0",' \
+        > "$temporary"
+    printf '"signal":"%s","interrupted_epoch":%s}\n' \
+        "$signal_name" "$(date +%s)" >> "$temporary"
+    mv -- "$temporary" "$INTERRUPTED_MARKER"
+}
+
+checkpoint_and_requeue() {
+    temporary="$COORDINATOR_STATE.tmp.${SLURM_JOB_ID}"
+    printf '{"schema_version":"scale-coordinator-checkpoint-1.0",' > "$temporary"
+    printf '"job_id":"%s","checkpoint_epoch":%s}\n' \
+        "$SLURM_JOB_ID" "$(date +%s)" >> "$temporary"
+    mv -- "$temporary" "$COORDINATOR_STATE"
+    COORDINATOR_REQUEUE_REQUESTED=1
+    if ! scontrol requeue "$SLURM_JOB_ID"; then
+        COORDINATOR_REQUEUE_REQUESTED=0
+        mark_coordinator_interrupted REQUEUE_FAILED
+        return 1
+    fi
+    release_coordinator_lease
+    exit 0
+}
+
+acquire_coordinator_lease
+trap release_coordinator_lease EXIT
+trap 'mark_coordinator_interrupted TERM; exit 143' TERM
+trap 'mark_coordinator_interrupted INT; exit 130' INT
+
+if [[ -f "$INTERRUPTED_MARKER" ]]; then
+    interruption_history="$EXPERIMENT_ROOT/coordinator-interruption-history"
+    mkdir -m 700 -p "$interruption_history"
+    mv -- "$INTERRUPTED_MARKER" \
+        "$interruption_history/interruption-$(date +%s)-${COORDINATOR_OWNER}.json"
+fi
 
 record_job() {
     stage="$1"
@@ -113,7 +162,7 @@ cancel_and_settle_jobs() {
         if [[ "$stage" =~ $stage_pattern && "$job_id" =~ ^[0-9]+$ ]]; then
             jobs+=("$cluster:$job_id")
 
-            if [[ "$stage" == gpu_worker_* ]]; then
+            if [[ "$stage" == gpu_worker_* || "$stage" == "chandra_worker" ]]; then
                 cleanup_folder="$GPU_QUEUE_ROOT/expected-cleanup"
                 mkdir -m 700 -p "$cleanup_folder"
                 cleanup_file="$cleanup_folder/$job_id"
@@ -204,6 +253,7 @@ submit_gpu_pool() {
     container_comment="$6"
 
     (( workers > 0 )) || return 0
+    GPU_LAST_SUBMISSION_STATUS="failed"
 
     worker_export="PROJECT_ROOT=$PROJECT_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,GPU_TARGET=$gpu_target,WORKER_CLUSTER=$cluster,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,HOME=$HOME,PATH=$PATH"
     submission_epoch="$(date +%s)"
@@ -232,6 +282,7 @@ submit_gpu_pool() {
             "$gpu_target" "$cluster" "$gpu_target" "$job_id" \
             "$workers" "$submission_epoch" >> "$GPU_SUBMISSION_REPORT"
         GPU_POOL_SUBMISSIONS=$((GPU_POOL_SUBMISSIONS + 1))
+        GPU_LAST_SUBMISSION_STATUS="success"
         echo "Shared $gpu_target worker pool on $cluster: $job_id ($workers workers)"
     else
         printf 'gpu_worker_%s\t%s\t%s\t-\t%s\t%s\tfailed\tsbatch_failed\n' \
@@ -263,27 +314,29 @@ do
     sleep 1
 done
 
-printf 'stage\tcluster\tgpu_target\tjob_id\trequested_workers\tsubmitted_epoch\tstatus\terror\n' \
-    > "$GPU_SUBMISSION_REPORT"
-GPU_POOL_SUBMISSIONS=0
-GPU_SUBMISSION_FAILURES=0
+if [[ ! -f "$GPU_SUBMISSION_REPORT" ]]; then
+    printf 'stage\tcluster\tgpu_target\tjob_id\trequested_workers\tsubmitted_epoch\tstatus\terror\n' \
+        > "$GPU_SUBMISSION_REPORT"
+fi
+GPU_POOL_SUBMISSIONS="$(awk -F '\t' 'NR > 1 && $7 == "success" {count++} END {print count + 0}' \
+    "$GPU_SUBMISSION_REPORT")"
+GPU_SUBMISSION_FAILURES="$(awk -F '\t' 'NR > 1 && $7 == "failed" {count++} END {print count + 0}' \
+    "$GPU_SUBMISSION_REPORT")"
 
-submit_gpu_pool \
-    gpsc5 \
-    v100 \
-    "$V100_WORKERS" \
-    gpu_v100 \
-    ssc_dsai__gpu_v100 \
-    ""
-submit_gpu_pool \
-    gpsc7 \
-    a100 \
-    "$A100_WORKERS" \
-    gpu_a100 \
-    ssc_dsai__gpu_a100 \
-    "image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
+if ! awk -F '\t' '$1 == "gpu_worker_v100" && $7 == "success" {found=1} END {exit !found}' \
+    "$GPU_SUBMISSION_REPORT"; then
+    submit_gpu_pool \
+        gpsc5 v100 "$V100_WORKERS" gpu_v100 ssc_dsai__gpu_v100 ""
+fi
+if ! awk -F '\t' '$1 == "gpu_worker_a100" && $7 == "success" {found=1} END {exit !found}' \
+    "$GPU_SUBMISSION_REPORT"; then
+    submit_gpu_pool \
+        gpsc7 a100 "$A100_WORKERS" gpu_a100 ssc_dsai__gpu_a100 \
+        "image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
+fi
 
-if [[ "${CHANDRA_ROUTING_MODE:-shadow}" == "enabled" ]]; then
+if [[ "${CHANDRA_ROUTING_MODE:-shadow}" == "enabled" || \
+      "${CHANDRA_FAILURE_FALLBACK:-disabled}" == "enabled" ]]; then
     if [[ ! -f "${CHANDRA_ENDPOINT_FILE:-}" ]]; then
         echo "Enabled Chandra routing requires CHANDRA_ENDPOINT_FILE." >&2
         exit 2
@@ -294,39 +347,17 @@ if [[ "${CHANDRA_ROUTING_MODE:-shadow}" == "enabled" ]]; then
         echo "No healthy Chandra endpoints were listed." >&2
         exit 2
     fi
-    chandra_export="PROJECT_ROOT=$PROJECT_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,MODEL_KIND=chandra,MODEL_ENDPOINT_FILE=$CHANDRA_ENDPOINT_FILE,WORKER_CLUSTER=gpsc7,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,HOME=$HOME,PATH=$PATH"
-    if submission="$(sbatch --parsable \
-        --clusters=gpsc7 \
-        --partition=standard \
-        --account=ssc_dsai \
-        --time=24:00:00 \
-        --cpus-per-task=2 \
-        --mem=8G \
-        --job-name=pdf-shared-chandra-gpsc7 \
-        --output="$PROJECT_ROOT/logs/scale-experiment/pdf-shared-chandra-gpsc7-%A_%a.out" \
-        --error="$PROJECT_ROOT/logs/scale-experiment/pdf-shared-chandra-gpsc7-%A_%a.err" \
-        --array="0-$((chandra_workers - 1))" \
-        --export="$chandra_export" \
-        "$MODEL_QUEUE_WORKER_SCRIPT")"; then
-        job_id="$(record_job chandra_worker gpsc7 "$submission")"
-        printf 'chandra_worker\tgpsc7\ta100\t%s\t%s\t%s\tsuccess\t\n' \
-            "$job_id" "$chandra_workers" "$(date +%s)" \
-            >> "$GPU_SUBMISSION_REPORT"
-        GPU_POOL_SUBMISSIONS=$((GPU_POOL_SUBMISSIONS + 1))
-    else
-        echo "Shared Chandra worker submission failed." >&2
-        GPU_SUBMISSION_FAILURES=$((GPU_SUBMISSION_FAILURES + 1))
-    fi
 fi
-chmod 0400 "$GPU_SUBMISSION_REPORT"
+chmod 0600 "$GPU_SUBMISSION_REPORT"
 
 FINAL_SUBMISSION_REPORT="$EXPERIMENT_ROOT/finalization_submissions.tsv"
-printf 'reservation_id\tcluster\tjob_id\ttask_count\tsubmitted_epoch\tstatus\terror\n' \
-    > "$FINAL_SUBMISSION_REPORT"
+if [[ ! -f "$FINAL_SUBMISSION_REPORT" ]]; then
+    printf 'reservation_id\tcluster\tjob_id\ttask_count\tsubmitted_epoch\tstatus\terror\n' \
+        > "$FINAL_SUBMISSION_REPORT"
+fi
 FINAL_CLUSTER_CURSOR=0
-FINALIZATION_CUTOFF_STARTED=0
 FINAL_SUBMISSION_SETTLED_FOLDER="$EXPERIMENT_ROOT/finalization-submission-settled"
-mkdir -m 700 "$FINAL_SUBMISSION_SETTLED_FOLDER"
+mkdir -m 700 -p "$FINAL_SUBMISSION_SETTLED_FOLDER"
 
 submit_ready_batches() {
     submitted=0
@@ -418,59 +449,461 @@ release_finished_finalization_submissions() {
     done < "$FINAL_SUBMISSION_REPORT"
 }
 
+submit_chandra_pool() {
+    workers="$1"
+    selected_endpoint="${2:-}"
+    (( workers > 0 )) || return 0
+    GPU_LAST_SUBMISSION_STATUS="failed"
+    endpoint_export="MODEL_ENDPOINT_FILE=$CHANDRA_ENDPOINT_FILE"
+    if [[ -n "$selected_endpoint" ]]; then
+        if [[ "$selected_endpoint" == *','* || \
+              "$selected_endpoint" == *$'\n'* || workers -ne 1 ]]; then
+            echo "Invalid endpoint-specific Chandra replacement." >&2
+            return 1
+        fi
+        endpoint_export="MODEL_ENDPOINT=$selected_endpoint"
+    fi
+    chandra_export="PROJECT_ROOT=$PROJECT_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,MODEL_KIND=chandra,$endpoint_export,WORKER_CLUSTER=gpsc7,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,HOME=$HOME,PATH=$PATH"
+    if submission="$(sbatch --parsable \
+        --clusters=gpsc7 \
+        --partition=standard \
+        --account=ssc_dsai \
+        --time=24:00:00 \
+        --cpus-per-task=2 \
+        --mem=8G \
+        --job-name=pdf-shared-chandra-gpsc7 \
+        --output="$PROJECT_ROOT/logs/scale-experiment/pdf-shared-chandra-gpsc7-%A_%a.out" \
+        --error="$PROJECT_ROOT/logs/scale-experiment/pdf-shared-chandra-gpsc7-%A_%a.err" \
+        --array="0-$((workers - 1))" \
+        --export="$chandra_export" \
+        "$MODEL_QUEUE_WORKER_SCRIPT")"; then
+        job_id="$(record_job chandra_worker gpsc7 "$submission")"
+        printf 'chandra_worker\tgpsc7\ta100\t%s\t%s\t%s\tsuccess\t\n' \
+            "$job_id" "$workers" "$(date +%s)" >> "$GPU_SUBMISSION_REPORT"
+        GPU_POOL_SUBMISSIONS=$((GPU_POOL_SUBMISSIONS + 1))
+        GPU_LAST_SUBMISSION_STATUS="success"
+    else
+        printf 'chandra_worker\tgpsc7\ta100\t-\t%s\t%s\tfailed\tsbatch_failed\n' \
+            "$workers" "$(date +%s)" >> "$GPU_SUBMISSION_REPORT"
+        GPU_SUBMISSION_FAILURES=$((GPU_SUBMISSION_FAILURES + 1))
+    fi
+}
+
+if (( ${chandra_workers:-0} > 0 )) && \
+   ! awk -F '\t' '$1 == "chandra_worker" && $7 == "success" {found=1} END {exit !found}' \
+       "$GPU_SUBMISSION_REPORT"; then
+    submit_chandra_pool "$chandra_workers"
+fi
+
+reconcile_cpu_allocations() {
+    while IFS=$'\t' read -r stage cluster job_id
+    do
+        [[ "$job_id" =~ ^[0-9]+$ ]] || continue
+        index_list=""
+        if [[ "$stage" == "cpu" ]]; then
+            index_list="$INDEX_FOLDER/$cluster.txt"
+        elif [[ "$stage" == cpu_retry_* ]]; then
+            reservation_id="${stage#cpu_retry_}"
+            index_list="$CPU_ATTEMPT_LEDGER_ROOT/retry-batches/$reservation_id/document_indices.txt"
+        elif [[ "$stage" == cpu_fallback_* ]]; then
+            reservation_id="${stage#cpu_fallback_}"
+            index_list="$CPU_ATTEMPT_LEDGER_ROOT/fallback-batches/$reservation_id/document_indices.txt"
+        else
+            continue
+        fi
+        [[ -f "$index_list" ]] || continue
+        python3 "$CPU_LEDGER_SCRIPT" reconcile-slurm \
+            --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+            --cluster "$cluster" \
+            --job-id "$job_id" \
+            --index-list "$index_list" > /dev/null || \
+            echo "CPU allocation reconciliation deferred for $job_id on $cluster." >&2
+    done < "$JOB_FILE"
+}
+
+submit_chandra_fallback_batch() {
+    [[ "${CHANDRA_FAILURE_FALLBACK:-disabled}" == "enabled" ]] || return 0
+    plan_output="$(python3 "$CPU_LEDGER_SCRIPT" plan-fallback \
+        --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" --summary-line)"
+    [[ -n "$plan_output" ]] || return 0
+    IFS=$'\t' read -r reservation_id cluster index_list <<< "$plan_output"
+    task_count="$(awk 'NF {count++} END {print count + 0}' "$index_list")"
+    fallback_export="PROJECT_ROOT=$PROJECT_ROOT,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,INDEX_LIST=$index_list,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,HOME=$HOME,PATH=$PATH"
+    if submission="$(sbatch --parsable \
+        --clusters="$cluster" \
+        --job-name="pdf-chandra-fallback-$cluster" \
+        --output="$PROJECT_ROOT/logs/scale-experiment/pdf-chandra-fallback-$cluster-%A_%a.out" \
+        --error="$PROJECT_ROOT/logs/scale-experiment/pdf-chandra-fallback-$cluster-%A_%a.err" \
+        --array="0-$((task_count - 1))%${CPU_CONCURRENCY}" \
+        --export="$fallback_export" \
+        "$FALLBACK_SCRIPT")"; then
+        job_id="$(record_job "cpu_fallback_$reservation_id" "$cluster" "$submission")"
+        python3 "$CPU_LEDGER_SCRIPT" record-fallback-submission \
+            --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+            --reservation-id "$reservation_id" \
+            --status success \
+            --job-id "$job_id" > /dev/null
+    else
+        python3 "$CPU_LEDGER_SCRIPT" record-fallback-submission \
+            --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+            --reservation-id "$reservation_id" \
+            --status failed \
+            --error "Fallback array submission failed" > /dev/null
+    fi
+}
+
+submit_cpu_retry_batches() {
+    while IFS=$'\t' read -r reservation_id cluster memory_gb walltime \
+        index_list dependency_preflight
+    do
+        [[ -n "$reservation_id" ]] || continue
+        task_count="$(awk 'NF {count++} END {print count + 0}' "$index_list")"
+        (( task_count > 0 )) || continue
+        preflight=0
+        [[ "$dependency_preflight" == "True" ]] && preflight=1
+        retry_export="PROJECT_ROOT=$PROJECT_ROOT,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=${CHANDRA_ROUTING_MODE:-shadow},CHANDRA_FAILURE_FALLBACK=${CHANDRA_FAILURE_FALLBACK:-disabled},DEPENDENCY_PREFLIGHT=$preflight,ARRAY_OFFSET=0,INDEX_LIST=$index_list,HOME=$HOME,PATH=$PATH"
+        if submission="$(sbatch --parsable \
+            --clusters="$cluster" \
+            --job-name="pdf-scale-retry-$cluster" \
+            --output="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-retry-$cluster-%A_%a.out" \
+            --error="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-retry-$cluster-%A_%a.err" \
+            --array="0-$((task_count - 1))%${CPU_CONCURRENCY}" \
+            --cpus-per-task=1 \
+            --mem="${memory_gb}G" \
+            --time="$walltime" \
+            --export="$retry_export" \
+            "$CPU_SCRIPT")"; then
+            job_id="$(record_job "cpu_retry_$reservation_id" "$cluster" "$submission")"
+            python3 "$CPU_LEDGER_SCRIPT" record-retry-submission \
+                --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+                --reservation-id "$reservation_id" \
+                --status success \
+                --job-id "$job_id" > /dev/null
+        else
+            python3 "$CPU_LEDGER_SCRIPT" record-retry-submission \
+                --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+                --reservation-id "$reservation_id" \
+                --status failed \
+                --error "Retry array submission failed" > /dev/null
+        fi
+    done < <(python3 "$CPU_LEDGER_SCRIPT" plan-retries \
+        --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" --summary-lines)
+}
+
+sync_cpu_producers() {
+    python3 "$CPU_LEDGER_SCRIPT" sync-producers \
+        --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+        --queue-root "$GPU_QUEUE_ROOT" \
+        --run-folder-list "$RUN_FOLDER_LIST" \
+        --status-folder "$CPU_STATUS_FOLDER" \
+        --complete-only > /dev/null
+}
+
+GPU_REPLACEMENT_FOLDER="$EXPERIMENT_ROOT/gpu-worker-replacements"
+mkdir -m 700 -p "$GPU_REPLACEMENT_FOLDER"
+
+submit_failed_gpu_replacements() {
+    while IFS=$'\t' read -r stage cluster job_id
+    do
+        [[ ( "$stage" == gpu_worker_* || "$stage" == "chandra_worker" ) && \
+           "$job_id" =~ ^[0-9]+$ ]] || continue
+        gpu_target="${stage#gpu_worker_}"
+        [[ "$stage" == "chandra_worker" ]] && gpu_target="chandra"
+        model_kind="granite"
+        [[ "$gpu_target" == "chandra" ]] && model_kind="chandra"
+        replacements="$(find "$GPU_REPLACEMENT_FOLDER" -maxdepth 1 -type f \
+            -name "${model_kind}-*.replacement" -printf '.' | wc -c)"
+        while IFS='|' read -r allocation_id array_task_id state reason exit_code
+        do
+            [[ "$array_task_id" =~ ^[0-9]+$ ]] || continue
+            (( array_task_id != 4294967294 )) || continue
+            state="${state%%+*}"
+            case "$state" in
+                BOOT_FAIL|CANCELLED|DEADLINE|FAILED|NODE_FAIL|OUT_OF_MEMORY|\
+                    PREEMPTED|REVOKED|TIMEOUT) ;;
+                *) continue ;;
+            esac
+            marker="$GPU_REPLACEMENT_FOLDER/${model_kind}-${cluster}-${allocation_id}.replacement"
+            [[ ! -f "$marker" ]] || continue
+            if (( replacements >= GPU_WORKER_REPLACEMENT_LIMIT )); then
+                exhausted="$GPU_REPLACEMENT_FOLDER/${model_kind}.exhausted"
+                if [[ ! -f "$exhausted" ]]; then
+                    temporary="$exhausted.tmp.${SLURM_JOB_ID}"
+                    printf '%s\t%s\t%s\n' \
+                        "$allocation_id" "$state" "$(date +%s)" > "$temporary"
+                    mv -- "$temporary" "$exhausted"
+                fi
+                continue
+            fi
+            if [[ "$gpu_target" == "v100" ]]; then
+                submit_gpu_pool gpsc5 v100 1 gpu_v100 ssc_dsai__gpu_v100 ""
+            elif [[ "$gpu_target" == "a100" ]]; then
+                submit_gpu_pool gpsc7 a100 1 gpu_a100 ssc_dsai__gpu_a100 \
+                    "image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
+            else
+                endpoint_count="$(awk 'NF {count++} END {print count + 0}' \
+                    "$CHANDRA_ENDPOINT_FILE")"
+                endpoint_line=$(((array_task_id + replacements + 1) % endpoint_count + 1))
+                replacement_endpoint="$(sed -n "${endpoint_line}p" \
+                    "$CHANDRA_ENDPOINT_FILE" | awk '{print $1}')"
+                submit_chandra_pool 1 "$replacement_endpoint"
+            fi
+            if [[ "${GPU_LAST_SUBMISSION_STATUS:-failed}" != "success" ]]; then
+                marker="$GPU_REPLACEMENT_FOLDER/${model_kind}-${cluster}-${allocation_id}-submission-$replacements.replacement"
+            fi
+            temporary="$marker.tmp.${SLURM_JOB_ID}"
+            printf '%s\t%s\t%s\t%s\t%s\n' \
+                "$allocation_id" "$state" "$reason" "$exit_code" "$(date +%s)" \
+                > "$temporary"
+            mv -- "$temporary" "$marker"
+            replacements=$((replacements + 1))
+        done < <(sacct -M "$cluster" -X -j "$job_id" --array -n -P \
+            --format=JobIDRaw,ArrayTaskID,State,Reason,ExitCode \
+            2>/dev/null || true)
+    done < "$JOB_FILE"
+}
+
+GPU_CONTINUATION_FOLDER="$EXPERIMENT_ROOT/gpu-worker-continuations"
+mkdir -m 700 -p "$GPU_CONTINUATION_FOLDER"
+
+worker_ended_at_capacity() {
+    allocation_id="$1"
+
+    for worker_record in "$GPU_QUEUE_ROOT"/workers/*.json
+    do
+        [[ -f "$worker_record" ]] || continue
+        if grep -Fq "\"slurm_job_id\": \"$allocation_id\"" "$worker_record" && \
+           grep -Eq '"exit_reason": "(max_tasks|worker_deadline)"' \
+               "$worker_record"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+submit_completed_gpu_continuations() {
+    python3 "$QUEUE_SCRIPT" status \
+        --queue-root "$GPU_QUEUE_ROOT" --complete-only && return 0
+
+    while IFS=$'\t' read -r stage cluster job_id
+    do
+        [[ ( "$stage" == gpu_worker_* || "$stage" == "chandra_worker" ) && \
+           "$job_id" =~ ^[0-9]+$ ]] || continue
+        gpu_target="${stage#gpu_worker_}"
+        [[ "$stage" == "chandra_worker" ]] && gpu_target="chandra"
+        model_kind="granite"
+        [[ "$gpu_target" == "chandra" ]] && model_kind="chandra"
+        while IFS='|' read -r allocation_id array_task_id state
+        do
+            [[ "$array_task_id" =~ ^[0-9]+$ ]] || continue
+            (( array_task_id != 4294967294 )) || continue
+            [[ "${state%%+*}" == "COMPLETED" ]] || continue
+            worker_ended_at_capacity "$allocation_id" || continue
+
+            marker="$GPU_CONTINUATION_FOLDER/${model_kind}-${cluster}-${allocation_id}.continuation"
+            [[ ! -f "$marker" ]] || continue
+            failures="$(find "$GPU_CONTINUATION_FOLDER" -maxdepth 1 -type f \
+                -name "${model_kind}-${cluster}-${allocation_id}-*.continuation-failure" \
+                -printf '.' | wc -c)"
+            if (( failures >= GPU_WORKER_REPLACEMENT_LIMIT )); then
+                exhausted="$GPU_CONTINUATION_FOLDER/${model_kind}-${cluster}-${allocation_id}.exhausted"
+                if [[ ! -f "$exhausted" ]]; then
+                    temporary="$exhausted.tmp.${SLURM_JOB_ID}"
+                    printf '%s\n' "$(date +%s)" > "$temporary"
+                    mv -- "$temporary" "$exhausted"
+                fi
+                continue
+            fi
+
+            if [[ "$gpu_target" == "v100" ]]; then
+                submit_gpu_pool gpsc5 v100 1 gpu_v100 ssc_dsai__gpu_v100 ""
+            elif [[ "$gpu_target" == "a100" ]]; then
+                submit_gpu_pool gpsc7 a100 1 gpu_a100 ssc_dsai__gpu_a100 \
+                    "image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
+            else
+                endpoint_count="$(awk 'NF {count++} END {print count + 0}' \
+                    "$CHANDRA_ENDPOINT_FILE")"
+                endpoint_line=$(((array_task_id + failures + 1) % endpoint_count + 1))
+                continuation_endpoint="$(sed -n "${endpoint_line}p" \
+                    "$CHANDRA_ENDPOINT_FILE" | awk '{print $1}')"
+                submit_chandra_pool 1 "$continuation_endpoint"
+            fi
+
+            if [[ "${GPU_LAST_SUBMISSION_STATUS:-failed}" == "success" ]]; then
+                temporary="$marker.tmp.${SLURM_JOB_ID}"
+                printf '%s\t%s\t%s\n' \
+                    "$allocation_id" "$state" "$(date +%s)" > "$temporary"
+                mv -- "$temporary" "$marker"
+            else
+                failure_marker="$GPU_CONTINUATION_FOLDER/${model_kind}-${cluster}-${allocation_id}-$((failures + 1)).continuation-failure"
+                temporary="$failure_marker.tmp.${SLURM_JOB_ID}"
+                printf '%s\n' "$(date +%s)" > "$temporary"
+                mv -- "$temporary" "$failure_marker"
+            fi
+        done < <(sacct -M "$cluster" -X -j "$job_id" --array -n -P \
+            --format=JobIDRaw,ArrayTaskID,State 2>/dev/null || true)
+    done < "$JOB_FILE"
+}
+
+gpu_jobs_are_live() {
+    local requested_kind="${1:-all}"
+    local stage cluster job_id model_kind
+    while IFS=$'\t' read -r stage cluster job_id
+    do
+        [[ ( "$stage" == gpu_worker_* || "$stage" == "chandra_worker" ) && \
+           "$job_id" =~ ^[0-9]+$ ]] || continue
+        model_kind="granite"
+        [[ "$stage" == "chandra_worker" ]] && model_kind="chandra"
+        [[ "$requested_kind" == "all" || "$requested_kind" == "$model_kind" ]] \
+            || continue
+        if [[ -n "$(squeue -h -M "$cluster" -j "$job_id" 2>/dev/null || true)" ]]; then
+            return 0
+        fi
+    done < "$JOB_FILE"
+    return 1
+}
+
+model_has_nonterminal_tasks() {
+    local model_kind="$1"
+
+    if [[ "$model_kind" == "granite" ]]; then
+        python3 "$QUEUE_SCRIPT" status --queue-root "$GPU_QUEUE_ROOT" \
+            --nonterminal-task-type chart > /dev/null 2>&1 || \
+        python3 "$QUEUE_SCRIPT" status --queue-root "$GPU_QUEUE_ROOT" \
+            --nonterminal-task-type photograph > /dev/null 2>&1
+    else
+        python3 "$QUEUE_SCRIPT" status --queue-root "$GPU_QUEUE_ROOT" \
+            --nonterminal-task-type chandra_ocr > /dev/null 2>&1
+    fi
+}
+
+record_gpu_exhaustion() {
+    local model_kind="$1"
+    local reason="$2"
+    local exhausted="$GPU_REPLACEMENT_FOLDER/${model_kind}-${reason}.exhausted"
+    local temporary
+    [[ -f "$exhausted" ]] && return 0
+    temporary="$exhausted.tmp.${SLURM_JOB_ID}"
+    printf '%s\n' "$(date +%s)" > "$temporary"
+    mv -- "$temporary" "$exhausted"
+}
+
+gpu_exhaustion_recorded() {
+    local model_kind="$1"
+    find "$GPU_REPLACEMENT_FOLDER" -maxdepth 1 -type f \
+        -name "${model_kind}*.exhausted" -print -quit | grep -q . && return 0
+    find "$GPU_CONTINUATION_FOLDER" -maxdepth 1 -type f \
+        -name "${model_kind}-*.exhausted" -print -quit | grep -q .
+}
+
+fail_exhausted_model_tasks() {
+    local model_kind="$1"
+    local reason="$2"
+    model_has_nonterminal_tasks "$model_kind" || return 0
+    gpu_jobs_are_live "$model_kind" && return 0
+
+    PARTIAL_REPORT=1
+    if [[ "$model_kind" == "granite" ]]; then
+        python3 "$QUEUE_SCRIPT" fail-open-tasks \
+            --queue-root "$GPU_QUEUE_ROOT" \
+            --task-type chart --task-type photograph \
+            --reason "$reason" > /dev/null
+    else
+        python3 "$QUEUE_SCRIPT" fail-open-tasks \
+            --queue-root "$GPU_QUEUE_ROOT" \
+            --task-type chandra_ocr \
+            --reason "$reason" > /dev/null
+    fi
+}
+
+retry_failed_gpu_pool_submissions() {
+    targets=(v100 a100)
+    if [[ "${CHANDRA_ROUTING_MODE:-shadow}" == "enabled" || \
+          "${CHANDRA_FAILURE_FALLBACK:-disabled}" == "enabled" ]]; then
+        targets+=(chandra)
+    fi
+    for gpu_target in "${targets[@]}"
+    do
+        report_stage="gpu_worker_$gpu_target"
+        [[ "$gpu_target" == "chandra" ]] && report_stage="chandra_worker"
+        if awk -F '\t' -v target="$report_stage" \
+            '$1 == target && $7 == "success" {found=1} END {exit !found}' \
+            "$GPU_SUBMISSION_REPORT"; then
+            continue
+        fi
+        attempts="$(awk -F '\t' -v target="$report_stage" \
+            '$1 == target {count++} END {print count + 0}' \
+            "$GPU_SUBMISSION_REPORT")"
+        (( attempts <= GPU_WORKER_REPLACEMENT_LIMIT )) || continue
+        if [[ "$gpu_target" == "v100" ]]; then
+            submit_gpu_pool gpsc5 v100 "$V100_WORKERS" \
+                gpu_v100 ssc_dsai__gpu_v100 ""
+        elif [[ "$gpu_target" == "a100" ]]; then
+            submit_gpu_pool gpsc7 a100 "$A100_WORKERS" \
+                gpu_a100 ssc_dsai__gpu_a100 \
+                "image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
+        else
+            chandra_workers="$(awk 'NF {count++} END {print count + 0}' \
+                "$CHANDRA_ENDPOINT_FILE")"
+            submit_chandra_pool "$chandra_workers"
+        fi
+    done
+
+    if ! awk -F '\t' \
+        '$1 ~ /^gpu_worker_(v100|a100)$/ && $7 == "success" \
+            {found=1} END {exit !found}' "$GPU_SUBMISSION_REPORT"; then
+        v100_attempts="$(awk -F '\t' '$1 == "gpu_worker_v100" {count++} \
+            END {print count + 0}' "$GPU_SUBMISSION_REPORT")"
+        a100_attempts="$(awk -F '\t' '$1 == "gpu_worker_a100" {count++} \
+            END {print count + 0}' "$GPU_SUBMISSION_REPORT")"
+        if (( v100_attempts > GPU_WORKER_REPLACEMENT_LIMIT && \
+              a100_attempts > GPU_WORKER_REPLACEMENT_LIMIT )); then
+            record_gpu_exhaustion granite initial-submission
+        fi
+    fi
+
+    if [[ "${CHANDRA_ROUTING_MODE:-shadow}" == "enabled" || \
+          "${CHANDRA_FAILURE_FALLBACK:-disabled}" == "enabled" ]] && \
+       ! awk -F '\t' '$1 == "chandra_worker" && $7 == "success" \
+            {found=1} END {exit !found}' "$GPU_SUBMISSION_REPORT"; then
+        chandra_attempts="$(awk -F '\t' '$1 == "chandra_worker" {count++} \
+            END {print count + 0}' "$GPU_SUBMISSION_REPORT")"
+        if (( chandra_attempts > GPU_WORKER_REPLACEMENT_LIMIT )); then
+            record_gpu_exhaustion chandra initial-submission
+        fi
+    fi
+}
+
 CPU_CLOSED=0
 GPU_WORKERS_STOPPED=0
-DEADLINE_HANDLED=0
 
 while true
 do
     now="$(date +%s)"
+    heartbeat_coordinator_lease
+    reconcile_cpu_allocations
+    submit_cpu_retry_batches
+    submit_chandra_fallback_batch
+    python3 "$CPU_LEDGER_SCRIPT" reconcile-fallbacks \
+        --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+        --queue-root "$GPU_QUEUE_ROOT" > /dev/null
+    sync_cpu_producers || true
+    retry_failed_gpu_pool_submissions
+    submit_failed_gpu_replacements
+    submit_completed_gpu_continuations
 
     if (( CPU_CLOSED == 0 )) && \
-       (( $(count_markers "$CPU_STATUS_FOLDER") >= NUM_PDFS )); then
+       python3 "$CPU_LEDGER_SCRIPT" status \
+           --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" --complete-only && \
+       sync_cpu_producers; then
         python3 "$QUEUE_SCRIPT" production-complete \
             --queue-root "$GPU_QUEUE_ROOT" \
             --missing-reason missing_producer_status > /dev/null
         CPU_CLOSED=1
     fi
 
-    if (( now >= DEADLINE_EPOCH && DEADLINE_HANDLED == 0 )); then
-        PARTIAL_REPORT=1
-        DEADLINE_HANDLED=1
-
-        if (( CPU_CLOSED == 0 )); then
-            cancel_and_settle_jobs '^cpu$'
-            mark_missing_range_failed "$CPU_STATUS_FOLDER" 1 "$NUM_PDFS" 6
-            python3 "$QUEUE_SCRIPT" production-complete \
-                --queue-root "$GPU_QUEUE_ROOT" \
-                --missing-reason cpu_deadline_missing_producer_status > /dev/null
-            CPU_CLOSED=1
-        fi
-
-        python3 "$QUEUE_SCRIPT" stop \
-            --queue-root "$GPU_QUEUE_ROOT" \
-            --reason coordinator_gpu_deadline > /dev/null
-    fi
-
-    if (( DEADLINE_HANDLED == 1 && GPU_WORKERS_STOPPED == 0 )); then
-        gpu_settle_attempt_deadline=$((now + SETTLE_RETRY_SECONDS))
-
-        if (( gpu_settle_attempt_deadline > SETTLE_DEADLINE_EPOCH )); then
-            gpu_settle_attempt_deadline=$SETTLE_DEADLINE_EPOCH
-        fi
-
-        if cancel_and_settle_jobs \
-            '^gpu_worker_' "$gpu_settle_attempt_deadline"; then
-            GPU_WORKERS_STOPPED=1
-            python3 "$QUEUE_SCRIPT" fail-open-tasks \
-                --queue-root "$GPU_QUEUE_ROOT" \
-                --reason "GPU queue did not finish before the coordinator deadline" \
-                > /dev/null
-        elif (( $(date +%s) >= SETTLE_DEADLINE_EPOCH )); then
-            echo "GPU workers could not be confirmed settled; preserving " \
-                "claims and skipping the final report." >&2
-            exit 1
-        fi
+    if (( now >= REQUEUE_EPOCH )); then
+        checkpoint_and_requeue
     fi
 
     if (( CPU_CLOSED == 1 && GPU_POOL_SUBMISSIONS == 0 && GPU_WORKERS_STOPPED == 0 )); then
@@ -484,16 +917,20 @@ do
         GPU_WORKERS_STOPPED=1
     fi
 
-    if (( now >= FINALIZATION_DEADLINE_EPOCH )); then
-        FINALIZATION_CUTOFF_STARTED=1
+    if (( CPU_CLOSED == 1 && GPU_WORKERS_STOPPED == 0 )); then
+        for model_kind in granite chandra
+        do
+            if gpu_exhaustion_recorded "$model_kind"; then
+                fail_exhausted_model_tasks "$model_kind" \
+                    "${model_kind^} GPU worker recovery limit exhausted"
+            fi
+        done
     fi
 
     python3 "$FINALIZATION_QUEUE_SCRIPT" reconcile \
         --queue-root "$FINALIZATION_QUEUE_ROOT" > /dev/null
     release_finished_finalization_submissions
-    if (( FINALIZATION_CUTOFF_STARTED == 0 )); then
-        submit_ready_batches
-    fi
+    submit_ready_batches
 
     if (( CPU_CLOSED == 1 && GPU_WORKERS_STOPPED == 0 )) && \
        python3 "$QUEUE_SCRIPT" status \
@@ -501,7 +938,7 @@ do
         python3 "$QUEUE_SCRIPT" stop \
             --queue-root "$GPU_QUEUE_ROOT" --reason queue_complete > /dev/null
 
-        if cancel_and_settle_jobs '^gpu_worker_'; then
+        if cancel_and_settle_jobs '^(gpu_worker_|chandra_worker$)'; then
             GPU_WORKERS_STOPPED=1
         else
             PARTIAL_REPORT=1
@@ -523,32 +960,8 @@ do
         fi
     fi
 
-    if (( now >= FINALIZATION_DEADLINE_EPOCH && GPU_WORKERS_STOPPED == 1 )); then
-        PARTIAL_REPORT=1
-        FINALIZATION_CUTOFF_STARTED=1
-        settle_attempt_deadline=$((now + SETTLE_RETRY_SECONDS))
-
-        if (( settle_attempt_deadline > SETTLE_DEADLINE_EPOCH )); then
-            settle_attempt_deadline=$SETTLE_DEADLINE_EPOCH
-        fi
-
-        if cancel_and_settle_jobs \
-            '^finalize_batch_' "$settle_attempt_deadline"; then
-            release_finished_finalization_submissions
-            python3 "$FINALIZATION_QUEUE_SCRIPT" fail-open-documents \
-                --queue-root "$FINALIZATION_QUEUE_ROOT" \
-                --reason "Finalization did not finish before the coordinator cutoff" \
-                > /dev/null
-            break
-        fi
-
-        if (( $(date +%s) >= SETTLE_DEADLINE_EPOCH )); then
-            echo "Finalization workers could not be confirmed settled; " \
-                "preserving live claims and skipping the final report." >&2
-            exit 1
-        fi
-    fi
-
+    echo "CPU: $(python3 "$CPU_LEDGER_SCRIPT" status \
+        --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" --summary-line)"
     echo "GPU: $(python3 "$QUEUE_SCRIPT" status \
         --queue-root "$GPU_QUEUE_ROOT" --summary-line)"
     echo "Finalization: $(python3 "$FINALIZATION_QUEUE_SCRIPT" status \
@@ -576,7 +989,7 @@ do
     fi
 done < "$RUN_FOLDER_LIST"
 chmod 0400 "$SUCCESSFUL_RUN_LIST" "$CPU_FAILURE_REPORT" \
-    "$FINAL_SUBMISSION_REPORT"
+    "$FINAL_SUBMISSION_REPORT" "$GPU_SUBMISSION_REPORT"
 
 python3 "$FINALIZATION_QUEUE_SCRIPT" write-failure-report \
     --queue-root "$FINALIZATION_QUEUE_ROOT" \

@@ -19,6 +19,19 @@ export no_proxy="$NO_PROXY"
 # tunnel failures and can send image payloads outside the compute fabric.
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 
+if [[ ",${NO_PROXY}," != *",${MODEL_HOST},"* || \
+      ",${NO_PROXY}," != *",127.0.0.1,"* || \
+      ",${NO_PROXY}," != *",localhost,"* ]]; then
+    echo "NO_PROXY does not cover the model endpoint and local health paths." >&2
+    exit 1
+fi
+
+if ! curl --fail --silent --show-error --noproxy '*' --max-time 15 \
+    "http://$MODEL_ENDPOINT/health" > /dev/null; then
+    echo "Model endpoint health check failed: $MODEL_ENDPOINT" >&2
+    exit 1
+fi
+
 if [[ -n "${GPU_QUEUE_ROOT:-}" ]]; then
     : "${WORKER_CLUSTER:?WORKER_CLUSTER was not supplied}"
     : "${GPU_WORKER_MAX_TASKS:?GPU_WORKER_MAX_TASKS was not supplied}"

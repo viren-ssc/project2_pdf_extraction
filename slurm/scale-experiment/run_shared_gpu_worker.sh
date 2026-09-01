@@ -83,6 +83,9 @@ export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost"
+export no_proxy="$NO_PROXY"
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 export TMPDIR="${SLURM_TMPDIR:-/fs/vnas_Hssc/dsai/vib000/.tmp/granite-runtime/$WORKER_ID}"
 mkdir -m 700 -p "$TMPDIR"
 

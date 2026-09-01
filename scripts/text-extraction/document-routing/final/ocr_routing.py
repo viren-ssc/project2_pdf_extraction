@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import Any
 
 
-ROUTING_SCHEMA_VERSION = "chandra-routing-1.0"
+ROUTING_SCHEMA_VERSION = "chandra-routing-1.1"
 CHANDRA_TASK_SCHEMA_VERSION = "chandra-task-1.0"
-ROUTING_POLICY_VERSION = "selective-chandra-1.0-shadow"
+ROUTING_POLICY_VERSION = "selective-chandra-1.1-page-local-provenance"
 ROUTING_MODES = {"off", "shadow", "enabled"}
 QUALITY_SCORE_THRESHOLD = 5
 
@@ -198,6 +198,13 @@ def route_page(
         "threshold": QUALITY_SCORE_THRESHOLD,
         "reasons": reasons or ["quality_acceptable"],
         "features": features,
+        "is_scan_candidate": bool(is_scan_candidate),
+        "is_blank": bool(is_blank),
+        "is_photograph_only": bool(is_photograph_only),
+        "is_flattened_form": bool(is_flattened_form),
+        "manual_force": bool(manual_force),
+        "extraction_failed": bool(extraction_failed),
+        "extraction_partial": bool(extraction_partial),
         "interactive_widgets_authoritative": bool(has_interactive_widgets),
     }
 

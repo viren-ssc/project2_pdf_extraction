@@ -149,19 +149,56 @@ class FinalizationQueueTests(unittest.TestCase):
             self.assertEqual(ready["successful_gpu_tasks"], 2)
             self.assertEqual(ready["readiness_reason"], "gpu_tasks_succeeded")
 
-    def test_terminal_gpu_failure_permits_partial_finalization(self) -> None:
+    def test_pipeline_incomplete_exit_zero_retries_finalization(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             gpu, final, _, _ = self.make_queues(Path(folder), (1,))
             self.finish_gpu_document(gpu, 1, failed=True)
             ready = final.reconcile_document(1, now_epoch=160)
             self.assertEqual(ready["terminally_failed_gpu_tasks"], 1)
             self.assertEqual(ready["readiness_reason"], "gpu_tasks_terminal_with_failures")
-            claim = final.claim_document(1, {"worker_id": "final"}, now_epoch=161)
-            terminal = final.complete_claim(
+            claim = final.claim_document(
+                1,
+                {"cluster": "gpsc5", "worker_id": "final"},
+                now_epoch=161,
+            )
+            retry = final.complete_claim(
                 claim, True, False, None, now_epoch=162
             )
-            self.assertTrue(terminal["finalization_command_success"])
-            self.assertFalse(terminal["pipeline_complete"])
+            self.assertEqual(retry["terminal_status"], "retry_pending")
+            self.assertFalse(retry["pipeline_complete"])
+            self.assertIn("pipeline_complete=true", retry["error"])
+
+            self.assertIsNone(final.plan_batch("gpsc5", 1, now_epoch=163))
+            batch = final.plan_batch("gpsc6", 1, now_epoch=163)
+            self.assertIsNotNone(batch)
+            assert batch is not None
+            self.assertEqual(batch["document_indices"], [1])
+
+    def test_heartbeat_renews_claim_and_filesystem_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            _, final, _, _ = self.make_queues(Path(folder), (0,))
+            final.reconcile_all(now_epoch=100)
+            claim = final.claim_document(1, {"worker_id": "a"}, now_epoch=101)
+
+            refreshed = final.refresh_claim(claim, now_epoch=110)
+
+            self.assertEqual(refreshed["heartbeat_epoch"], 110)
+            self.assertEqual(refreshed["lease_expires_epoch"], 140)
+            self.assertTrue(final.paths(1).filesystem_lock.is_dir())
+
+    def test_infrastructure_abandon_does_not_consume_command_attempt(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            _, final, _, _ = self.make_queues(Path(folder), (0,))
+            final.reconcile_all(now_epoch=100)
+            first = final.claim_document(1, {"worker_id": "a"}, now_epoch=101)
+            abandoned = final.abandon_claim(
+                first, "node loss", now_epoch=102
+            )
+            second = final.claim_document(1, {"worker_id": "b"}, now_epoch=103)
+
+            self.assertEqual(abandoned["terminal_status"], "retry_pending")
+            self.assertEqual(first["attempt"], 1)
+            self.assertEqual(second["attempt"], 1)
 
     def test_one_document_does_not_wait_for_another(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -210,7 +247,7 @@ class FinalizationQueueTests(unittest.TestCase):
             second = final.claim_document(1, {"worker_id": "b"}, now_epoch=104)
             self.assertIsNotNone(first)
             self.assertIsNotNone(second)
-            self.assertEqual(second["attempt"], 2)
+            self.assertEqual(second["attempt"], 1)
 
     def test_successful_finalization_is_never_repeated(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

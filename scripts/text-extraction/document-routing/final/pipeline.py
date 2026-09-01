@@ -1041,6 +1041,56 @@ def docling_item_page_number(item: Any) -> int | None:
     return int(provenance[0].page_no)
 
 
+def docling_item_bounding_box(item: Any) -> dict[str, float] | None:
+    """Return the first Docling provenance box in neutral coordinates."""
+
+    provenance = serialize_docling_value(getattr(item, "prov", None) or [])
+    if not isinstance(provenance, list) or not provenance:
+        return None
+    first = provenance[0]
+    if not isinstance(first, dict):
+        return None
+    box = first.get("bbox", first.get("bounding_box"))
+    if not isinstance(box, dict):
+        return None
+    aliases = (
+        ("l", "left", "x0"),
+        ("t", "top", "y0"),
+        ("r", "right", "x1"),
+        ("b", "bottom", "y1"),
+    )
+    values: list[float] = []
+    for names in aliases:
+        value = next((box[name] for name in names if name in box), None)
+        if value is None:
+            return None
+        try:
+            values.append(float(value))
+        except (TypeError, ValueError):
+            return None
+    left, top, right, bottom = values
+    return {"left": left, "top": top, "right": right, "bottom": bottom}
+
+
+def clipped_box_coverage(
+    boxes: list[dict[str, float]], page_width: float, page_height: float
+) -> float:
+    """Return capped page coverage after clipping every provenance box."""
+
+    if page_width <= 0 or page_height <= 0:
+        return 0.0
+    covered = 0.0
+    for box in boxes:
+        raw_left, raw_right = float(box["left"]), float(box["right"])
+        raw_top, raw_bottom = float(box["top"]), float(box["bottom"])
+        left = max(0.0, min(raw_left, raw_right, page_width))
+        right = max(0.0, min(max(raw_left, raw_right), page_width))
+        top = max(0.0, min(raw_top, raw_bottom, page_height))
+        bottom = max(0.0, min(max(raw_top, raw_bottom), page_height))
+        covered += max(0.0, right - left) * max(0.0, bottom - top)
+    return round(min(covered / (page_width * page_height), 1.0), 6)
+
+
 def export_docling_page_markdown(
     document: Any, page_number: int, fallback_text: str
 ) -> tuple[str, str]:
@@ -1373,6 +1423,7 @@ def run_docling_extraction(
     # Collect text items by page so multi-page forms do not mix values from
     # different pages.
     page_text: dict[int, list[str]] = defaultdict(list)
+    text_boxes_by_page: dict[int, list[dict[str, float]]] = defaultdict(list)
 
     for item in document.texts:
         page_number = docling_item_page_number(item)
@@ -1380,6 +1431,9 @@ def run_docling_extraction(
 
         if page_number is not None and text:
             page_text[page_number].append(text)
+        text_box = docling_item_bounding_box(item)
+        if page_number is not None and text_box is not None:
+            text_boxes_by_page[page_number].append(text_box)
 
     # Export every table to a separate CSV file.
     table_counters: dict[int, int] = defaultdict(int)
@@ -1405,6 +1459,7 @@ def run_docling_extraction(
                 "global_table_number": global_index,
                 "page_table_number": page_table_number,
                 "csv_file": str(csv_path),
+                "bounding_box": docling_item_bounding_box(table),
             }
         )
 
@@ -1450,9 +1505,7 @@ def run_docling_extraction(
             "image_file": str(image_path) if image_saved else None,
             "image_error": image_error,
             "classification": classification,
-            "bounding_box": serialize_docling_value(
-                (getattr(picture, "prov", None) or [None])[0]
-            ),
+            "bounding_box": docling_item_bounding_box(picture),
         }
 
         if task_type and not image_saved and not image_error:
@@ -1565,13 +1618,54 @@ def run_docling_extraction(
             if native_text_path
             else ""
         )
+        page_width = float(inspection_page.get("width", 0.0) or 0.0)
+        page_height = float(inspection_page.get("height", 0.0) or 0.0)
+        text_boxes = text_boxes_by_page.get(page_number, [])
+        picture_boxes = [
+            picture["bounding_box"]
+            for picture in pictures
+            if isinstance(picture.get("bounding_box"), dict)
+        ]
+        table_boxes = [
+            table["bounding_box"]
+            for table in tables
+            if isinstance(table.get("bounding_box"), dict)
+        ]
+        widget_boxes = [
+            {
+                "left": float(widget["bbox"][0]),
+                "top": float(widget["bbox"][1]),
+                "right": float(widget["bbox"][2]),
+                "bottom": float(widget["bbox"][3]),
+            }
+            for widget in widgets
+            if isinstance(widget.get("bbox"), list)
+            and len(widget["bbox"]) == 4
+        ]
+        text_coverage = clipped_box_coverage(
+            text_boxes, page_width, page_height
+        )
+        picture_coverage = clipped_box_coverage(
+            picture_boxes, page_width, page_height
+        )
+        table_coverage = clipped_box_coverage(
+            table_boxes, page_width, page_height
+        )
+        form_boxes = [*widget_boxes, *(text_boxes if is_form_candidate else [])]
+        form_coverage = clipped_box_coverage(
+            form_boxes, page_width, page_height
+        )
         features = compute_quality_features(
             text,
             native_text or "",
-            page_width=float(inspection_page.get("width", 0.0) or 0.0),
-            page_height=float(inspection_page.get("height", 0.0) or 0.0),
+            page_width=page_width,
+            page_height=page_height,
             rotation=int(inspection_page.get("rotation", 0) or 0),
             image_count=int(inspection_page.get("image_count", 0) or 0),
+            picture_coverage=picture_coverage,
+            table_coverage=table_coverage,
+            form_coverage=form_coverage,
+            text_like_coverage=text_coverage,
         )
         is_blank = (
             not text.strip()
@@ -1718,6 +1812,18 @@ def run_docling_extraction(
                 "widgets": widgets,
                 "form_candidate": is_form_candidate,
                 "form_analysis": form_analysis,
+                "routing_provenance": {
+                    "page_width": page_width,
+                    "page_height": page_height,
+                    "text_boxes": text_boxes,
+                    "picture_boxes": picture_boxes,
+                    "table_boxes": table_boxes,
+                    "form_boxes": form_boxes,
+                    "text_coverage": text_coverage,
+                    "picture_coverage": picture_coverage,
+                    "table_coverage": table_coverage,
+                    "form_coverage": form_coverage,
+                },
                 "tables": tables,
                 "pictures": pictures,
                 "routes": routes,
