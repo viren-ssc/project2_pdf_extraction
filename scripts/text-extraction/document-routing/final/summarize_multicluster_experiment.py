@@ -379,6 +379,9 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
     final_statuses = read_status_folder(experiment_root / "final-status")
     queue_root = experiment_root / "gpu-queue"
     finalization_queue_root = experiment_root / "finalize-queue"
+    resource_configuration = optional_json(
+        experiment_root / "resource_configuration.json"
+    )
     streaming_finalization = finalization_queue_root.is_dir()
     finalization_tasks = {
         int(record["document_index"]): record
@@ -818,6 +821,7 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
     summary = {
         "report_schema_version": "3.0-streaming-finalization",
         "submitted_epoch": args.submitted_epoch,
+        "requested_resources": resource_configuration,
         "original_records": args.original_records,
         "valid_pdfs": len(rows),
         "excluded_records": max(0, args.original_records - len(rows)),

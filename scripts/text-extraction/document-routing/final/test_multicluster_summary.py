@@ -99,6 +99,14 @@ class MulticlusterSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_folder:
             root = Path(temporary_folder)
             experiment, _ = self.make_experiment(root, 2)
+            requested_resources = {
+                "cpu_cpus_per_pdf": 1,
+                "cpu_memory_per_pdf": "7G",
+                "cpu_array_concurrency_per_cluster": 1000,
+            }
+            (experiment / "resource_configuration.json").write_text(
+                json.dumps(requested_resources), encoding="utf-8"
+            )
             (experiment / "successful_run_folders.txt").write_text(
                 "", encoding="utf-8"
             )
@@ -126,6 +134,9 @@ class MulticlusterSummaryTests(unittest.TestCase):
             self.assertEqual(result["cpu_successes"], 0)
             self.assertEqual(result["makespan_seconds"], 100)
             self.assertTrue(result["partial_report"])
+            self.assertEqual(
+                result["requested_resources"], requested_resources
+            )
 
     def test_sparse_success_maps_finalize_timing(self) -> None:
         """Finalize positions follow the compact successful-run list."""

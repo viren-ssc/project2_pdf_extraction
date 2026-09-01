@@ -168,6 +168,25 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertIn("MODEL_HOST", worker_script)
         self.assertIn("unset HTTP_PROXY HTTPS_PROXY ALL_PROXY", worker_script)
 
+    def test_cpu_resource_overrides_are_scoped_to_cpu_arrays(self) -> None:
+        repository_root = SCRIPT_FOLDER.parents[3]
+        submit_script = (
+            repository_root
+            / "slurm"
+            / "scale-experiment"
+            / "submit_multicluster_experiment.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn('CPU_CPUS_PER_TASK="${CPU_CPUS_PER_TASK:-2}"', submit_script)
+        self.assertIn('CPU_MEMORY="${CPU_MEMORY:-7G}"', submit_script)
+        self.assertEqual(submit_script.count('--cpus-per-task="$CPU_CPUS_PER_TASK"'), 1)
+        self.assertEqual(submit_script.count('--mem="$CPU_MEMORY"'), 1)
+        self.assertIn("resource_configuration.json", submit_script)
+        self.assertIn('[KMGT]$', submit_script)
+        self.assertIn(
+            'chmod 0400 "$EXPERIMENT_ROOT/resource_configuration.json"',
+            submit_script,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

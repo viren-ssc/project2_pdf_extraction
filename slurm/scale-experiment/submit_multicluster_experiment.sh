@@ -8,6 +8,8 @@ PDF_ROOT="${PDF_ROOT:?Set PDF_ROOT to the directory containing the PDFs}"
 SOURCE_PDF_LIST="${SOURCE_PDF_LIST:?Set SOURCE_PDF_LIST to the 100-record manifest}"
 RUN_PREFIX="${RUN_PREFIX:-multicluster_100_v1}"
 CPU_CONCURRENCY="${CPU_CONCURRENCY:-25}"
+CPU_CPUS_PER_TASK="${CPU_CPUS_PER_TASK:-2}"
+CPU_MEMORY="${CPU_MEMORY:-7G}"
 FINAL_CONCURRENCY="${FINAL_CONCURRENCY:-25}"
 FINALIZATION_BATCH_SIZE="${FINALIZATION_BATCH_SIZE:-100}"
 FINALIZATION_MAX_ATTEMPTS="${FINALIZATION_MAX_ATTEMPTS:-3}"
@@ -35,7 +37,8 @@ if [[ ! "$RUN_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
     exit 2
 fi
 
-for setting in CPU_CONCURRENCY FINAL_CONCURRENCY GPU_TASK_MAX_ATTEMPTS \
+for setting in CPU_CONCURRENCY CPU_CPUS_PER_TASK FINAL_CONCURRENCY \
+    GPU_TASK_MAX_ATTEMPTS \
     GPU_CLAIM_LEASE_SECONDS GPU_WORKER_IDLE_SECONDS GPU_WORKER_MAX_TASKS \
     FINALIZATION_BATCH_SIZE FINALIZATION_MAX_ATTEMPTS \
     FINALIZATION_CLAIM_LEASE_SECONDS FINALIZATION_SUBMISSION_LEASE_SECONDS \
@@ -48,6 +51,11 @@ do
         exit 2
     fi
 done
+
+if [[ ! "$CPU_MEMORY" =~ ^[1-9][0-9]*[KMGT]$ ]]; then
+    echo "CPU_MEMORY must be a positive SLURM memory value such as 7G." >&2
+    exit 2
+fi
 
 for setting in V100_WORKERS A100_WORKERS
 do
@@ -99,6 +107,25 @@ fi
 
 mkdir -m 700 "$INDEX_FOLDER" "$CPU_STATUS_FOLDER" "$CPU_TIMING_FOLDER" \
     "$FINAL_STATUS_FOLDER" "$FINAL_TIMING_FOLDER"
+
+python3 - "$EXPERIMENT_ROOT/resource_configuration.json" \
+    "$CPU_CPUS_PER_TASK" "$CPU_MEMORY" "$CPU_CONCURRENCY" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+configuration = {
+    "cpu_cpus_per_pdf": int(sys.argv[2]),
+    "cpu_memory_per_pdf": sys.argv[3],
+    "cpu_array_concurrency_per_cluster": int(sys.argv[4]),
+}
+path.write_text(
+    json.dumps(configuration, ensure_ascii=False, indent=2) + "\n",
+    encoding="utf-8",
+)
+PY
+chmod 0400 "$EXPERIMENT_ROOT/resource_configuration.json"
 
 cp -- "$SOURCE_PDF_LIST" "$IMMUTABLE_SOURCE_LIST"
 
@@ -190,6 +217,8 @@ do
         --output="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-cpu-$cluster-%A_%a.out" \
         --error="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-cpu-$cluster-%A_%a.err" \
         --array="0-$((task_count - 1))%${CPU_CONCURRENCY}" \
+        --cpus-per-task="$CPU_CPUS_PER_TASK" \
+        --mem="$CPU_MEMORY" \
         --export="$COMMON_EXPORT,ARRAY_OFFSET=0,INDEX_LIST=$index_list" \
         "$CPU_SCRIPT")"; then
         job_id="${submission%%;*}"
@@ -245,5 +274,7 @@ echo "Original records: $ORIGINAL_RECORDS"
 echo "Valid PDFs:      $NUM_PDFS"
 echo "Coordinator:     $coordinator_job on gpsc5"
 echo "GPU workers:     $V100_WORKERS V100, $A100_WORKERS A100"
+echo "CPU per PDF:     $CPU_CPUS_PER_TASK CPU, $CPU_MEMORY memory"
+echo "CPU concurrency: $CPU_CONCURRENCY eligible tasks per cluster"
 echo "GPU task retries: $GPU_TASK_MAX_ATTEMPTS attempts, ${GPU_CLAIM_LEASE_SECONDS}s lease"
 echo "Experiment root: $EXPERIMENT_ROOT"
