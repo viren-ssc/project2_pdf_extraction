@@ -1,74 +1,143 @@
-# Reusable GPU allocation test
+# Reusing a GPU allocation on Slurm
 
-This experiment checks whether GPSC7 permits multiple `srun` job steps inside
-one existing A100 allocation. Confirm the requested duration and GPU count with
-the cluster administrators before extending the test. Reserved idle GPUs are
-still charged to the project and are unavailable to other queued work.
+I tested this on the GPSC7 A100 partition. The idea is to submit one small job
+that keeps a GPU allocation open, then run our actual programs inside it with
+`srun`. This means we do not request a new GPU allocation for every program.
 
-Run all commands from the repository root on the HPC login node. First create
-the log directory because Slurm opens log files before starting the script:
+## Read this before submitting
+
+- Start with the two-GPU, 30-minute test described below.
+- Confirm how many GPUs, CPU cores, and how much memory the real programs need.
+- Make sure all simultaneous programs fit within the holding job's resources.
+- Confirm that the requested wall time is allowed on the partition.
+- Use `srun` for work inside the allocation. Using `sbatch` creates a new job
+  that returns to the normal queue.
+- Save results regularly because Slurm stops every program when the holding
+  job reaches its time limit.
+- Release the allocation as soon as the work is complete.
+
+## How the holding job works
+
+The holding job is basically a loop like this:
+
+```python
+import time
+
+while True:
+    time.sleep(60)
+```
+
+The loop does not use the GPUs. It only keeps the parent Slurm job running.
+The real programs are started separately inside that job.
+
+## Step 1: Submit the test holder
+
+Run these commands from the project folder on the HPC login node:
 
 ```bash
 mkdir -p logs/hoarding-gpu-test
 sbatch -M gpsc7 hoarding-gpu-test/hold_gpu_allocation.sh
 ```
 
-The test defaults to two A100 GPUs for 30 minutes. Wait for the allocation to
-reach `RUNNING`, replacing `123456` with the ID printed by `sbatch`:
+The test holder requests two A100 GPUs, eight CPU cores, 64 GB of memory, and
+30 minutes. Slurm prints a job number similar to this:
 
-```bash
-squeue -M gpsc7 -j 123456
+```text
+Submitted batch job 123456 on cluster gpsc7
 ```
 
-Check one GPU with the default `nvidia-smi` command:
+Save the number printed for your job:
 
 ```bash
-bash hoarding-gpu-test/run_gpu_step.sh 123456
+allocation_id=123456
 ```
 
-Run two independent one-GPU steps concurrently:
+Check its status:
 
 ```bash
-bash hoarding-gpu-test/run_gpu_step.sh 123456 \
-  bash -lc 'echo "$CUDA_VISIBLE_DEVICES"; nvidia-smi; sleep 60' \
-  > logs/hoarding-gpu-test/step-1.log 2>&1 &
-step_one_pid=$!
-
-bash hoarding-gpu-test/run_gpu_step.sh 123456 \
-  bash -lc 'echo "$CUDA_VISIBLE_DEVICES"; nvidia-smi; sleep 60' \
-  > logs/hoarding-gpu-test/step-2.log 2>&1 &
-step_two_pid=$!
-
-wait "$step_one_pid" "$step_two_pid"
+squeue -M gpsc7 -j "$allocation_id"
 ```
 
-`--exclusive --exact` lets Slurm assign disjoint resources to concurrent
-steps. Do not use `--overlap` for independent GPU programs because it permits
-resource sharing between steps.
+Wait until the state says `RUNNING`. If it says `PENDING`, Slurm has not
+assigned the GPUs yet.
 
-The step request can be adjusted without editing the script:
+## Step 2: Test one GPU
+
+Run this exact command:
+
+```bash
+bash hoarding-gpu-test/run_gpu_step.sh "$allocation_id"
+```
+
+This runs `nvidia-smi` on one reserved GPU. If the GPU information appears,
+the reusable allocation is working.
+
+## Step 3: Run the actual program
+
+For a Python file named `actualwork.py`, run:
 
 ```bash
 STEP_CPUS=4 STEP_MEMORY=24G STEP_GPUS=1 \
-  bash hoarding-gpu-test/run_gpu_step.sh 123456 python my_gpu_program.py
+  bash hoarding-gpu-test/run_gpu_step.sh "$allocation_id" \
+  bash -lc 'source "$HOME/shared_cache_env.sh"; python actualwork.py'
 ```
 
-An authorized larger allocation can be requested by overriding the `#SBATCH`
-defaults on submission. The parent allocation must contain enough CPUs and
-memory for all simultaneous steps:
+Replace `actualwork.py` with the real script name. The settings mean:
+
+- `STEP_CPUS=4` gives this program four CPU cores.
+- `STEP_MEMORY=24G` gives this program 24 GB of regular RAM.
+- `STEP_GPUS=1` gives this program one GPU.
+
+These settings do not request new resources. They divide the resources that
+already belong to the holding job.
+
+The test holder has two GPUs, so two programs can run at the same time when
+each asks for one GPU. To run a program in the background and save its output:
 
 ```bash
-sbatch -M gpsc7 \
-  --gres=gpu:4 \
-  --cpus-per-task=16 \
-  --mem=128G \
-  --time=7-00:00:00 \
-  hoarding-gpu-test/hold_gpu_allocation.sh
+STEP_CPUS=4 STEP_MEMORY=24G STEP_GPUS=1 \
+  bash hoarding-gpu-test/run_gpu_step.sh "$allocation_id" \
+  bash -lc 'source "$HOME/shared_cache_env.sh"; python actualwork.py' \
+  > logs/hoarding-gpu-test/actualwork.log 2>&1 &
 ```
 
-The cluster may reject the one-week wall time because partition and quality of
-service limits take precedence. Stop the allocation as soon as the work ends:
+Check all programs running inside the holder:
 
 ```bash
-scancel -M gpsc7 123456
+squeue -M gpsc7 --steps -j "$allocation_id"
 ```
+
+The combined resources cannot exceed what the holder owns. In this test, two
+programs can each use four CPU cores, 24 GB of RAM, and one GPU. A third GPU
+program waits until one of the first two finishes.
+
+## Common problems
+
+- `No such file or directory` usually means the Python filename or environment
+  is wrong. Do not copy a placeholder such as `/path/to/python`.
+- If the allocation cannot be found, check the job number and make sure it was
+  submitted to GPSC7.
+- If a new step waits, the existing steps may already be using all the GPUs,
+  CPU cores, or memory.
+- Different programs may both show their assigned GPU as GPU 0. This is normal.
+  Slurm gives each program a private view of its assigned GPU.
+- Python imports can take a while. Check `squeue` before pressing Ctrl+C because
+  Ctrl+C may interrupt the current `srun` command.
+
+## Step 4: Release the GPUs
+
+Cancel the holding job as soon as the work is complete:
+
+```bash
+scancel -M gpsc7 "$allocation_id"
+```
+
+Confirm that the job is gone:
+
+```bash
+squeue -M gpsc7 -j "$allocation_id"
+```
+
+For a larger run, the GPU count and time can be changed during submission. Do
+that only after confirming the cluster limit and having enough real work ready
+to use the requested resources.
