@@ -8,8 +8,8 @@ Docling or Granite commands; Docling requires `DOCLING_ARTIFACTS_PATH`.
 
 ## Active jobs
 
-- `final/` runs one PDF through CPU inspection/extraction, conditional GPU
-  chart processing, and finalization.
+- `final/` runs one PDF through CPU inspection/extraction, conditional Granite
+  picture processing, optional enabled Chandra processing, and finalization.
 - `warc-pilot/` runs validated PDF manifests as corresponding SLURM arrays.
 - `benchmarks/` contains CPU-allocation experiments.
 - `evaluation/` submits the controlled legacy regression workflow.
@@ -38,7 +38,9 @@ bash slurm/final/submit_final_pipeline.sh \
   a100_chart_test
 ```
 
-The submitter prints the three job IDs and an exact `sacct` command for timing.
+The submitter prints the CPU, Granite, and finalization job IDs and, when
+Chandra routing is enabled, the additional Chandra job ID. It also prints an
+exact `sacct` command for timing.
 A successful final run contains `source.pdf`, `combined_result.md`,
 `document_result.json`, and `run_summary.json` with `pipeline_complete` set to
 true.

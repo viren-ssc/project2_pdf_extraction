@@ -72,7 +72,8 @@ digital interactive form
 scanned or flattened form
   → generic structural form detection + OCR/Docling
   → successful extraction with explicit field-coverage uncertainty
-  → prioritized for Chandra page fallback when selective routing is enabled
+  → prioritized for Chandra only when the page is also a scan candidate and
+    has no interactive widgets
 
 table
   → Docling TableFormer
@@ -1123,12 +1124,14 @@ information for the synthetic matched samples.
 
 #### `scripts/text-extraction/document-routing/final/pipeline.py`
 
-The complete production logic. It exposes four subcommands:
+The complete production logic. It exposes four workflow stages plus one
+persistent-service variant:
 
 ```text
 inspect  → PyMuPDF
 extract  → Docling/Tesseract
 charts   → Granite Vision
+granite-service → the same picture tasks through a persistent vLLM endpoint
 finalize → deterministic merge and HTML-table rendering
 ```
 
@@ -1142,6 +1145,8 @@ It also contains:
 - CSV-to-embedded-HTML conversion
 - Markdown table replacement
 - Chart task creation and result merging
+- Page-quality feature calculation and selective Chandra task creation
+- Page-boundary preservation guards for Chandra replacement
 - Output metadata and completion checks
 
 #### `scripts/text-extraction/document-routing/final/README.md`
@@ -1177,7 +1182,8 @@ Memory: 7 GB
 
 #### `slurm/final/run_final_gpu.sh`
 
-Runs on a V100 node. It:
+Runs on the GPU target selected by the submitter, V100 on GPSC5 by default or
+A100 on GPSC7 when `GPU_TARGET=a100`. It:
 
 1. Checks `picture_tasks.jsonl`, with a fallback to `chart_tasks.jsonl`.
 2. Exits immediately when no informative pictures exist.
@@ -1205,13 +1211,16 @@ User-facing wrapper for one PDF. It submits:
 
 ```text
 CPU job
-  ↓ afterok
-GPU job
-  ↓ afterok
-Finalize job
+  +-- afterok --> Granite picture job
+  +-- afterok --> optional Chandra job in enabled mode
+                       |
+                       +-- all required jobs --> Finalize job
 ```
 
-It prints all job IDs and the output folder.
+Shadow mode is the default and records Chandra selections without submitting
+the optional Chandra job. Enabled mode requires `GPU_TARGET=a100` and a healthy
+`CHANDRA_MODEL_ENDPOINT`. The submitter prints all submitted job IDs and the
+output folder.
 
 ---
 
@@ -1254,9 +1263,14 @@ outputs/final/<run-name>/
 ├── pymupdf_inspection.json
 ├── document.md
 ├── document.json
+├── document_pages.md
 ├── document_with_html_tables.md
+├── document_with_inline_charts.md
+├── document_with_inline_forms.md
 ├── training_text.md
 ├── routing_manifest.json
+├── routing_decisions.jsonl
+├── chandra_tasks.jsonl
 ├── chart_tasks.jsonl
 ├── picture_tasks.jsonl
 ├── document_result.json
@@ -1303,6 +1317,19 @@ The Docling document with pipe-style tables replaced by HTML tables generated
 from the canonical CSV files. This file is useful when reviewing the corrected
 Docling document by itself.
 
+### `document_pages.md`
+
+Page-scoped Docling Markdown joined with explicit page-boundary comments. It is
+the safe replacement surface for enabled Chandra results. The original
+`document.md` remains unchanged for comparison.
+
+### `document_with_inline_charts.md` and `document_with_inline_forms.md`
+
+Progressive deterministic renderings used during finalization. The first adds
+successful Granite chart data and photograph descriptions to the HTML-table
+document. The second also places structured forms and is the document body used
+by `combined_result.md`.
+
 ### `combined_result.md`
 
 The primary readable final result. It begins with
@@ -1311,13 +1338,15 @@ photograph results.
 
 ### `training_text.md`
 
-The downstream-cleaned Markdown intended for LLM training preparation. It is
-created after tables, charts, and forms have been placed. It preserves HTML
-tables, extracted chart data and summaries, readable form values, checkbox and
-radio states, meaningful button labels, and normal document content. It removes
-internal placement comments, unresolved image placeholders, duplicated
-Docling form reconstructions, structured form JSON, form extraction method
-labels, and known mechanical controls such as Submit, Reset, and Print.
+The downstream-cleaned Markdown intended for LLM training preparation. It
+starts from the document after HTML tables and Granite picture results have
+been placed. It inserts a simplified semantic block only for authoritative
+PyMuPDF widget forms with usable fields. Generic Docling form blocks are not
+inserted again because their source text already remains in the document. It
+preserves HTML tables, chart data and summaries, normal document content, and
+useful widget values and states. It removes internal placement comments,
+unresolved image placeholders, structured debug data, password values, and
+known mechanical controls such as Submit, Reset, and Print.
 
 This cleanup is a deterministic in-memory text pass. It does not run another
 model or parse the PDF again. Raw `document.md`, `document.json`, widget data,
@@ -1337,6 +1366,19 @@ Docling's machine-readable document representation.
 
 The document-level routing record, including page count, detected tables,
 charts, forms, and task counts.
+
+### `routing_decisions.jsonl`
+
+One reproducible selective Chandra decision per page, including scan
+candidacy, page-local coverage features, reasons, priority, mode, selection,
+and submission state. Shadow selections have `selected=true` and
+`submit=false`.
+
+### `chandra_tasks.jsonl`
+
+Trusted page-image tasks published only when a Chandra decision has
+`submit=true`, which requires enabled mode. Shadow mode records decisions but
+does not publish automatic or manually forced page tasks.
 
 ### `chart_tasks.jsonl`
 
@@ -1379,9 +1421,11 @@ Structured form result for a page.
 
 Readable reconstructed form output.
 
-### `charts/page_*_chart_*/`
+### `charts/page_*_chart_*/` and `charts/page_*_photograph_*/`
 
-Chart crop results, data, summary, and Granite runtime metadata.
+Granite results and runtime metadata. Charts contain canonical CSV plus a
+factual summary; photographs contain a grounded description. The source crops
+remain under `assets/`.
 
 ---
 
@@ -1833,9 +1877,16 @@ pilot, but additional evaluation is still needed for:
 - Bilingual forms with unusual layouts
 - PDFs containing mixed digital and scanned pages
 - Bad but non-empty native text layers
-- Multiple PDFs inside one ZIP record
-- Archive members whose extension is not `.pdf` but whose bytes are PDF
 - Production-scale compact JSONL output and temporary-workspace cleanup
+- Clean end-to-end throughput measurement without infrastructure failures or
+  reduced GPU availability
+- Chandra calibration strong enough to change the default from shadow mode
+
+The active multicluster input-preparation path now safely recovers multiple
+valid PDF members from ZIP records and recognizes members by PDF bytes rather
+than filename extension. Archive member size, total expansion, member count,
+and compression ratio remain bounded. This recovery is implemented, but larger
+corpus evaluation is still required.
 
 The production WARC design should eventually write one compact record per PDF
 into compressed JSONL shards while retaining source provenance:
@@ -1866,20 +1917,24 @@ Use Docling for layout, OCR, tables, pictures, and document structure.
         ↓
 Use Granite only where visual semantics are necessary: charts and photographs.
         ↓
+Record selective Chandra decisions for difficult pages; submit them only in enabled mode.
+        ↓
+Preserve Docling pages when Chandra replacement could lose tables, pictures, or forms.
+        ↓
 Keep tables as CSV and render them deterministically as HTML.
         ↓
-Use SLURM dependencies and arrays to separate environments and run PDFs in parallel.
+Use per-document dependencies for one PDF or durable queues and retries at scale.
         ↓
 Preserve provenance and uncertainty instead of silently guessing.
 ```
 
 ---
 
-## 32. Scale experiment with compact GPU shards
+## 32. Legacy compact-shard scale workflow
 
-The scale workflow under `slurm/scale-experiment/` is intended for the staged
-100, 1,000, and 20,000-PDF experiments. It does not schedule one GPU task per
-PDF. CPU extraction finishes first, then
+This earlier workflow remains available for comparison but is superseded by
+the multicluster shared-queue workflow documented below. It does not schedule
+one GPU task per PDF. CPU extraction finishes first, then
 `build_picture_task_shards.py` collects only chart and photograph tasks into a
 configurable number of persistent GPU-worker shards. Each GPU worker loads
 Granite once and processes many images.
@@ -1934,9 +1989,37 @@ forms and extraction failures are prioritized, and other scan candidates use
 cheap Docling/native-text quality features. Production routing never reads
 ground truth.
 
+The current policy is `selective-chandra-1.1-page-local-provenance` with a
+score threshold of 5. Manual overrides and failed or partial Docling extraction
+are always selected unless routing mode is `off`. A form gets the always-route
+treatment only when inspection marks the page as a scan candidate, the generic
+form detector accepts it, and it has no interactive widgets. Blank and
+photograph-only pages are excluded unless an earlier always-route condition
+applies. Remaining pages can be selected only when they are scan candidates.
+Their additive score is:
+
+- 8 points for a nonblank page with no usable Docling text.
+- 3 points when Docling has fewer than 40 visible characters or fewer than 8
+  words.
+- 3 points when replacement characters are at least 1 percent.
+- 2 points when suspicious characters are at least 12 percent.
+- 3 points when repeated OCR patterns are at least 10 percent.
+- 3 points when text-like layout covers at least 8 percent of the page but
+  Docling returns fewer than 100 characters.
+- 2 points when native text has at least 100 characters and native/Docling
+  character-count agreement is below 25 percent.
+- 1 point for a page rotated 90 or 270 degrees.
+
+Mode changes publication, not the underlying policy. `off` records no selected
+pages; `shadow` records qualifying pages with `selected=true` and
+`submit=false`; `enabled` also writes their tasks to `chandra_tasks.jsonl`.
+The router treats interactive widget values as authoritative metadata rather
+than a reason to send a page by itself.
+
 Each run retains these auditable files:
 
-- `routing_decisions.jsonl` uses schema `chandra-routing-1.0`.
+- `routing_decisions.jsonl` uses schema `chandra-routing-1.1` and records the
+  page-local evidence needed to audit the decision.
 - `chandra_tasks.jsonl` uses schema `chandra-task-1.0` and trusted run-local
   paths.
 - `pages/docling-text/` and `pages/markdown/` retain the Docling fallback.

@@ -26,7 +26,7 @@ PDF/WARC payload
   -> JSON + Markdown + CSV/HTML + provenance
 ```
 
-Routing is evidence-based. Native widgets go to PyMuPDF; scanned pages use Tesseract through Docling; tables use TableFormer; and flattened forms use conservative schema-free generic parsing. Difficult flattened forms are also prioritized by the selective Chandra router. Granite receives only Docling picture crops classified as charts or informative photographs; it does not receive whole form pages. Uncertain content is preserved rather than guessed.
+Routing is evidence-based. Native widgets go to PyMuPDF; scanned pages use Tesseract through Docling; tables use TableFormer; and flattened forms use conservative schema-free generic parsing. A form is automatically prioritized by the selective Chandra router only when its page is also a scan candidate and it has no interactive widgets. Granite receives only Docling picture crops classified as charts or informative photographs; it does not receive whole form pages. Uncertain content is preserved rather than guessed.
 
 PyMuPDF is intentionally a fast inspector and special-case extractor, while Docling remains the primary layout-aware document representation. The project values reading order, headings, tables, and structure, not text presence alone.
 
@@ -91,6 +91,11 @@ python scripts/text-extraction/document-routing/final/pipeline.py inspect --help
 python scripts/text-extraction/document-routing/final/pipeline.py extract --help
 ```
 
+The Python entry point also exposes `granite-service`, which processes the same
+validated picture tasks through an already-running OpenAI-compatible vLLM
+endpoint. It is an execution variant of the Granite stage, not a separate
+content route.
+
 For a validated WARC sample batch:
 
 ```bash
@@ -149,29 +154,36 @@ python scripts/text-extraction/document-routing/final/validate_pdf_manifest.py -
 
 Never use ground-truth text as extraction input. Preserve raw outputs before cleanup, keep CSV as the canonical table format, and retain source WARC URI, record identifiers, hashes, archive-member names, errors, and routing decisions when extending production ingestion.
 
-## Large-scale informative-picture workflow
+## Large-scale active workflow
 
-The 20,000-PDF workflow avoids scheduling one GPU job per PDF. CPU extraction
-runs first, informative chart and photograph tasks are compacted into shards,
-and each GPU worker loads Granite once to process many images. Large CPU and
-finalize arrays are submitted in configurable chunks.
+The active multicluster workflow avoids scheduling one GPU job per PDF. It
+first seals and validates the requested inputs, including bounded recovery of
+PDF members from ZIP files. CPU extraction is distributed across GPSC5 through
+GPSC8. Each completed document publishes its Granite picture work, and its
+Chandra work only when enabled, into a shared durable queue. Persistent workers
+load a model once and process many tasks while later PDFs are still being
+extracted. Finalization is document-local, so a PDF with no GPU work does not
+wait for the global queue.
 
 ```bash
 PDF_ROOT=/path/to/pdfs \
 SOURCE_PDF_LIST=/path/to/pdf_list.txt \
-RUN_PREFIX=scale_20k \
-GPU_WORKERS=32 \
-GPU_CONCURRENCY=2 \
-bash slurm/scale-experiment/submit_scale_experiment.sh
+RUN_PREFIX=multicluster_run_name \
+REQUESTED_SAMPLE_SIZE=1000 \
+V100_WORKERS=2 \
+A100_WORKERS=4 \
+CHANDRA_ROUTING_MODE=shadow \
+bash slurm/scale-experiment/submit_multicluster_experiment.sh
 ```
 
-`GPU_WORKERS` controls the number of persistent task shards. `GPU_CONCURRENCY`
-controls how many one-GPU workers may run simultaneously and should be set only
-after checking the account and QOS limits. Use a new `RUN_PREFIX` for every
-experiment because shard folders are intentionally not overwritten.
-CPU failures are recorded per PDF. The coordinator continues with the exact
-successful-run list, so one corrupt or unusually expensive PDF does not block
-Granite processing and finalization for the rest of the experiment.
+Use a new `RUN_PREFIX` for every experiment because sealed manifests, queues,
+and run folders are intentionally not overwritten. CPU attempts, GPU claims,
+and finalization claims have bounded retries and durable status records. Node
+failures rotate to another cluster, memory failures advance through configured
+memory tiers, and timeouts advance through configured walltime tiers. One
+terminal document failure does not block successful documents, but aggregate
+success remains false unless every recoverable document completes its required
+work.
 
 ## Current limitations
 
