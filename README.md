@@ -2,7 +2,7 @@
 
 This repository develops and evaluates a bilingual English/French pipeline for extracting useful content from heterogeneous Government of Canada PDFs recovered from WARC archives. It handles born-digital text, image-only scans, tables, interactive and flattened forms, charts, mixed-layout pages, and files incorrectly labelled as PDFs. Misleading text layers are included in evaluation but are not yet detected reliably in every document.
 
-The active implementation is `scripts/text-extraction/document-routing/final/pipeline.py` (pipeline version `final-1.8`). The longer experiment record and operational notes are in `scripts/text-extraction/document-routing/final/README.md`.
+The active implementation is `scripts/text-extraction/document-routing/final/pipeline.py` (pipeline version `final-2.0`). The longer experiment record and operational notes are in `scripts/text-extraction/document-routing/final/README.md`.
 
 Project 2 is the PDF-extraction component of a larger CanAI workflow. General archive cataloguing, deduplication, and corpus-wide WARC curation belong to Project 1. This repository performs only the targeted WARC retrieval and payload validation needed to develop and evaluate PDF extraction. Its cleaned, provenance-preserving documents are intended to feed Project 3, which compares RAG with long-context question answering. Do not modify shared curation outputs in place.
 
@@ -13,7 +13,8 @@ The pipeline is deliberately split across environments because its dependencies 
 1. **Inspect - PyMuPDF (`canai-rag`)**: saves native page text, detects scan candidates, and reads exact interactive form widgets.
 2. **Extract - Docling (`canai-docling`)**: runs OCR when needed, exports document Markdown/JSON and canonical table CSVs, detects form-like structure, classifies pictures, and queues informative crops. Explicit logo and icon crops are not persisted.
 3. **Pictures - Granite Vision (`canai-granite-v100`)**: processes chart-classified crops into source-language CSV and summaries, and photograph-classified crops into grounded factual summaries. Explicit logo and icon placeholders are removed, while unknown or unsupported pictures are retained for review.
-4. **Finalize - standard CPU environment**: merges stage outputs, renders CSV tables as stable embedded HTML, inserts reconstructed forms, charts, and photograph summaries near their source positions, and records completion and runtime metadata.
+4. **Selective page fallback - Chandra OCR 2 (`canai-chandra-ocr2`)**: records quality-based page selections in shadow mode by default. In enabled mode, it processes difficult pages, including flattened scan forms and failed or partial Docling extractions, through a persistent vLLM service.
+5. **Finalize - standard CPU environment**: merges stage outputs, renders CSV tables as stable embedded HTML, inserts reconstructed forms, charts, and photograph summaries near their source positions, and records completion and runtime metadata.
 
 ```text
 PDF/WARC payload
@@ -21,10 +22,11 @@ PDF/WARC payload
   -> PyMuPDF inspection
   -> Docling OCR/layout/tables/forms/pictures
   -> Granite Vision for detected charts and photographs
+  -> optional Chandra fallback for selected difficult pages
   -> JSON + Markdown + CSV/HTML + provenance
 ```
 
-Routing is evidence-based. Native widgets go to PyMuPDF; scanned pages use Tesseract through Docling; tables use TableFormer; flattened forms use conservative generic parsing or an optional known-template schema; uncertain content is preserved rather than guessed.
+Routing is evidence-based. Native widgets go to PyMuPDF; scanned pages use Tesseract through Docling; tables use TableFormer; and flattened forms use conservative schema-free generic parsing. Difficult flattened forms are also prioritized by the selective Chandra router. Granite receives only Docling picture crops classified as charts or informative photographs; it does not receive whole form pages. Uncertain content is preserved rather than guessed.
 
 PyMuPDF is intentionally a fast inspector and special-case extractor, while Docling remains the primary layout-aware document representation. The project values reading order, headings, tables, and structure, not text presence alone.
 
@@ -81,12 +83,6 @@ From the repository root on the configured cluster:
 bash slurm/final/submit_final_pipeline.sh path/to/input.pdf run_name
 ```
 
-For a known flattened form, supply a schema as the third argument:
-
-```bash
-bash slurm/final/submit_final_pipeline.sh input.pdf run_name path/to/schema.json
-```
-
 The submitter creates an `afterok` chain of CPU extraction, conditional GPU picture processing, and finalization. To inspect the stage interfaces without loading their heavy dependencies:
 
 ```bash
@@ -103,7 +99,7 @@ bash slurm/warc-pilot/submit_warc_pilot_arrays.sh
 
 The wrapper checks each payload for the literal `%PDF-` signature before submitting bounded CPU, GPU, and finalize arrays. The current benchmark-selected CPU allocation is 2 CPUs and 7 GB per PDF.
 
-That allocation came from a controlled 24-PDF comparison at a fixed 24-core budget. Two CPUs per PDF produced the best projected throughput (about 134 PDFs/hour in that test) even though four CPUs reduced individual-document latency. On the SSC `standard` partition, memory is coupled to CPU allocation (`DefMemPerCPU=3604` MB); the former 16 GB request silently allocated five CPUs. Seven GB keeps the job at two CPUs and covered the observed sample peak of about 5.2 GiB. These are benchmark results, not universal capacity guarantees; unusually large documents need a higher-memory retry path.
+That allocation came from a controlled 24-PDF comparison at a fixed 24-core budget. Two CPUs per PDF produced the best projected throughput (about 134 PDFs/hour in that test) even though four CPUs reduced individual-document latency. On the SSC `standard` partition, memory is coupled to CPU allocation (`DefMemPerCPU=3604` MB); the former 16 GB request silently allocated five CPUs. Seven GB keeps the job at two CPUs and covered the observed sample peak of about 5.2 GiB. The multicluster recovery workflow now retries memory outliers through configurable 7, 14, and 28 GB tiers rather than raising the allocation for every PDF.
 
 ## Outputs
 
@@ -112,6 +108,8 @@ Each active run is written to `outputs/final/<run-name>/`. Important files are:
 - `pymupdf_inspection.json`: native text, images, scan signals, widgets, and inspection timing.
 - `document.md` / `document.json`: raw Docling exports retained for audit and evaluation.
 - `routing_manifest.json`: per-page routes, languages, tables, pictures, and queued informative images.
+- `routing_decisions.jsonl`: one auditable selective Chandra decision per page.
+- `chandra_tasks.jsonl`: submitted Chandra page tasks; automatic and manually forced selections remain empty in shadow mode and are published only in enabled mode.
 - `tables/*.csv`: authoritative table data; `tables/*.html` is the display representation.
 - `forms/`: structured fields and readable form reconstructions.
 - `charts/`: Granite data, summaries, and metadata for charts and photographs.
@@ -179,6 +177,6 @@ Granite processing and finalization for the rest of the experiment.
 
 The system has controlled-test and small real-pilot evidence, not production-scale validation. Difficult cases remain: degraded or rotated scans, borderless and multi-page tables, handwriting, stamps, unusual bilingual forms, reliable page-selective OCR for mixed digital/scanned documents, plausible but incorrect hidden text, and archives containing multiple or extensionless PDFs. Form, chart, and photograph placement in Markdown is heuristic because flattened Markdown cannot preserve the PDF's full two-dimensional geometry.
 
-The anticipated corpus may approach two million PDFs, so the next optimization work should measure whole-cluster throughput rather than isolated latency. Planned experiments include persistent multi-PDF Docling workers to avoid repeated model initialization, page-level quality routing, deduplication before expensive extraction, compact compressed output shards to reduce filesystem pressure, informative-picture GPU queues with batching, and a higher-memory retry route.
+The anticipated corpus may approach two million PDFs, so optimization work should measure whole-cluster throughput rather than isolated latency. The active scale workflow already has page-quality routing, persistent shared GPU queues, bounded task attempts, leased-claim recovery, per-document finalization, and higher-memory CPU retries. Remaining work includes calibrating Chandra before enabling automatic routing, improving page-selective OCR for mixed documents, reducing filesystem pressure, and obtaining a clean throughput benchmark without cluster failures or GPU-maintenance delays.
 
-Surya and Chandra are research candidates, not dependencies of the active pipeline. A fair OCR study should give Tesseract and Surya identical rendered pages, compare CPU-parallel Tesseract with GPU-batched Surya on the actual HPC hardware, and measure accuracy, reading order, pages/hour, memory/VRAM, and contention with Granite chart jobs. Chandra should initially be evaluated as a costly fallback for unusually difficult scans, handwriting, forms, tables, or charts. No replacement is justified until its quality gain outweighs its end-to-end resource cost.
+Surya remains a future research candidate. Chandra OCR 2 is now integrated as a selective page fallback, but automatic decisions remain in shadow mode by default until calibration is complete. Enabled Chandra results replace only safe page boundaries; pages containing tables, picture placeholders, widgets, or detected form structure retain the Docling version so authoritative non-text content is not lost.

@@ -46,7 +46,7 @@ scripts/text-extraction/document-routing/final/pipeline.py
 Its current version is:
 
 ```text
-final-1.9
+final-2.0
 ```
 
 ---
@@ -72,6 +72,7 @@ digital interactive form
 scanned or flattened form
   → generic structural form detection + OCR/Docling
   → successful extraction with explicit field-coverage uncertainty
+  → prioritized for Chandra page fallback when selective routing is enabled
 
 table
   → Docling TableFormer
@@ -81,6 +82,10 @@ table
 chart
   → Docling detection and crop
   → Granite Vision chart extraction
+
+Granite input boundary
+  → chart and informative-photograph crops only
+  → never the whole flattened form page merely because it is a form
 
 explicit logo or icon
   → retain classification provenance
@@ -1420,7 +1425,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-1.9"
+PIPELINE_VERSION = "final-2.0"
 ```
 
 ---

@@ -297,5 +297,6 @@ This configuration had the highest projected throughput under the fixed
 
 The earlier 16 GB request effectively allocated five CPUs because memory is
 coupled to CPU allocation on the SSC `standard` partition. The current setting
-is benchmark-derived, not a guarantee for unusually large documents; a
-higher-memory retry route is still needed.
+is benchmark-derived, not a guarantee for unusually large documents. The
+multicluster coordinator now sends memory outliers through configurable 7, 14,
+and 28 GB retry tiers while preserving the first-attempt failure record.
