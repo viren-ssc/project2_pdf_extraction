@@ -12,6 +12,7 @@ import uuid
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 
 SCRIPT_FOLDER = Path(__file__).resolve().parent
@@ -83,6 +84,33 @@ class PreparePdfInputsTests(unittest.TestCase):
             )
             self.assertEqual(duplicate["source_indices"], [0, 2])
             self.assertEqual(audits[1]["pdf_header_offset"], 8)
+            recovered_root = (root / "experiment" / "recovered").resolve()
+            for document in documents:
+                effective = Path(str(document["effective_path"]))
+                self.assertEqual(effective.parent, recovered_root)
+                self.assertEqual(effective.name, f"{document['sha256']}.pdf")
+
+            (root / "UPPER.PDF").write_bytes(pdf_bytes("changed later"))
+            self.assertEqual(Path(duplicate["effective_path"]).read_bytes(), value)
+
+    def test_direct_pdf_identity_comes_from_staged_bytes(self) -> None:
+        with writable_temporary_directory() as folder:
+            root = Path(folder)
+            original = pdf_bytes("original")
+            changed = pdf_bytes("changed while staging")
+            (root / "source.pdf").write_bytes(original)
+
+            def changing_copy(_source: Path, destination: Path) -> None:
+                Path(destination).write_bytes(changed)
+
+            with mock.patch.object(PREPARE.shutil, "copyfile", changing_copy):
+                audits, documents = self.prepare(root, ["source.pdf"])
+
+            self.assertEqual(audits[0]["classification"], "direct_pdf")
+            self.assertEqual(len(documents), 1)
+            recovered = Path(str(documents[0]["effective_path"]))
+            self.assertEqual(recovered.read_bytes(), changed)
+            self.assertEqual(documents[0]["sha256"], PREPARE.sha256_file(recovered))
 
     def test_zip_recovers_all_pdf_members_and_preserves_relationships(self) -> None:
         with writable_temporary_directory() as folder:

@@ -1021,6 +1021,29 @@ class GpuTaskQueueTests(unittest.TestCase):
         self.assertIn('scontrol requeue "$SLURM_JOB_ID"', coordinator)
         self.assertIn("coordinator_interrupted.json", coordinator)
         self.assertIn("mark_coordinator_interrupted", coordinator)
+        self.assertIn("assert_coordinator_ownership", coordinator)
+        self.assertIn(
+            'COORDINATOR_JOB_ID="${SLURM_JOB_ID:-manual-${BASHPID}}"',
+            coordinator,
+        )
+        self.assertIn('"$(<"$COORDINATOR_LEASE/job_id")" == "$COORDINATOR_JOB_ID"', coordinator)
+        self.assertIn('printf \'%s\\n\' "$COORDINATOR_JOB_ID"', coordinator)
+        self.assertIn("recover_reserved_job_id", coordinator)
+        self.assertIn("confirmed_absent", coordinator)
+        self.assertIn("unavailable", coordinator)
+        self.assertIn("squeue_ok == 1 && sacct_ok == 1", coordinator)
+        self.assertIn(
+            'SACCT_STARTTIME="$(date -d "@$SUBMITTED_EPOCH"',
+            coordinator,
+        )
+        self.assertIn('--starttime="$SACCT_STARTTIME"', coordinator)
+        self.assertNotIn('--starttime="$SUBMITTED_EPOCH"', coordinator)
+        self.assertGreaterEqual(
+            coordinator.count("heartbeat_coordinator_lease"), 4
+        )
+        self.assertNotIn("2>/dev/null || true", coordinator[coordinator.index("recover_reserved_job_id"):coordinator.index("record_recovered_job")])
+        self.assertIn("start-submission", coordinator)
+        self.assertIn("expected-cleanup/$job_id", coordinator)
         self.assertIn("ArrayTaskID", coordinator)
         self.assertIn("submit_completed_gpu_continuations", coordinator)
         self.assertIn("max_tasks|worker_deadline", coordinator)

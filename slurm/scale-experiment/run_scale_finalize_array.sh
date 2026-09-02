@@ -113,7 +113,6 @@ if (( final_status == 0 )); then
         pipeline_complete="true"
     else
         pipeline_complete="false"
-        status_value="failed"
     fi
 fi
 

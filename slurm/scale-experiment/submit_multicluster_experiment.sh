@@ -10,6 +10,7 @@ RUN_PREFIX="${RUN_PREFIX:-multicluster_100_v1}"
 CPU_CONCURRENCY="${CPU_CONCURRENCY:-25}"
 CPU_CPUS_PER_TASK="${CPU_CPUS_PER_TASK:-1}"
 CPU_MEMORY="${CPU_MEMORY:-7G}"
+CPU_WALLTIME="${CPU_WALLTIME:-01:00:00}"
 FINAL_CONCURRENCY="${FINAL_CONCURRENCY:-25}"
 FINALIZATION_BATCH_SIZE="${FINALIZATION_BATCH_SIZE:-100}"
 FINALIZATION_MAX_ATTEMPTS="${FINALIZATION_MAX_ATTEMPTS:-3}"
@@ -65,8 +66,41 @@ do
     fi
 done
 
-if [[ ! "$CPU_MEMORY" =~ ^[1-9][0-9]*[KMGT]$ ]]; then
+if [[ ! "$CPU_MEMORY" =~ ^[1-9][0-9]*G$ ]]; then
     echo "CPU_MEMORY must be a positive SLURM memory value such as 7G." >&2
+    exit 2
+fi
+
+IFS=',' read -r -a cpu_memory_tiers <<< "$CPU_MEMORY_TIERS"
+for memory_tier in "${cpu_memory_tiers[@]}"
+do
+    if [[ ! "$memory_tier" =~ ^[1-9][0-9]*G$ ]]; then
+        echo "Every CPU_MEMORY_TIERS value must use whole gigabytes, such as 14G." >&2
+        exit 2
+    fi
+done
+
+IFS=',' read -r -a cpu_walltime_tiers <<< "$CPU_WALLTIME_TIERS"
+for walltime_tier in "${cpu_walltime_tiers[@]}"
+do
+    if [[ ! "$walltime_tier" =~ ^[0-9]+:[0-5][0-9]:[0-5][0-9]$ ]]; then
+        echo "Every CPU_WALLTIME_TIERS value must use HH:MM:SS." >&2
+        exit 2
+    fi
+done
+
+if [[ ! "$CPU_WALLTIME" =~ ^[0-9]+:[0-5][0-9]:[0-5][0-9]$ ]]; then
+    echo "CPU_WALLTIME must use HH:MM:SS." >&2
+    exit 2
+fi
+
+if [[ "${CPU_MEMORY_TIERS%%,*}" != "$CPU_MEMORY" ]]; then
+    echo "CPU_MEMORY must equal the first CPU_MEMORY_TIERS value." >&2
+    exit 2
+fi
+
+if [[ "${CPU_WALLTIME_TIERS%%,*}" != "$CPU_WALLTIME" ]]; then
+    echo "CPU_WALLTIME must equal the first CPU_WALLTIME_TIERS value." >&2
     exit 2
 fi
 
@@ -126,6 +160,16 @@ FINALIZATION_QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routin
 CPU_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_cpu_array.sh"
 COORDINATOR="$PROJECT_ROOT/slurm/scale-experiment/run_multicluster_coordinator.sh"
 CLUSTERS=(gpsc5 gpsc6 gpsc7 gpsc8)
+
+for export_value in "$PROJECT_ROOT" "$SOURCE_PDF_LIST" "$PDF_ROOT" \
+    "$EXPERIMENT_ROOT" "$IMMUTABLE_SOURCE_LIST" "$CHANDRA_ENDPOINT_FILE" \
+    "$HOME" "$PATH"
+do
+    if [[ "$export_value" == *','* || "$export_value" == *$'\n'* ]]; then
+        echo "SLURM export values cannot contain commas or newlines: $export_value" >&2
+        exit 2
+    fi
+done
 
 mkdir -m 700 -p "$PROJECT_ROOT/logs/scale-experiment"
 chmod 700 "$PROJECT_ROOT/logs/scale-experiment"
@@ -210,6 +254,7 @@ configuration = {
     "cpu": {
         "cpus_per_pdf": $CPU_CPUS_PER_TASK,
         "initial_memory": "$CPU_MEMORY",
+        "initial_walltime": "$CPU_WALLTIME",
         "memory_tiers": "$CPU_MEMORY_TIERS".split(","),
         "walltime_tiers": "$CPU_WALLTIME_TIERS".split(","),
         "retry_backoff_seconds": [int(value) for value in "$CPU_RETRY_BACKOFF_SECONDS".split(",")],
@@ -297,6 +342,7 @@ do
         --array="0-$((task_count - 1))%${CPU_CONCURRENCY}" \
         --cpus-per-task="$CPU_CPUS_PER_TASK" \
         --mem="$CPU_MEMORY" \
+        --time="$CPU_WALLTIME" \
         --export="$COMMON_EXPORT,ARRAY_OFFSET=0,INDEX_LIST=$index_list" \
         "$CPU_SCRIPT")"; then
         job_id="${submission%%;*}"
@@ -357,7 +403,7 @@ echo "Recoverable PDFs: $NUM_PDFS"
 echo "Requested sample met: $([[ $NUM_PDFS -eq $REQUESTED_SAMPLE_SIZE ]] && echo true || echo false)"
 echo "Coordinator:     $coordinator_job on gpsc5"
 echo "GPU workers:     $V100_WORKERS V100, $A100_WORKERS A100"
-echo "CPU per PDF:     $CPU_CPUS_PER_TASK CPU, $CPU_MEMORY memory"
+echo "CPU per PDF:     $CPU_CPUS_PER_TASK CPU, $CPU_MEMORY, $CPU_WALLTIME"
 echo "CPU concurrency: $CPU_CONCURRENCY eligible tasks per cluster"
 echo "GPU task retries: $GPU_TASK_MAX_ATTEMPTS attempts, ${GPU_CLAIM_LEASE_SECONDS}s lease"
 echo "Experiment root: $EXPERIMENT_ROOT"

@@ -583,7 +583,13 @@ class FinalizationQueue:
             "command_success": command_success,
             "pipeline_complete": pipeline_complete,
             "error": effective_error,
-            "outcome": "success" if effective_success else "command_failed",
+            "outcome": (
+                "success"
+                if effective_success
+                else "pipeline_incomplete"
+                if command_success
+                else "command_failed"
+            ),
         }
         write_json_atomically(
             paths.attempts_folder
@@ -596,7 +602,8 @@ class FinalizationQueue:
             terminal = {
                 **task,
                 "attempt_count": int(claim["attempt"]),
-                "finalization_command_success": effective_success,
+                "finalization_command_success": command_success,
+                "effective_pipeline_success": effective_success,
                 "pipeline_complete": pipeline_complete,
                 "terminal_status": "success" if effective_success else "failed",
                 "terminal_epoch": now_epoch,

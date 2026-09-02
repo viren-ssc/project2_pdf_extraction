@@ -35,6 +35,8 @@ CLUSTER_ROTATION = ("gpsc5", "gpsc6", "gpsc7", "gpsc8")
 DEFAULT_MEMORY_TIERS_GB = (7, 14, 28)
 DEFAULT_WALLTIME_TIERS_SECONDS = (3600, 7200, 14400)
 DEFAULT_BACKOFF_SECONDS = (120, 600, 1800)
+DOCUMENT_LOCK_LEASE_SECONDS = 3600
+SUBMISSION_LEASE_SECONDS = 300
 
 
 def epoch_now() -> int:
@@ -81,18 +83,58 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 @contextmanager
 def document_lock(root: Path, document_id: str) -> Iterator[None]:
-    """Use atomic directory creation as a portable per-document mutex."""
+    """Acquire a recoverable owner-token lease for one document."""
 
     lock = root / "locks" / f"{document_id}.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        lock.mkdir()
-    except FileExistsError as error:
-        raise RuntimeError(f"Document is already locked: {document_id}") from error
+    owner_token = uuid.uuid4().hex
+    now_epoch = epoch_now()
+
+    for _ in range(2):
+        try:
+            lock.mkdir()
+            write_json_atomically(
+                lock / "owner.json",
+                {
+                    "owner_token": owner_token,
+                    "pid": os.getpid(),
+                    "acquired_epoch": now_epoch,
+                    "expires_epoch": now_epoch + DOCUMENT_LOCK_LEASE_SECONDS,
+                },
+            )
+            break
+        except FileExistsError as error:
+            try:
+                owner = read_json(lock / "owner.json")
+                expires_epoch = int(owner.get("expires_epoch", 0))
+            except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
+                try:
+                    expires_epoch = int(lock.stat().st_mtime) + 30
+                except FileNotFoundError:
+                    continue
+            if expires_epoch > now_epoch:
+                raise RuntimeError(
+                    f"Document is already locked: {document_id}"
+                ) from error
+            stale = root / "locks" / (
+                f"{document_id}.stale-{now_epoch}-{uuid.uuid4().hex}"
+            )
+            try:
+                os.rename(lock, stale)
+            except (FileNotFoundError, OSError):
+                continue
+            shutil.rmtree(stale, ignore_errors=True)
+    else:
+        raise RuntimeError(f"Could not recover document lock: {document_id}")
     try:
         yield
     finally:
-        lock.rmdir()
+        try:
+            owner = read_json(lock / "owner.json")
+        except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
+            owner = {}
+        if owner.get("owner_token") == owner_token:
+            shutil.rmtree(lock, ignore_errors=True)
 
 
 def parse_memory_gb(value: str | int) -> int:
@@ -756,6 +798,12 @@ class CpuAttemptLedger:
         """Reserve ready retries in cluster/resource batches."""
 
         now_epoch = now_epoch or epoch_now()
+        existing = []
+        for batch_path in sorted((self.root / "retry-batches").glob("*/batch.json")):
+            batch = read_json(batch_path)
+            if batch.get("status") in {"planned", "submitting"}:
+                existing.append(batch)
+
         groups: dict[tuple[str, int, int], list[dict[str, Any]]] = defaultdict(list)
         for document in self.documents():
             if (
@@ -807,6 +855,8 @@ class CpuAttemptLedger:
                 "index_path": str(index_path),
                 "status": "planned",
                 "planned_epoch": now_epoch,
+                "submission_lease_expires_epoch": 0,
+                "submission_job_name": None,
             }
             write_json_atomically(folder / "batch.json", batch)
             for document in documents:
@@ -819,12 +869,19 @@ class CpuAttemptLedger:
                     self.document_path(document["document_id"]), document
                 )
             batches.append(batch)
-        return batches
+        return existing + batches
 
     def plan_fallback_batch(self, now_epoch: int | None = None) -> dict[str, Any] | None:
         """Reserve page-image fallback preparation after failed allocations settle."""
 
         now_epoch = now_epoch or epoch_now()
+        for batch_path in sorted(
+            (self.root / "fallback-batches").glob("*/batch.json")
+        ):
+            batch = read_json(batch_path)
+            if batch.get("status") in {"planned", "submitting"}:
+                return batch
+
         groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for document in self.documents():
             if (
@@ -873,6 +930,8 @@ class CpuAttemptLedger:
             "document_indices": [item["document_index"] for item in documents],
             "status": "planned",
             "planned_epoch": now_epoch,
+            "submission_lease_expires_epoch": 0,
+            "submission_job_name": None,
         }
         write_json_atomically(folder / "batch.json", batch)
         for document in documents:
@@ -882,6 +941,33 @@ class CpuAttemptLedger:
                 updated_epoch=now_epoch,
             )
             write_json_atomically(self.document_path(document["document_id"]), document)
+        return batch
+
+    def mark_submission_started(
+        self,
+        batch_kind: str,
+        reservation_id: str,
+        job_name: str,
+        now_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Lease one durable batch while its Slurm submission is in flight."""
+
+        if batch_kind not in {"retry", "fallback"}:
+            raise ValueError(f"Unsupported batch kind: {batch_kind}")
+        now_epoch = now_epoch or epoch_now()
+        folder_name = "retry-batches" if batch_kind == "retry" else "fallback-batches"
+        batch_path = self.root / folder_name / reservation_id / "batch.json"
+        batch = read_json(batch_path)
+        if batch.get("status") not in {"planned", "submitting"}:
+            raise RuntimeError(f"Batch is not available for submission: {reservation_id}")
+        batch.update(
+            status="submitting",
+            submission_job_name=job_name,
+            submission_started_epoch=now_epoch,
+            submission_lease_expires_epoch=now_epoch + SUBMISSION_LEASE_SECONDS,
+            submission_attempts=int(batch.get("submission_attempts", 0)) + 1,
+        )
+        write_json_atomically(batch_path, batch)
         return batch
 
     def record_fallback_submission(
@@ -902,6 +988,7 @@ class CpuAttemptLedger:
             job_id=job_id,
             error=error or None,
             submitted_epoch=now_epoch,
+            submission_lease_expires_epoch=0,
         )
         write_json_atomically(batch_path, batch)
         indices = set(int(item) for item in batch["document_indices"])
@@ -1082,6 +1169,7 @@ class CpuAttemptLedger:
             job_id=job_id,
             submission_error=error or None,
             submitted_epoch=now_epoch,
+            submission_lease_expires_epoch=0,
         )
         write_json_atomically(batch_path, batch)
         documents_by_index = {
@@ -1215,14 +1303,29 @@ class CpuAttemptLedger:
                 continue
             document_index = int(document["document_index"])
             producer_path = queue_root / "producers" / f"{document_index:06d}.json"
-            if not producer_path.is_file():
+            producer_record = read_json(producer_path) if producer_path.is_file() else {}
+            expected_status = (
+                "success" if document["status"] == "success" else "failed"
+            )
+            if document.get("producer_publication_terminal"):
+                expected_status = "failed"
+            if producer_record.get("status") != expected_status:
                 producer = {
                     "cluster": "coordinator",
                     "slurm_job_id": str(document.get("scheduled_job_id") or ""),
                     "worker_id": "cpu-ledger-reconciliation",
                 }
                 try:
-                    if document["status"] == "success":
+                    if document.get("producer_publication_terminal"):
+                        run_folder = Path(document["run_folder"])
+                        queue.record_producer_failure(
+                            document_index,
+                            run_folder if run_folder.is_dir() else None,
+                            "CPU output publication previously exhausted retries",
+                            producer,
+                        )
+                        failed += 1
+                    elif document["status"] == "success":
                         queue.publish_document(
                             document_index,
                             Path(document["run_folder"]),
@@ -1240,11 +1343,64 @@ class CpuAttemptLedger:
                             producer,
                         )
                         failed += 1
-                except (OSError, RuntimeError, ValueError):
-                    missing += 1
-                    continue
+                except (OSError, RuntimeError, ValueError) as error:
+                    with document_lock(self.root, document["document_id"]):
+                        current = read_json(
+                            self.document_path(document["document_id"])
+                        )
+                        failures = int(
+                            current.get("producer_publication_failures", 0)
+                        ) + 1
+                        current.update(
+                            producer_publication_failures=failures,
+                            producer_publication_error=(
+                                f"{type(error).__name__}: {error}"
+                            ),
+                            updated_epoch=epoch_now(),
+                        )
+                        write_json_atomically(
+                            self.document_path(document["document_id"]), current
+                        )
+                    if failures < 3:
+                        missing += 1
+                        continue
+                    try:
+                        run_folder = Path(document["run_folder"])
+                        queue.record_producer_failure(
+                            document_index,
+                            run_folder if run_folder.is_dir() else None,
+                            "CPU output publication failed after three attempts: "
+                            f"{type(error).__name__}: {error}",
+                            producer,
+                        )
+                        with document_lock(self.root, document["document_id"]):
+                            current = read_json(
+                                self.document_path(document["document_id"])
+                            )
+                            current.update(
+                                producer_publication_terminal=True,
+                                producer_publication_terminal_epoch=epoch_now(),
+                                producer_publication_status="failed",
+                                updated_epoch=epoch_now(),
+                            )
+                            write_json_atomically(
+                                self.document_path(document["document_id"]), current
+                            )
+                        failed += 1
+                    except (OSError, RuntimeError, ValueError):
+                        missing += 1
+                        continue
 
-            value = "success" if document["status"] == "success" else "failed"
+            try:
+                producer_record = read_json(producer_path)
+            except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
+                missing += 1
+                continue
+            if producer_record.get("status") not in {"success", "failed"}:
+                missing += 1
+                continue
+
+            value = str(producer_record["status"])
             status_path = status_folder / f"{document_index:06d}.status"
             temporary = status_path.with_name(
                 f".{status_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
@@ -1360,6 +1516,14 @@ def build_parser() -> argparse.ArgumentParser:
     retry_submission.add_argument("--job-id")
     retry_submission.add_argument("--error", default="")
 
+    start_submission = subparsers.add_parser("start-submission")
+    start_submission.add_argument("--ledger-root", type=Path, required=True)
+    start_submission.add_argument(
+        "--batch-kind", choices=("retry", "fallback"), required=True
+    )
+    start_submission.add_argument("--reservation-id", required=True)
+    start_submission.add_argument("--job-name", required=True)
+
     submission_failure = subparsers.add_parser("record-submission-failure")
     submission_failure.add_argument("--ledger-root", type=Path, required=True)
     submission_failure.add_argument("--index-list", type=Path, required=True)
@@ -1440,7 +1604,7 @@ def main() -> None:
                 for batch in result:
                     print(
                         "\t".join(
-                            str(batch[key])
+                            str(batch.get(key) if batch.get(key) is not None else "")
                             for key in (
                                 "reservation_id",
                                 "cluster",
@@ -1448,6 +1612,9 @@ def main() -> None:
                                 "walltime",
                                 "index_path",
                                 "dependency_preflight_required",
+                                "status",
+                                "submission_job_name",
+                                "submission_lease_expires_epoch",
                             )
                         )
                     )
@@ -1463,6 +1630,12 @@ def main() -> None:
                 args.job_id,
                 args.error,
             )
+        elif args.command == "start-submission":
+            result = ledger.mark_submission_started(
+                args.batch_kind,
+                args.reservation_id,
+                args.job_name,
+            )
         elif args.command == "record-submission-failure":
             result = ledger.record_submission_failure(
                 args.index_list, args.cluster, args.error
@@ -1477,9 +1650,13 @@ def main() -> None:
             result = ledger.plan_fallback_batch()
             if args.summary_line:
                 if result:
-                    print("\t".join(str(result[key]) for key in (
-                        "reservation_id", "cluster", "index_path"
-                    )))
+                    print("\t".join(
+                        str(result.get(key) if result.get(key) is not None else "")
+                        for key in (
+                        "reservation_id", "cluster", "index_path", "status",
+                        "submission_job_name", "submission_lease_expires_epoch"
+                        )
+                    ))
                 return
         elif args.command == "record-fallback-submission":
             result = ledger.record_fallback_submission(

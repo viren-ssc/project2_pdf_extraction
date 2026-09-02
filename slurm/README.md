@@ -118,6 +118,8 @@ GPU_CLAIM_LEASE_SECONDS=900 \
 GPU_WORKER_IDLE_SECONDS=30 \
 GPU_WORKER_MAX_TASKS=1000 \
 CPU_MAX_ATTEMPTS=12 \
+CPU_MEMORY=7G \
+CPU_WALLTIME=01:00:00 \
 CPU_MEMORY_TIERS=7G,14G,28G \
 CPU_WALLTIME_TIERS=01:00:00,02:00:00,04:00:00 \
 CPU_RETRY_BACKOFF_SECONDS=120,600,1800 \
@@ -151,8 +153,12 @@ does not prevent Granite chart or photograph recovery.
 
 Input preparation seals `source_audit.jsonl` and `documents.jsonl` before the
 CPU, GPU, and finalization expected counts are initialized. Invalid source
-records are reported and are not replaced. Recovered ZIP payloads stay under
-the ignored experiment root and never modify the shared PDF corpus.
+records are reported and are not replaced. Direct PDFs and recovered ZIP
+payloads are copied into content-addressed storage under the ignored
+experiment root, so later corpus changes cannot alter a sealed experiment.
+The initial `CPU_MEMORY` and `CPU_WALLTIME` must match the first configured
+retry tiers, preventing an OOM or timeout retry from requesting fewer
+resources than the failed allocation.
 
 The coordinator owns `cpu-attempt-ledger/`. It reconciles only job IDs recorded
 in the experiment, submits retries in cluster and resource-tier batches, and

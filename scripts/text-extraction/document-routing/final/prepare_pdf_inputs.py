@@ -430,6 +430,7 @@ def prepare_inputs(
 
     if audit_path.exists() or documents_path.exists() or recovered_root.exists():
         raise FileExistsError("Input preparation outputs already exist")
+    create_private_directory(recovered_root, parents=True)
 
     for source_index, source_record in enumerate(sources):
         source_path = (
@@ -476,25 +477,46 @@ def prepare_inputs(
                     source_path, limits.header_bytes
                 )
                 if valid:
-                    assert header_offset is not None
-                    digest = sha256_file(source_path)
-                    add_document(
-                        documents,
-                        source_path,
-                        digest,
-                        relationship(
-                            source_index,
-                            source_record,
-                            "direct_pdf",
-                            None,
-                            header_offset,
-                        ),
+                    staging = recovered_root.parent / (
+                        f".direct-staging-{uuid.uuid4().hex}"
                     )
+                    create_private_directory(staging)
+                    temporary = staging / "payload.partial"
+                    try:
+                        shutil.copyfile(source_path, temporary)
+                        staged_valid, staged_reason, staged_header_offset = validate_pdf(
+                            temporary, limits.header_bytes
+                        )
+                        if not staged_valid:
+                            audit["reason"] = (
+                                "source_changed_during_staging:" + staged_reason
+                            )
+                            audits.append(audit)
+                            continue
+                        assert staged_header_offset is not None
+                        digest = sha256_file(temporary)
+                        published = publish_recovered_pdf(
+                            temporary, recovered_root, digest
+                        )
+                        add_document(
+                            documents,
+                            published,
+                            digest,
+                            relationship(
+                                source_index,
+                                source_record,
+                                "direct_pdf",
+                                None,
+                                staged_header_offset,
+                            ),
+                        )
+                    finally:
+                        shutil.rmtree(staging, ignore_errors=True)
                     audit.update(
                         classification="direct_pdf",
                         reason="",
                         recovered_document_ids=[digest],
-                        pdf_header_offset=header_offset,
+                        pdf_header_offset=staged_header_offset,
                     )
                 else:
                     audit["reason"] = reason

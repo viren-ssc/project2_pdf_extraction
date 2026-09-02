@@ -165,6 +165,8 @@ class FinalizationQueueTests(unittest.TestCase):
                 claim, True, False, None, now_epoch=162
             )
             self.assertEqual(retry["terminal_status"], "retry_pending")
+            self.assertTrue(retry["command_success"])
+            self.assertEqual(retry["outcome"], "pipeline_incomplete")
             self.assertFalse(retry["pipeline_complete"])
             self.assertIn("pipeline_complete=true", retry["error"])
 

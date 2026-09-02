@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import types
 import unittest
 import uuid
 from contextlib import contextmanager
@@ -469,6 +470,137 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             self.assertEqual(document["attempt_count"], 2)
             self.assertEqual(document["status"], "retry_pending")
 
+    def test_restart_recovers_inflight_retry_and_fallback_batches(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            self.fail_attempt(ledger, "node_failure")
+            retry = ledger.plan_retry_batches(now_epoch=102)[0]
+            ledger.mark_submission_started(
+                "retry", retry["reservation_id"], "pdf-retry-reservation", 103
+            )
+
+            reopened = LEDGER.CpuAttemptLedger.open(root / "ledger")
+            planned = reopened.plan_retry_batches(now_epoch=104)
+            self.assertEqual(len(planned), 1)
+            self.assertEqual(planned[0]["reservation_id"], retry["reservation_id"])
+            self.assertEqual(planned[0]["status"], "submitting")
+
+            document = reopened.documents()[0]
+            document.update(
+                status="chandra_fallback_pending",
+                fallback_after_epoch=0,
+                last_allocation_terminal=True,
+            )
+            LEDGER.write_json_atomically(
+                reopened.document_path(document["document_id"]), document
+            )
+            fallback = reopened.plan_fallback_batch(now_epoch=105)
+            assert fallback is not None
+            reopened.mark_submission_started(
+                "fallback",
+                fallback["reservation_id"],
+                "pdf-fallback-reservation",
+                106,
+            )
+            recovered = LEDGER.CpuAttemptLedger.open(
+                root / "ledger"
+            ).plan_fallback_batch(now_epoch=107)
+            assert recovered is not None
+            self.assertEqual(recovered["reservation_id"], fallback["reservation_id"])
+            self.assertEqual(recovered["status"], "submitting")
+
+    def test_aborted_success_producer_is_republished(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            document = ledger.documents()[0]
+            document.update(status="success", terminal=True)
+            LEDGER.write_json_atomically(
+                ledger.document_path(document["document_id"]), document
+            )
+            queue_root = root / "queue"
+            producer_path = queue_root / "producers" / "000001.json"
+            producer_path.parent.mkdir(parents=True)
+            producer_path.write_text(
+                json.dumps({"status": "failed", "publication_state": "aborted"}),
+                encoding="utf-8",
+            )
+
+            class FakeQueue:
+                def publish_document(self, *args, **kwargs):
+                    producer_path.write_text(
+                        json.dumps({"status": "success"}), encoding="utf-8"
+                    )
+
+            fake_module = types.SimpleNamespace(
+                GpuTaskQueue=types.SimpleNamespace(open=lambda _root: FakeQueue())
+            )
+            with mock.patch.dict(sys.modules, {"gpu_task_queue": fake_module}):
+                result = ledger.sync_producers(
+                    queue_root, root / "runs.txt", root / "statuses"
+                )
+
+            self.assertEqual(result["published"], 1)
+            self.assertEqual(
+                (root / "statuses" / "000001.status").read_text(encoding="utf-8"),
+                "success\n",
+            )
+
+    def test_persistent_producer_publication_failure_is_terminal(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            document = ledger.documents()[0]
+            document.update(status="success", terminal=True)
+            LEDGER.write_json_atomically(
+                ledger.document_path(document["document_id"]), document
+            )
+            queue_root = root / "queue"
+            producer_path = queue_root / "producers" / "000001.json"
+            producer_path.parent.mkdir(parents=True)
+            publication_calls = 0
+
+            class FakeQueue:
+                def publish_document(self, *args, **kwargs):
+                    nonlocal publication_calls
+                    publication_calls += 1
+                    raise OSError("shared filesystem unavailable")
+
+                def record_producer_failure(self, *args, **kwargs):
+                    producer_path.write_text(
+                        json.dumps({"status": "failed"}), encoding="utf-8"
+                    )
+
+            fake_module = types.SimpleNamespace(
+                GpuTaskQueue=types.SimpleNamespace(open=lambda _root: FakeQueue())
+            )
+            with mock.patch.dict(sys.modules, {"gpu_task_queue": fake_module}):
+                first = ledger.sync_producers(
+                    queue_root, root / "runs.txt", root / "statuses"
+                )
+                second = ledger.sync_producers(
+                    queue_root, root / "runs.txt", root / "statuses"
+                )
+                third = ledger.sync_producers(
+                    queue_root, root / "runs.txt", root / "statuses"
+                )
+                fourth = ledger.sync_producers(
+                    queue_root, root / "runs.txt", root / "statuses"
+                )
+
+            self.assertEqual(first["missing"], 1)
+            self.assertEqual(second["missing"], 1)
+            self.assertEqual(third["missing"], 0)
+            self.assertEqual(fourth["missing"], 0)
+            self.assertEqual(publication_calls, 3)
+            saved = LEDGER.read_json(
+                ledger.document_path(document["document_id"])
+            )
+            self.assertTrue(saved["producer_publication_terminal"])
+            self.assertEqual(third["failed"], 1)
+            self.assertEqual(
+                (root / "statuses" / "000001.status").read_text(encoding="utf-8"),
+                "failed\n",
+            )
+
     def test_restart_reads_identical_durable_status(self) -> None:
         with test_directory() as root:
             ledger = self.make_ledger(root)
@@ -484,6 +616,22 @@ class CpuAttemptLedgerTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "already locked"):
                     with LEDGER.document_lock(ledger.root, "doc-1"):
                         pass
+
+    def test_expired_document_lock_is_reclaimed(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            lock = ledger.root / "locks" / "doc-1.lock"
+            lock.mkdir()
+            LEDGER.write_json_atomically(
+                lock / "owner.json",
+                {"owner_token": "dead", "expires_epoch": 1},
+            )
+
+            with LEDGER.document_lock(ledger.root, "doc-1"):
+                owner = LEDGER.read_json(lock / "owner.json")
+                self.assertNotEqual(owner["owner_token"], "dead")
+
+            self.assertFalse(lock.exists())
 
 
 if __name__ == "__main__":

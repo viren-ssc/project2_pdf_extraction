@@ -210,10 +210,20 @@ class OcrRoutingTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn('CPU_CPUS_PER_TASK="${CPU_CPUS_PER_TASK:-1}"', submit_script)
         self.assertIn('CPU_MEMORY="${CPU_MEMORY:-7G}"', submit_script)
+        self.assertIn('CPU_WALLTIME="${CPU_WALLTIME:-01:00:00}"', submit_script)
+        self.assertIn('--time="$CPU_WALLTIME"', submit_script)
+        self.assertIn(
+            "CPU_MEMORY must equal the first CPU_MEMORY_TIERS value",
+            submit_script,
+        )
+        self.assertIn(
+            "Every CPU_MEMORY_TIERS value must use whole gigabytes",
+            submit_script,
+        )
+        self.assertNotIn("[KMGT]$", submit_script)
         self.assertEqual(submit_script.count('--cpus-per-task="$CPU_CPUS_PER_TASK"'), 1)
         self.assertEqual(submit_script.count('--mem="$CPU_MEMORY"'), 1)
         self.assertIn("resource_configuration.json", submit_script)
-        self.assertIn('[KMGT]$', submit_script)
         self.assertIn(
             'chmod 0400 "$EXPERIMENT_ROOT/resource_configuration.json"',
             submit_script,

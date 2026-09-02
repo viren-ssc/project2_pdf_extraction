@@ -46,6 +46,7 @@ GPU_SUBMISSION_REPORT="$EXPERIMENT_ROOT/gpu_worker_submissions.tsv"
 FINAL_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_finalize_array.sh"
 CLUSTERS=(gpsc5 gpsc6 gpsc7 gpsc8)
 COORDINATOR_STARTED="$(date +%s)"
+SACCT_STARTTIME="$(date -d "@$SUBMITTED_EPOCH" '+%Y-%m-%dT%H:%M:%S')"
 SESSION_SECONDS="$TIMEOUT_SECONDS"
 if (( SESSION_SECONDS > 104400 )); then
     SESSION_SECONDS=104400
@@ -56,16 +57,23 @@ FINAL_SUBMISSION_RECHECK_SECONDS=120
 SETTLE_RETRY_SECONDS=60
 COORDINATOR_LEASE="$EXPERIMENT_ROOT/coordinator-lease"
 COORDINATOR_STATE="$EXPERIMENT_ROOT/coordinator_checkpoint.json"
-COORDINATOR_OWNER="${SLURM_JOB_ID:-manual}"
+COORDINATOR_JOB_ID="${SLURM_JOB_ID:-manual-${BASHPID}}"
+COORDINATOR_OWNER="${COORDINATOR_JOB_ID}-${SLURM_RESTART_COUNT:-0}-${BASHPID}-$(date +%s%N)"
 COORDINATOR_REQUEUE_REQUESTED=0
 INTERRUPTED_MARKER="$EXPERIMENT_ROOT/coordinator_interrupted.json"
 
 acquire_coordinator_lease() {
     if mkdir -m 700 "$COORDINATOR_LEASE" 2>/dev/null; then
         :
-    elif [[ -f "$COORDINATOR_LEASE/owner" && \
-            "$(<"$COORDINATOR_LEASE/owner")" == "$COORDINATOR_OWNER" ]]; then
-        :
+    elif [[ -f "$COORDINATOR_LEASE/job_id" && \
+            "$(<"$COORDINATOR_LEASE/job_id")" == "$COORDINATOR_JOB_ID" ]]; then
+        # A Slurm requeue keeps its job ID. Fence the prior incarnation now
+        # instead of waiting for its heartbeat to become stale.
+        stale_folder="$EXPERIMENT_ROOT/coordinator-stale-leases"
+        mkdir -m 700 -p "$stale_folder"
+        mv -- "$COORDINATOR_LEASE" \
+            "$stale_folder/lease-$(date +%s)-${COORDINATOR_OWNER}"
+        mkdir -m 700 "$COORDINATOR_LEASE"
     elif [[ -f "$COORDINATOR_LEASE/heartbeat_epoch" ]] && \
          (( $(date +%s) - $(<"$COORDINATOR_LEASE/heartbeat_epoch") > 300 )); then
         stale_folder="$EXPERIMENT_ROOT/coordinator-stale-leases"
@@ -77,11 +85,21 @@ acquire_coordinator_lease() {
         echo "Another coordinator owns $COORDINATOR_LEASE" >&2
         exit 1
     fi
+    printf '%s\n' "$COORDINATOR_JOB_ID" > "$COORDINATOR_LEASE/job_id"
     printf '%s\n' "$COORDINATOR_OWNER" > "$COORDINATOR_LEASE/owner"
     date +%s > "$COORDINATOR_LEASE/heartbeat_epoch"
 }
 
+assert_coordinator_ownership() {
+    if [[ ! -f "$COORDINATOR_LEASE/owner" || \
+          "$(<"$COORDINATOR_LEASE/owner")" != "$COORDINATOR_OWNER" ]]; then
+        echo "Coordinator lease ownership was lost." >&2
+        exit 75
+    fi
+}
+
 heartbeat_coordinator_lease() {
+    assert_coordinator_ownership
     temporary="$COORDINATOR_LEASE/heartbeat_epoch.tmp.${SLURM_JOB_ID:-manual}"
     date +%s > "$temporary"
     mv -- "$temporary" "$COORDINATOR_LEASE/heartbeat_epoch"
@@ -90,7 +108,8 @@ heartbeat_coordinator_lease() {
 release_coordinator_lease() {
     if [[ -f "$COORDINATOR_LEASE/owner" && \
           "$(<"$COORDINATOR_LEASE/owner")" == "$COORDINATOR_OWNER" ]]; then
-        rm -f -- "$COORDINATOR_LEASE/owner" \
+        rm -f -- "$COORDINATOR_LEASE/job_id" \
+            "$COORDINATOR_LEASE/owner" \
             "$COORDINATOR_LEASE/heartbeat_epoch"
         rmdir -- "$COORDINATOR_LEASE" 2>/dev/null || true
     fi
@@ -108,6 +127,7 @@ mark_coordinator_interrupted() {
 }
 
 checkpoint_and_requeue() {
+    assert_coordinator_ownership
     temporary="$COORDINATOR_STATE.tmp.${SLURM_JOB_ID}"
     printf '{"schema_version":"scale-coordinator-checkpoint-1.0",' > "$temporary"
     printf '"job_id":"%s","checkpoint_epoch":%s}\n' \
@@ -136,6 +156,7 @@ if [[ -f "$INTERRUPTED_MARKER" ]]; then
 fi
 
 record_job() {
+    assert_coordinator_ownership
     stage="$1"
     cluster="$2"
     submission="$3"
@@ -153,12 +174,15 @@ record_job() {
 }
 
 cancel_and_settle_jobs() {
+    assert_coordinator_ownership
     stage_pattern="$1"
     settle_deadline="${2:-$SETTLE_DEADLINE_EPOCH}"
     jobs=()
 
     while IFS=$'\t' read -r stage cluster job_id
     do
+        assert_coordinator_ownership
+        heartbeat_coordinator_lease
         if [[ "$stage" =~ $stage_pattern && "$job_id" =~ ^[0-9]+$ ]]; then
             jobs+=("$cluster:$job_id")
 
@@ -171,6 +195,7 @@ cancel_and_settle_jobs() {
                 mv -- "$temporary_cleanup" "$cleanup_file"
             fi
 
+            assert_coordinator_ownership
             scancel -M "$cluster" "$job_id" || true
         fi
     done < "$JOB_FILE"
@@ -181,6 +206,8 @@ cancel_and_settle_jobs() {
         job_id="${item##*:}"
 
         while true; do
+            assert_coordinator_ownership
+            heartbeat_coordinator_lease
             if ! queue_output="$(squeue -h -M "$cluster" -j "$job_id")"; then
                 echo "Could not confirm job state: $job_id on $cluster" >&2
                 return 1
@@ -211,6 +238,8 @@ settle_recorded_jobs() {
 
         while true
         do
+            assert_coordinator_ownership
+            heartbeat_coordinator_lease
             if ! queue_output="$(squeue -h -M "$cluster" -j "$job_id")"; then
                 echo "Could not confirm job state: $job_id on $cluster" >&2
                 return 1
@@ -245,6 +274,7 @@ write_summary() {
 }
 
 submit_gpu_pool() {
+    assert_coordinator_ownership
     cluster="$1"
     gpu_target="$2"
     workers="$3"
@@ -360,6 +390,7 @@ FINAL_SUBMISSION_SETTLED_FOLDER="$EXPERIMENT_ROOT/finalization-submission-settle
 mkdir -m 700 -p "$FINAL_SUBMISSION_SETTLED_FOLDER"
 
 submit_ready_batches() {
+    assert_coordinator_ownership
     submitted=0
 
     for ((cluster_offset=0; cluster_offset<${#CLUSTERS[@]}; cluster_offset++))
@@ -419,6 +450,7 @@ submit_ready_batches() {
 }
 
 release_finished_finalization_submissions() {
+    assert_coordinator_ownership
     now_epoch="$(date +%s)"
 
     while IFS=$'\t' read -r reservation_id cluster job_id task_count \
@@ -450,6 +482,7 @@ release_finished_finalization_submissions() {
 }
 
 submit_chandra_pool() {
+    assert_coordinator_ownership
     workers="$1"
     selected_endpoint="${2:-}"
     (( workers > 0 )) || return 0
@@ -496,6 +529,7 @@ if (( ${chandra_workers:-0} > 0 )) && \
 fi
 
 reconcile_cpu_allocations() {
+    assert_coordinator_ownership
     while IFS=$'\t' read -r stage cluster job_id
     do
         [[ "$job_id" =~ ^[0-9]+$ ]] || continue
@@ -521,17 +555,85 @@ reconcile_cpu_allocations() {
     done < "$JOB_FILE"
 }
 
+recover_reserved_job_id() {
+    cluster="$1"
+    job_name="$2"
+    squeue_ok=0
+    sacct_ok=0
+    squeue_output=""
+    sacct_output=""
+    if squeue_output="$(squeue -h -M "$cluster" -n "$job_name" \
+        -o '%A|%j' 2>/dev/null)"; then
+        squeue_ok=1
+    fi
+    if sacct_output="$(sacct -M "$cluster" -X --starttime="$SACCT_STARTTIME" \
+        --name "$job_name" -n -P \
+        --format=JobIDRaw,ArrayJobID,JobName 2>/dev/null)"; then
+        sacct_ok=1
+    fi
+    recovered_job_id="$(printf '%s\n%s\n' "$squeue_output" "$sacct_output" | \
+        awk -F '|' -v expected="$job_name" '
+        $2 == expected && $1 ~ /^[0-9]+$/ {print $1; exit}
+        $3 == expected {
+            if ($2 ~ /^[0-9]+$/ && $2 != 0) print $2
+            else if ($1 ~ /^[0-9]+$/) print $1
+            exit
+        }
+    ')"
+    if [[ "$recovered_job_id" =~ ^[0-9]+$ ]]; then
+        printf 'found\t%s\n' "$recovered_job_id"
+    elif (( squeue_ok == 1 && sacct_ok == 1 )); then
+        printf 'confirmed_absent\t\n'
+    else
+        printf 'unavailable\t\n'
+    fi
+}
+
+record_recovered_job() {
+    stage="$1"
+    cluster="$2"
+    job_id="$3"
+    if ! awk -F '\t' -v expected_stage="$stage" -v expected_job="$job_id" \
+        '$1 == expected_stage && $3 == expected_job {found=1} END {exit !found}' \
+        "$JOB_FILE"; then
+        record_job "$stage" "$cluster" "$job_id" > /dev/null
+    fi
+}
+
 submit_chandra_fallback_batch() {
+    assert_coordinator_ownership
     [[ "${CHANDRA_FAILURE_FALLBACK:-disabled}" == "enabled" ]] || return 0
     plan_output="$(python3 "$CPU_LEDGER_SCRIPT" plan-fallback \
         --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" --summary-line)"
     [[ -n "$plan_output" ]] || return 0
-    IFS=$'\t' read -r reservation_id cluster index_list <<< "$plan_output"
+    IFS=$'\t' read -r reservation_id cluster index_list batch_status \
+        submission_job_name submission_lease_expires <<< "$plan_output"
     task_count="$(awk 'NF {count++} END {print count + 0}' "$index_list")"
+    job_name="${submission_job_name:-pdf-fallback-${reservation_id}}"
+    if [[ "$batch_status" == "submitting" ]]; then
+        IFS=$'\t' read -r recovery_status recovered_job_id <<< \
+            "$(recover_reserved_job_id "$cluster" "$job_name")"
+        if [[ "$recovery_status" == "found" && "$recovered_job_id" =~ ^[0-9]+$ ]]; then
+            record_recovered_job "cpu_fallback_$reservation_id" \
+                "$cluster" "$recovered_job_id"
+            python3 "$CPU_LEDGER_SCRIPT" record-fallback-submission \
+                --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+                --reservation-id "$reservation_id" --status success \
+                --job-id "$recovered_job_id" > /dev/null
+            return 0
+        fi
+        [[ "$recovery_status" != "unavailable" ]] || return 0
+        if (( $(date +%s) < submission_lease_expires )); then
+            return 0
+        fi
+    fi
+    python3 "$CPU_LEDGER_SCRIPT" start-submission \
+        --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" --batch-kind fallback \
+        --reservation-id "$reservation_id" --job-name "$job_name" > /dev/null
     fallback_export="PROJECT_ROOT=$PROJECT_ROOT,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,INDEX_LIST=$index_list,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,HOME=$HOME,PATH=$PATH"
     if submission="$(sbatch --parsable \
         --clusters="$cluster" \
-        --job-name="pdf-chandra-fallback-$cluster" \
+        --job-name="$job_name" \
         --output="$PROJECT_ROOT/logs/scale-experiment/pdf-chandra-fallback-$cluster-%A_%a.out" \
         --error="$PROJECT_ROOT/logs/scale-experiment/pdf-chandra-fallback-$cluster-%A_%a.err" \
         --array="0-$((task_count - 1))%${CPU_CONCURRENCY}" \
@@ -554,17 +656,40 @@ submit_chandra_fallback_batch() {
 
 submit_cpu_retry_batches() {
     while IFS=$'\t' read -r reservation_id cluster memory_gb walltime \
-        index_list dependency_preflight
+        index_list dependency_preflight batch_status submission_job_name \
+        submission_lease_expires
     do
+        assert_coordinator_ownership
         [[ -n "$reservation_id" ]] || continue
         task_count="$(awk 'NF {count++} END {print count + 0}' "$index_list")"
         (( task_count > 0 )) || continue
         preflight=0
         [[ "$dependency_preflight" == "True" ]] && preflight=1
+        job_name="${submission_job_name:-pdf-retry-${reservation_id}}"
+        if [[ "$batch_status" == "submitting" ]]; then
+            IFS=$'\t' read -r recovery_status recovered_job_id <<< \
+                "$(recover_reserved_job_id "$cluster" "$job_name")"
+            if [[ "$recovery_status" == "found" && "$recovered_job_id" =~ ^[0-9]+$ ]]; then
+                record_recovered_job "cpu_retry_$reservation_id" \
+                    "$cluster" "$recovered_job_id"
+                python3 "$CPU_LEDGER_SCRIPT" record-retry-submission \
+                    --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
+                    --reservation-id "$reservation_id" --status success \
+                    --job-id "$recovered_job_id" > /dev/null
+                continue
+            fi
+            [[ "$recovery_status" != "unavailable" ]] || continue
+            if (( $(date +%s) < submission_lease_expires )); then
+                continue
+            fi
+        fi
+        python3 "$CPU_LEDGER_SCRIPT" start-submission \
+            --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" --batch-kind retry \
+            --reservation-id "$reservation_id" --job-name "$job_name" > /dev/null
         retry_export="PROJECT_ROOT=$PROJECT_ROOT,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=${CHANDRA_ROUTING_MODE:-shadow},CHANDRA_FAILURE_FALLBACK=${CHANDRA_FAILURE_FALLBACK:-disabled},DEPENDENCY_PREFLIGHT=$preflight,ARRAY_OFFSET=0,INDEX_LIST=$index_list,HOME=$HOME,PATH=$PATH"
         if submission="$(sbatch --parsable \
             --clusters="$cluster" \
-            --job-name="pdf-scale-retry-$cluster" \
+            --job-name="$job_name" \
             --output="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-retry-$cluster-%A_%a.out" \
             --error="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-retry-$cluster-%A_%a.err" \
             --array="0-$((task_count - 1))%${CPU_CONCURRENCY}" \
@@ -591,6 +716,7 @@ submit_cpu_retry_batches() {
 }
 
 sync_cpu_producers() {
+    assert_coordinator_ownership
     python3 "$CPU_LEDGER_SCRIPT" sync-producers \
         --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
         --queue-root "$GPU_QUEUE_ROOT" \
@@ -603,10 +729,12 @@ GPU_REPLACEMENT_FOLDER="$EXPERIMENT_ROOT/gpu-worker-replacements"
 mkdir -m 700 -p "$GPU_REPLACEMENT_FOLDER"
 
 submit_failed_gpu_replacements() {
+    assert_coordinator_ownership
     while IFS=$'\t' read -r stage cluster job_id
     do
         [[ ( "$stage" == gpu_worker_* || "$stage" == "chandra_worker" ) && \
            "$job_id" =~ ^[0-9]+$ ]] || continue
+        [[ ! -f "$GPU_QUEUE_ROOT/expected-cleanup/$job_id" ]] || continue
         gpu_target="${stage#gpu_worker_}"
         [[ "$stage" == "chandra_worker" ]] && gpu_target="chandra"
         model_kind="granite"
@@ -682,6 +810,7 @@ worker_ended_at_capacity() {
 }
 
 submit_completed_gpu_continuations() {
+    assert_coordinator_ownership
     python3 "$QUEUE_SCRIPT" status \
         --queue-root "$GPU_QUEUE_ROOT" --complete-only && return 0
 
@@ -778,6 +907,7 @@ model_has_nonterminal_tasks() {
 }
 
 record_gpu_exhaustion() {
+    assert_coordinator_ownership
     local model_kind="$1"
     local reason="$2"
     local exhausted="$GPU_REPLACEMENT_FOLDER/${model_kind}-${reason}.exhausted"
@@ -797,6 +927,7 @@ gpu_exhaustion_recorded() {
 }
 
 fail_exhausted_model_tasks() {
+    assert_coordinator_ownership
     local model_kind="$1"
     local reason="$2"
     model_has_nonterminal_tasks "$model_kind" || return 0
@@ -817,6 +948,7 @@ fail_exhausted_model_tasks() {
 }
 
 retry_failed_gpu_pool_submissions() {
+    assert_coordinator_ownership
     targets=(v100 a100)
     if [[ "${CHANDRA_ROUTING_MODE:-shadow}" == "enabled" || \
           "${CHANDRA_FAILURE_FALLBACK:-disabled}" == "enabled" ]]; then
