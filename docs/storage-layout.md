@@ -33,6 +33,8 @@ This prevents accidental mixing or overwriting of separate experiments.
 
 Single-document submissions continue to use one folder named by `RUN_NAME`
 directly below the output root. That folder is already the complete run.
+The submitter explicitly clears any inherited `RUN_GROUP` so environment from
+a prior scale submission cannot redirect one stage of a single-document run.
 
 ## Configuration contract
 

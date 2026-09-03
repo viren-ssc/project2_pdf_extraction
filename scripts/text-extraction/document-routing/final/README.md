@@ -1493,7 +1493,7 @@ to:
 CPU job:      <job-id>
 GPU job:      <job-id>
 Finalize job: <job-id>
-Output:       .../outputs/final/warc_test_344fcb320826_liberal_2009
+Output:       .../.cache/project2-final-outputs/warc_test_344fcb320826_liberal_2009
 ```
 
 ### Monitor one submission
@@ -1506,8 +1506,9 @@ squeue -u "$USER" \
 After completion:
 
 ```bash
-cat outputs/final/warc_test_344fcb320826_liberal_2009/run_summary.json
-code outputs/final/warc_test_344fcb320826_liberal_2009/combined_result.md
+OUTPUT_ROOT="/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs"
+cat "$OUTPUT_ROOT/warc_test_344fcb320826_liberal_2009/run_summary.json"
+code "$OUTPUT_ROOT/warc_test_344fcb320826_liberal_2009/combined_result.md"
 ```
 
 ---
@@ -1524,12 +1525,12 @@ PROJECT_ROOT="$PWD"
 PIPELINE="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
 PDF="$PROJECT_ROOT/samples/warc_pdf_samples/all/344fcb320826_liberal_2009.pdf"
 RUN_NAME="manual_344fcb320826_liberal_2009"
-OUTPUT_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
+OUTPUT_ROOT="/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs"
+OUTPUT_FOLDER="$OUTPUT_ROOT/$RUN_NAME"
 
 RAG_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python"
 DOCLING_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
 GRANITE_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-granite-v100/bin/python"
-OUTPUT_ROOT="$PROJECT_ROOT/outputs/final"
 
 rm -rf "$OUTPUT_FOLDER"
 mkdir -p "$OUTPUT_FOLDER"
@@ -1706,12 +1707,14 @@ Or run finalization directly for one folder:
 
 ```bash
 DOCLING_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
-RUN_FOLDER="outputs/final/<existing-run-name>"
+OUTPUT_ROOT="/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs"
+RUN_FOLDER="$OUTPUT_ROOT/<existing-run-name>"
 
 "$DOCLING_PYTHON" \
   scripts/text-extraction/document-routing/final/pipeline.py \
   finalize \
-  --output-folder "$RUN_FOLDER"
+  --output-folder "$RUN_FOLDER" \
+  --trusted-output-root "$OUTPUT_ROOT"
 ```
 
 This regenerates:
@@ -1735,9 +1738,14 @@ canonical CSV tables.
 ```bash
 python - <<'PY'
 import json
+import os
 from pathlib import Path
 
-for folder in sorted(Path("outputs/final").glob("warc_pilot_*")):
+output_root = Path(os.environ.get(
+    "PROJECT2_OUTPUT_ROOT",
+    "/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs",
+))
+for folder in sorted(output_root.glob("warc_pilot_*")):
     summary_path = folder / "run_summary.json"
     result_path = folder / "document_result.json"
     rendered_path = folder / "document_with_html_tables.md"
@@ -2120,7 +2128,7 @@ Inspect one run with:
 
 ```bash
 python scripts/text-extraction/document-routing/final/experiment_status.py \
-  --experiment-root outputs/scale-manifests/<run-prefix> \
+  --experiment-root /gpfs/fs7/ssc/ssc_dsai/.cache/project2-scale-manifests/<run-prefix> \
   --query-slurm
 ```
 

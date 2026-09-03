@@ -150,8 +150,22 @@ if (( TIMEOUT_SECONDS > 100800 )); then
     exit 2
 fi
 
-EXPERIMENT_ROOT="$PROJECT2_STATE_ROOT/$RUN_PREFIX"
-RUN_OUTPUT_ROOT="$PROJECT2_OUTPUT_ROOT/$RUN_GROUP"
+EXPERIMENT_ROOT="$(realpath -m -- "$PROJECT2_STATE_ROOT/$RUN_PREFIX")"
+PROJECT2_OUTPUT_ROOT="$(realpath -m -- "$PROJECT2_OUTPUT_ROOT")"
+RUN_OUTPUT_ROOT="$(realpath -m -- "$PROJECT2_OUTPUT_ROOT/$RUN_GROUP")"
+
+if [[ "$(dirname -- "$RUN_OUTPUT_ROOT")" != "$PROJECT2_OUTPUT_ROOT" || \
+      "$(basename -- "$RUN_OUTPUT_ROOT")" != "$RUN_GROUP" ]]; then
+    echo "RUN_GROUP must resolve to a direct child of PROJECT2_OUTPUT_ROOT." >&2
+    exit 2
+fi
+
+if [[ "$RUN_OUTPUT_ROOT" == "$EXPERIMENT_ROOT" || \
+      "$RUN_OUTPUT_ROOT" == "$EXPERIMENT_ROOT/"* || \
+      "$EXPERIMENT_ROOT" == "$RUN_OUTPUT_ROOT/"* ]]; then
+    echo "Experiment state and document outputs must use disjoint directory trees." >&2
+    exit 2
+fi
 IMMUTABLE_SOURCE_LIST="$EXPERIMENT_ROOT/source_pdf_list.txt"
 SOURCE_AUDIT="$EXPERIMENT_ROOT/source_audit.jsonl"
 DOCUMENT_MANIFEST="$EXPERIMENT_ROOT/documents.jsonl"
@@ -196,7 +210,16 @@ if [[ -e "$RUN_OUTPUT_ROOT" ]]; then
     echo "Run output group exists; choose a new RUN_PREFIX or RUN_GROUP: $RUN_OUTPUT_ROOT" >&2
     exit 2
 fi
-mkdir -m 700 "$EXPERIMENT_ROOT" "$RUN_OUTPUT_ROOT"
+if ! mkdir -m 700 "$EXPERIMENT_ROOT"; then
+    echo "Could not claim experiment directory: $EXPERIMENT_ROOT" >&2
+    exit 2
+fi
+if ! mkdir -m 700 "$RUN_OUTPUT_ROOT"; then
+    rmdir -- "$EXPERIMENT_ROOT" || \
+        echo "Could not remove empty experiment claim: $EXPERIMENT_ROOT" >&2
+    echo "Could not claim run output group: $RUN_OUTPUT_ROOT" >&2
+    exit 2
+fi
 
 mkdir -m 700 "$INDEX_FOLDER" "$CPU_STATUS_FOLDER" "$CPU_TIMING_FOLDER" \
     "$FINAL_STATUS_FOLDER" "$FINAL_TIMING_FOLDER"

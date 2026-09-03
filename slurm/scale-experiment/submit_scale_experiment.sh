@@ -17,8 +17,9 @@ GPU_WORKERS="${GPU_WORKERS:-32}"
 GPU_CONCURRENCY="${GPU_CONCURRENCY:-2}"
 FINAL_CONCURRENCY="${FINAL_CONCURRENCY:-16}"
 ARRAY_CHUNK_SIZE="${ARRAY_CHUNK_SIZE:-1000}"
-EXPERIMENT_ROOT="$PROJECT2_STATE_ROOT/$RUN_PREFIX"
-RUN_OUTPUT_ROOT="$PROJECT2_OUTPUT_ROOT/$RUN_GROUP"
+EXPERIMENT_ROOT="$(realpath -m -- "$PROJECT2_STATE_ROOT/$RUN_PREFIX")"
+PROJECT2_OUTPUT_ROOT="$(realpath -m -- "$PROJECT2_OUTPUT_ROOT")"
+RUN_OUTPUT_ROOT="$(realpath -m -- "$PROJECT2_OUTPUT_ROOT/$RUN_GROUP")"
 VALID_PDF_LIST="$EXPERIMENT_ROOT/valid_pdf_list.txt"
 INVALID_REPORT="$EXPERIMENT_ROOT/invalid_payloads.tsv"
 IMMUTABLE_SOURCE_LIST="$EXPERIMENT_ROOT/source_pdf_list.txt"
@@ -27,6 +28,24 @@ STATUS_FOLDER="$EXPERIMENT_ROOT/cpu-status"
 
 if [[ ! "$RUN_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
     echo "RUN_PREFIX must contain only letters, numbers, underscores, and hyphens." >&2
+    exit 2
+fi
+
+if [[ ! "$RUN_GROUP" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    echo "RUN_GROUP must contain only letters, numbers, underscores, and hyphens." >&2
+    exit 2
+fi
+
+if [[ "$(dirname -- "$RUN_OUTPUT_ROOT")" != "$PROJECT2_OUTPUT_ROOT" || \
+      "$(basename -- "$RUN_OUTPUT_ROOT")" != "$RUN_GROUP" ]]; then
+    echo "RUN_GROUP must resolve to a direct child of PROJECT2_OUTPUT_ROOT." >&2
+    exit 2
+fi
+
+if [[ "$RUN_OUTPUT_ROOT" == "$EXPERIMENT_ROOT" || \
+      "$RUN_OUTPUT_ROOT" == "$EXPERIMENT_ROOT/"* || \
+      "$EXPERIMENT_ROOT" == "$RUN_OUTPUT_ROOT/"* ]]; then
+    echo "Experiment state and document outputs must use disjoint directory trees." >&2
     exit 2
 fi
 
@@ -50,15 +69,24 @@ chmod 700 "$PROJECT_ROOT/logs/scale-experiment"
 mkdir -m 700 -p "$(dirname "$EXPERIMENT_ROOT")"
 chmod 700 "$(dirname "$EXPERIMENT_ROOT")"
 
+if [[ -e "$EXPERIMENT_ROOT" ]]; then
+    echo "Experiment exists; choose a new RUN_PREFIX: $EXPERIMENT_ROOT" >&2
+    exit 2
+fi
+
 if [[ -e "$RUN_OUTPUT_ROOT" ]]; then
     echo "Run output group exists; choose a new RUN_PREFIX or RUN_GROUP: $RUN_OUTPUT_ROOT" >&2
     exit 2
 fi
 mkdir -m 700 -p "$PROJECT2_OUTPUT_ROOT"
-mkdir -m 700 "$RUN_OUTPUT_ROOT"
-
 if ! mkdir -m 700 "$EXPERIMENT_ROOT"; then
-    echo "Experiment exists; choose a new RUN_PREFIX: $EXPERIMENT_ROOT" >&2
+    echo "Could not claim experiment directory: $EXPERIMENT_ROOT" >&2
+    exit 2
+fi
+if ! mkdir -m 700 "$RUN_OUTPUT_ROOT"; then
+    rmdir -- "$EXPERIMENT_ROOT" || \
+        echo "Could not remove empty experiment claim: $EXPERIMENT_ROOT" >&2
+    echo "Could not claim run output group: $RUN_OUTPUT_ROOT" >&2
     exit 2
 fi
 mkdir -m 700 "$STATUS_FOLDER"

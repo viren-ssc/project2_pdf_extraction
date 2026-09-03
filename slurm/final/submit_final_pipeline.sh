@@ -9,7 +9,8 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
 fi
 
 PROJECT_ROOT="${PROJECT_ROOT:-/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction}"
-PROJECT2_OUTPUT_ROOT="${PROJECT2_OUTPUT_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs}"
+PROJECT2_STORAGE_ROOT="${PROJECT2_STORAGE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache}"
+PROJECT2_OUTPUT_ROOT="${PROJECT2_OUTPUT_ROOT:-$PROJECT2_STORAGE_ROOT/project2-final-outputs}"
 PDF_PATH="$(realpath "$1")"
 RUN_NAME="${2:-$(basename "${PDF_PATH%.pdf}")}"
 GPU_TARGET="${GPU_TARGET:-v100}"
@@ -60,7 +61,7 @@ if [[ "$CHANDRA_ROUTING_MODE" == "enabled" && "$GPU_TARGET" != "a100" ]]; then
     exit 2
 fi
 
-CPU_EXPORTS="ALL,PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,PDF_PATH=$PDF_PATH,RUN_NAME=$RUN_NAME,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE"
+CPU_EXPORTS="ALL,RUN_GROUP=,PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,PDF_PATH=$PDF_PATH,RUN_NAME=$RUN_NAME,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE"
 
 CPU_JOB="$(
     sbatch --parsable \
@@ -77,7 +78,7 @@ GPU_JOB="$(
         --account="$GPU_ACCOUNT" \
         --comment="image=$GPU_IMAGE" \
         --dependency="afterok:$CPU_JOB" \
-        --export=ALL,PROJECT_ROOT="$PROJECT_ROOT",PROJECT2_OUTPUT_ROOT="$PROJECT2_OUTPUT_ROOT",RUN_NAME="$RUN_NAME" \
+        --export=ALL,RUN_GROUP=,PROJECT_ROOT="$PROJECT_ROOT",PROJECT2_OUTPUT_ROOT="$PROJECT2_OUTPUT_ROOT",RUN_NAME="$RUN_NAME" \
         "$PROJECT_ROOT/slurm/final/run_final_gpu.sh"
 )"
 GPU_JOB="${GPU_JOB%%;*}"
@@ -107,7 +108,7 @@ FINAL_JOB="$(
     sbatch --parsable \
         --clusters="$TARGET_CLUSTER" \
         --dependency="$FINAL_DEPENDENCY" \
-        --export=ALL,PROJECT_ROOT="$PROJECT_ROOT",PROJECT2_OUTPUT_ROOT="$PROJECT2_OUTPUT_ROOT",RUN_NAME="$RUN_NAME" \
+        --export=ALL,RUN_GROUP=,PROJECT_ROOT="$PROJECT_ROOT",PROJECT2_OUTPUT_ROOT="$PROJECT2_OUTPUT_ROOT",RUN_NAME="$RUN_NAME" \
         "$PROJECT_ROOT/slurm/final/run_final_finalize.sh"
 )"
 FINAL_JOB="${FINAL_JOB%%;*}"
