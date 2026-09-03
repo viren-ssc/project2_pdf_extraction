@@ -2883,24 +2883,30 @@ def worker_process(args: argparse.Namespace) -> int:
                                 )
                             )
                             temporary_output.mkdir(mode=0o700)
+                            model_requests: list[dict[str, Any]] = []
                             if worker_task["task_type"] == "chart":
                                 csv_prompt, summary_prompt = (
                                     pipeline.chart_prompts(language)
                                 )
-                                chart_data = pipeline.strip_markdown_code_fence(
-                                    pipeline.granite_service_request(
+                                chart_response, chart_request = (
+                                    pipeline.granite_service_request_record(
                                         model_endpoint,
                                         args.model_id,
                                         Path(worker_task["image"]),
                                         csv_prompt,
                                     )
+                                )
+                                model_requests.append(chart_request)
+                                chart_data = pipeline.strip_markdown_code_fence(
+                                    chart_response
                                 ) or ""
-                                summary = pipeline.granite_service_request(
+                                summary, summary_request = pipeline.granite_service_request_record(
                                     model_endpoint,
                                     args.model_id,
                                     Path(worker_task["image"]),
                                     summary_prompt,
                                 )
+                                model_requests.append(summary_request)
                                 pipeline.write_text_secure(
                                     temporary_output / "chart_data.csv",
                                     chart_data + "\n",
@@ -2915,12 +2921,13 @@ def worker_process(args: argparse.Namespace) -> int:
                                 }
                             else:
                                 photo_prompt = pipeline.photograph_prompt(language)
-                                summary = pipeline.granite_service_request(
+                                summary, photo_request = pipeline.granite_service_request_record(
                                     model_endpoint,
                                     args.model_id,
                                     Path(worker_task["image"]),
                                     photo_prompt,
                                 )
+                                model_requests.append(photo_request)
                                 pipeline.write_text_secure(
                                     temporary_output / "picture_summary.txt",
                                     summary + "\n",
@@ -2937,6 +2944,7 @@ def worker_process(args: argparse.Namespace) -> int:
                                 "prompt_version": pipeline.GRANITE_PROMPT_VERSION,
                                 "prompts": prompts,
                                 "generation_settings": {"temperature": 0},
+                                "model_requests": model_requests,
                             }
                         else:
                             metadata = pipeline.process_granite_picture_task(
@@ -2991,6 +2999,9 @@ def worker_process(args: argparse.Namespace) -> int:
                                 metadata.get("inference_seconds", 0.0) or 0.0
                             ),
                             "gpu": metadata.get("gpu"),
+                            "model_requests": metadata.get("model_requests")
+                            or metadata.get("attempts")
+                            or [],
                         }
                     )
                     task_runtime["attempt_runtime_seconds"] = round(

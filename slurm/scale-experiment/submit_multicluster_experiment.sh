@@ -34,11 +34,15 @@ CHANDRA_ROUTING_MODE="${CHANDRA_ROUTING_MODE:-shadow}"
 CHANDRA_FAILURE_FALLBACK="${CHANDRA_FAILURE_FALLBACK:-disabled}"
 CHANDRA_ENDPOINT_FILE="${CHANDRA_ENDPOINT_FILE:-}"
 RESERVED_ALLOCATION_ID="${RESERVED_ALLOCATION_ID:-}"
+RESERVED_ALLOCATION_CLUSTER="${RESERVED_ALLOCATION_CLUSTER:-gpsc7}"
 SERVICE_SESSION_ROOT="${SERVICE_SESSION_ROOT:-$PROJECT2_STATE_ROOT/service-sessions/$RUN_PREFIX}"
 RESERVED_INITIAL_LAYOUT="${RESERVED_INITIAL_LAYOUT:-3+1}"
+REBALANCING_MODE="${REBALANCING_MODE:-disabled}"
 REBALANCE_RATIO="${REBALANCE_RATIO:-2.0}"
 REBALANCE_POLL_SECONDS="${REBALANCE_POLL_SECONDS:-300}"
 REBALANCE_MIN_DWELL_SECONDS="${REBALANCE_MIN_DWELL_SECONDS:-1800}"
+GRANITE_MODEL_ID="${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}"
+CHANDRA_MODEL_ID="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
 CPU_MAX_ATTEMPTS="${CPU_MAX_ATTEMPTS:-12}"
 CPU_MEMORY_TIERS="${CPU_MEMORY_TIERS:-7G,14G,28G}"
 CPU_WALLTIME_TIERS="${CPU_WALLTIME_TIERS:-01:00:00,02:00:00,04:00:00}"
@@ -48,6 +52,13 @@ MAX_ARCHIVE_TOTAL_BYTES="${MAX_ARCHIVE_TOTAL_BYTES:-1073741824}"
 MAX_ARCHIVE_MEMBERS="${MAX_ARCHIVE_MEMBERS:-1000}"
 MAX_ARCHIVE_COMPRESSION_RATIO="${MAX_ARCHIVE_COMPRESSION_RATIO:-100}"
 REQUESTED_SAMPLE_SIZE="${REQUESTED_SAMPLE_SIZE:-1000}"
+PREFLIGHT_SUCCESS_FILE="${PREFLIGHT_SUCCESS_FILE:-}"
+PROJECT_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+if [[ -n "$(git -C "$PROJECT_ROOT" status --porcelain --untracked-files=normal)" ]]; then
+    echo "Experiment submission requires a clean project checkout." >&2
+    exit 2
+fi
 
 if [[ -z "$RESERVED_ALLOCATION_ID" && ( "$CHANDRA_ROUTING_MODE" == "enabled" || \
         "$CHANDRA_FAILURE_FALLBACK" == "enabled" ) && \
@@ -214,6 +225,8 @@ CLUSTERS=(gpsc5 gpsc6 gpsc7 gpsc8)
 for export_value in "$PROJECT_ROOT" "$SOURCE_PDF_LIST" "$PDF_ROOT" \
     "$PROJECT2_OUTPUT_ROOT" "$RUN_GROUP" "$EXPERIMENT_ROOT" \
     "$IMMUTABLE_SOURCE_LIST" "$CHANDRA_ENDPOINT_FILE" \
+    "$SERVICE_SESSION_ROOT" "$PREFLIGHT_SUCCESS_FILE" \
+    "$GRANITE_MODEL_ID" "$CHANDRA_MODEL_ID" \
     "$HOME" "$PATH"
 do
     if [[ "$export_value" == *','* || "$export_value" == *$'\n'* ]]; then
@@ -273,6 +286,10 @@ if (( NUM_PDFS != REQUESTED_SAMPLE_SIZE )); then
     echo "Exact-sample gate failed: expected $REQUESTED_SAMPLE_SIZE unique recoverable PDFs, found $NUM_PDFS. No CPU jobs were submitted." >&2
     exit 2
 fi
+if [[ -n "$RESERVED_ALLOCATION_ID" && -e "$SERVICE_SESSION_ROOT" ]]; then
+    echo "Service session exists; choose a new RUN_PREFIX: $SERVICE_SESSION_ROOT" >&2
+    exit 2
+fi
 
 if [[ -n "$RESERVED_ALLOCATION_ID" ]]; then
     [[ "$RESERVED_ALLOCATION_ID" =~ ^[0-9]+$ ]] || { echo "RESERVED_ALLOCATION_ID must be numeric." >&2; exit 2; }
@@ -281,6 +298,49 @@ if [[ -n "$RESERVED_ALLOCATION_ID" ]]; then
         exit 2
     fi
     CHANDRA_ROUTING_MODE=enabled
+    [[ "$REBALANCING_MODE" == "disabled" ]] || {
+        echo "Live rebalancing is not launch-approved; use REBALANCING_MODE=disabled." >&2
+        exit 2
+    }
+    [[ "$RESERVED_INITIAL_LAYOUT" == "3+1" ]] || {
+        echo "The launch-approved reserved layout is 3+1." >&2; exit 2;
+    }
+    [[ "$RESERVED_ALLOCATION_CLUSTER" == "gpsc7" ]] || {
+        echo "Reserved A100 allocation must use gpsc7." >&2; exit 2;
+    }
+    allocation_line="$(squeue -h -M "$RESERVED_ALLOCATION_CLUSTER" \
+        -j "$RESERVED_ALLOCATION_ID" -o '%T|%N' | awk 'NF {print; exit}')"
+    [[ "$allocation_line" == RUNNING\|* && "$allocation_line" != *'|(null)' ]] || {
+        echo "Reserved allocation is not RUNNING on gpsc7." >&2; exit 2;
+    }
+    allocation_details="$(scontrol -M "$RESERVED_ALLOCATION_CLUSTER" show job "$RESERVED_ALLOCATION_ID")"
+    python3 - "$allocation_details" <<'PY'
+import re, sys
+details = sys.argv[1]
+if "NumNodes=1" not in details:
+    raise SystemExit("Reserved allocation must use exactly one node")
+match = re.search(r"AllocTRES=([^\s]+)", details)
+if not match:
+    raise SystemExit("Reserved allocation has no AllocTRES")
+tres = match.group(1)
+cpu = re.search(r"(?:^|,)cpu=(\d+)", tres)
+memory = re.search(r"(?:^|,)mem=(\d+)([MGT])", tres)
+gpu = re.search(r"(?:^|,)gres/gpu(?::a100)?=(\d+)", tres)
+if not cpu or int(cpu.group(1)) < 32:
+    raise SystemExit("Reserved allocation needs at least 32 CPUs")
+if not memory:
+    raise SystemExit("Reserved allocation memory is unavailable")
+memory_gb = int(memory.group(1)) * {"M": 1 / 1024, "G": 1, "T": 1024}[memory.group(2)]
+if memory_gb < 256:
+    raise SystemExit("Reserved allocation needs at least 256 GB")
+if not gpu or int(gpu.group(1)) != 4:
+    raise SystemExit("Reserved allocation needs exactly four A100 GPUs")
+PY
+    if (( REQUESTED_SAMPLE_SIZE == 1000 )); then
+        [[ -f "$PREFLIGHT_SUCCESS_FILE" ]] || {
+            echo "The 1,000-PDF run requires PREFLIGHT_SUCCESS_FILE." >&2; exit 2;
+        }
+    fi
 fi
 
 for cluster in "${CLUSTERS[@]}"
@@ -349,15 +409,36 @@ configuration = {
         "a100_workers": $A100_WORKERS,
         "task_max_attempts": $GPU_TASK_MAX_ATTEMPTS,
         "worker_replacement_limit": $GPU_WORKER_REPLACEMENT_LIMIT,
+        "claim_lease_seconds": $GPU_CLAIM_LEASE_SECONDS,
+        "worker_idle_seconds": $GPU_WORKER_IDLE_SECONDS,
+        "worker_max_tasks": $GPU_WORKER_MAX_TASKS,
         "mode": "reserved" if "$RESERVED_ALLOCATION_ID" else "submitted_workers",
         "reserved_allocation_id": "$RESERVED_ALLOCATION_ID" or None,
+        "reserved_allocation_cluster": "$RESERVED_ALLOCATION_CLUSTER" if "$RESERVED_ALLOCATION_ID" else None,
         "service_session_root": "$SERVICE_SESSION_ROOT" if "$RESERVED_ALLOCATION_ID" else None,
         "initial_layout": "$RESERVED_INITIAL_LAYOUT",
+        "rebalancing_mode": "$REBALANCING_MODE",
         "rebalancing_ratio": float("$REBALANCE_RATIO"),
         "rebalancing_poll_seconds": int("$REBALANCE_POLL_SECONDS"),
         "rebalancing_min_dwell_seconds": int("$REBALANCE_MIN_DWELL_SECONDS"),
+        "granite_model_id": "$GRANITE_MODEL_ID",
+        "chandra_model_id": "$CHANDRA_MODEL_ID",
+        "max_num_seqs": 4,
+        "gpu_memory_utilization": 0.85,
+        "ports": {"granite": [8010, 8011, 8012], "chandra": [8000]},
     },
-    "finalization": {"max_command_attempts": $FINALIZATION_MAX_ATTEMPTS},
+    "finalization": {
+        "max_command_attempts": $FINALIZATION_MAX_ATTEMPTS,
+        "array_concurrency": None if "$FINAL_CONCURRENCY" == "unlimited" else int("$FINAL_CONCURRENCY"),
+        "array_concurrency_mode": "$FINAL_CONCURRENCY",
+        "batch_size": $FINALIZATION_BATCH_SIZE,
+        "claim_lease_seconds": $FINALIZATION_CLAIM_LEASE_SECONDS,
+        "submission_lease_seconds": $FINALIZATION_SUBMISSION_LEASE_SECONDS,
+    },
+    "coordinator": {
+        "poll_seconds": $POLL_SECONDS,
+        "timeout_seconds": $TIMEOUT_SECONDS,
+    },
     "chandra_routing_mode": "$CHANDRA_ROUTING_MODE",
     "chandra_failure_fallback": "$CHANDRA_FAILURE_FALLBACK",
 }
@@ -367,6 +448,15 @@ Path("$EXPERIMENT_ROOT/resource_configuration.json").write_text(
 )
 PY
 chmod 0400 "$EXPERIMENT_ROOT/resource_configuration.json"
+
+if [[ -n "$RESERVED_ALLOCATION_ID" ]] && (( REQUESTED_SAMPLE_SIZE == 1000 )); then
+    python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" verify \
+        --artifact "$PREFLIGHT_SUCCESS_FILE" \
+        --allocation-id "$RESERVED_ALLOCATION_ID" \
+        --allocation-cluster "$RESERVED_ALLOCATION_CLUSTER" \
+        --project-commit "$PROJECT_COMMIT" \
+        --configuration "$EXPERIMENT_ROOT/resource_configuration.json"
+fi
 
 python3 "$CPU_LEDGER_SCRIPT" initialize \
     --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
@@ -460,7 +550,7 @@ do
     fi
 done
 
-COORDINATOR_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,RUN_PREFIX=$RUN_PREFIX,NUM_PDFS=$NUM_PDFS,ORIGINAL_RECORDS=$ORIGINAL_RECORDS,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,INDEX_FOLDER=$INDEX_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_CONCURRENCY=$CPU_CONCURRENCY,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,FINALIZATION_QUEUE_ROOT=$FINALIZATION_QUEUE_ROOT,FINAL_STATUS_FOLDER=$FINAL_STATUS_FOLDER,FINAL_TIMING_FOLDER=$FINAL_TIMING_FOLDER,V100_WORKERS=$V100_WORKERS,A100_WORKERS=$A100_WORKERS,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,GPU_WORKER_REPLACEMENT_LIMIT=$GPU_WORKER_REPLACEMENT_LIMIT,FINAL_CONCURRENCY=$FINAL_CONCURRENCY,FINALIZATION_BATCH_SIZE=$FINALIZATION_BATCH_SIZE,POLL_SECONDS=$POLL_SECONDS,TIMEOUT_SECONDS=$TIMEOUT_SECONDS,SUBMITTED_EPOCH=$SUBMITTED_EPOCH,JOB_FILE=$JOB_FILE,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,CHANDRA_FAILURE_FALLBACK=$CHANDRA_FAILURE_FALLBACK,CHANDRA_ENDPOINT_FILE=$CHANDRA_ENDPOINT_FILE,RESERVED_ALLOCATION_ID=$RESERVED_ALLOCATION_ID,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,HOME=$HOME,PATH=$PATH"
+COORDINATOR_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,RUN_PREFIX=$RUN_PREFIX,NUM_PDFS=$NUM_PDFS,ORIGINAL_RECORDS=$ORIGINAL_RECORDS,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,INDEX_FOLDER=$INDEX_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_CONCURRENCY=$CPU_CONCURRENCY,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,FINALIZATION_QUEUE_ROOT=$FINALIZATION_QUEUE_ROOT,FINAL_STATUS_FOLDER=$FINAL_STATUS_FOLDER,FINAL_TIMING_FOLDER=$FINAL_TIMING_FOLDER,V100_WORKERS=$V100_WORKERS,A100_WORKERS=$A100_WORKERS,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,GPU_WORKER_REPLACEMENT_LIMIT=$GPU_WORKER_REPLACEMENT_LIMIT,FINAL_CONCURRENCY=$FINAL_CONCURRENCY,FINALIZATION_BATCH_SIZE=$FINALIZATION_BATCH_SIZE,POLL_SECONDS=$POLL_SECONDS,TIMEOUT_SECONDS=$TIMEOUT_SECONDS,SUBMITTED_EPOCH=$SUBMITTED_EPOCH,JOB_FILE=$JOB_FILE,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,CHANDRA_FAILURE_FALLBACK=$CHANDRA_FAILURE_FALLBACK,CHANDRA_ENDPOINT_FILE=$CHANDRA_ENDPOINT_FILE,RESERVED_ALLOCATION_ID=$RESERVED_ALLOCATION_ID,RESERVED_ALLOCATION_CLUSTER=$RESERVED_ALLOCATION_CLUSTER,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,PROJECT_COMMIT=$PROJECT_COMMIT,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,HOME=$HOME,PATH=$PATH"
 if ! coordinator_submission="$(sbatch --parsable \
     --clusters=gpsc5 \
     --export="$COORDINATOR_EXPORT" \

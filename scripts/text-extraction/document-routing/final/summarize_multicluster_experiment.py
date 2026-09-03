@@ -818,6 +818,50 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         record.get("status") not in {"success", "expected_cleanup"}
         for record in gpu_allocation_records
     )
+    cpu_stage_wall = stage_wall_seconds(list(cpu_timings.values()))
+    finalize_stage_wall = stage_wall_seconds(list(final_timings.values()))
+    measured_stage_walls = [
+        value
+        for value in (cpu_stage_wall, gpu_stage_wall, finalize_stage_wall)
+        if value is not None and value > 0
+    ]
+    bottleneck_stage_wall = max(measured_stage_walls, default=None)
+    service_root_value = (
+        resource_configuration.get("gpu", {}).get("service_session_root")
+    )
+    service_root = Path(service_root_value) if service_root_value else None
+    validated_services = optional_json(
+        service_root / "validated_services.json"
+    ) if service_root else {}
+    gpu_telemetry_samples = 0
+    vllm_telemetry_samples = 0
+    gpu_samples_by_slot: dict[str, int] = {}
+    vllm_samples_by_slot: dict[str, int] = {}
+    if service_root:
+        for telemetry_path in (service_root / "telemetry").glob("gpu-*.csv"):
+            sample_count = sum(
+                bool(line.strip())
+                for line in telemetry_path.read_text(encoding="utf-8").splitlines()
+            )
+            slot = telemetry_path.stem.removeprefix("gpu-")
+            gpu_samples_by_slot[slot] = sample_count
+            gpu_telemetry_samples += sample_count
+        for telemetry_path in (service_root / "telemetry").glob("vllm-*.prom.tsv"):
+            sample_count = sum(
+                bool(line.strip())
+                for line in telemetry_path.read_text(encoding="utf-8").splitlines()
+            )
+            slot = telemetry_path.name.removeprefix("vllm-").removesuffix(
+                ".prom.tsv"
+            )
+            vllm_samples_by_slot[slot] = sample_count
+            vllm_telemetry_samples += sample_count
+    request_records = [
+        {**request, "model_kind": terminal.get("model_kind")}
+        for terminal in gpu_terminals
+        for request in terminal.get("model_requests", [])
+        if isinstance(request, dict)
+    ]
     summary = {
         "report_schema_version": "3.0-streaming-finalization",
         "submitted_epoch": args.submitted_epoch,
@@ -964,6 +1008,24 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
             gpu_attempts, "inference_seconds"
         ),
         "gpu_task_runtime_seconds": metric_summary(task_runtimes),
+        "reserved_service_telemetry": {
+            "validated_services": validated_services.get("services", []),
+            "gpu_samples": gpu_telemetry_samples,
+            "vllm_metric_samples": vllm_telemetry_samples,
+            "gpu_samples_by_slot": gpu_samples_by_slot,
+            "vllm_metric_samples_by_slot": vllm_samples_by_slot,
+            "request_count": len(request_records),
+            "request_count_by_model": dict(Counter(
+                str(record.get("model_kind") or "unknown")
+                for record in request_records
+            )),
+            "request_latency_seconds": metric_summary([
+                float(record.get("latency_seconds", record.get("runtime_seconds")))
+                for record in request_records
+                if record.get("latency_seconds", record.get("runtime_seconds"))
+                not in (None, "")
+            ]),
+        },
         "gpu_queue_configuration": {
             "max_attempts": queue_metadata.get("max_attempts"),
             "lease_seconds": queue_metadata.get("lease_seconds"),
@@ -978,14 +1040,10 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         "gpu_last_task_terminal_epoch": (
             max(task_terminal_epochs) if task_terminal_epochs else None
         ),
-        "cpu_stage_wall_seconds": stage_wall_seconds(
-            list(cpu_timings.values())
-        ),
+        "cpu_stage_wall_seconds": cpu_stage_wall,
         "gpu_stage_wall_seconds": gpu_stage_wall,
         "gpu_queue_processing_wall_seconds": queue_processing_wall,
-        "finalize_stage_wall_seconds": stage_wall_seconds(
-            list(final_timings.values())
-        ),
+        "finalize_stage_wall_seconds": finalize_stage_wall,
         "cpu_to_finalization_readiness_seconds": metric_summary([
             float(row["cpu_to_finalization_readiness_seconds"])
             for row in rows
@@ -1020,11 +1078,11 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
                 8_000_000 / (completed / (makespan_seconds / 3600)), 2
             ) if makespan_seconds and completed else None,
             "bottleneck_normalized_pdfs_per_hour": round(
-                completed / (max(stage_wall_seconds.values()) / 3600), 4
-            ) if completed and stage_wall_seconds and max(stage_wall_seconds.values()) else None,
+                completed / (bottleneck_stage_wall / 3600), 4
+            ) if completed and bottleneck_stage_wall else None,
             "bottleneck_normalized_hours": round(
-                8_000_000 / (completed / (max(stage_wall_seconds.values()) / 3600)), 2
-            ) if completed and stage_wall_seconds and max(stage_wall_seconds.values()) else None,
+                8_000_000 / (completed / (bottleneck_stage_wall / 3600)), 2
+            ) if completed and bottleneck_stage_wall else None,
         },
         "cpu_runtime_median_seconds": (
             round(statistics.median(cpu_runtimes), 4) if cpu_runtimes else None

@@ -402,7 +402,7 @@ if (( RESERVED_MODE == 1 )); then
     fi
     SERVICE_SESSION_ROOT="${SERVICE_SESSION_ROOT:?SERVICE_SESSION_ROOT was not supplied}"
     RESERVED_ALLOCATION_ID="${RESERVED_ALLOCATION_ID:?RESERVED_ALLOCATION_ID was not supplied}"
-    "$PROJECT_ROOT/slurm/scale-experiment/run_reserved_vllm_supervisor.sh" &
+    bash "$PROJECT_ROOT/slurm/scale-experiment/run_reserved_vllm_supervisor.sh" &
     RESERVED_SUPERVISOR_PID="$!"
     GPU_POOL_SUBMISSIONS=1
     printf 'reserved_services\tgpsc7\ta100\t%s\t4\t%s\tsuccess\t\n' \
@@ -1059,9 +1059,17 @@ do
         submit_completed_gpu_continuations
     elif [[ -n "$RESERVED_SUPERVISOR_PID" ]] && \
          ! kill -0 "$RESERVED_SUPERVISOR_PID" 2>/dev/null; then
-        PARTIAL_REPORT=1
-        python3 "$QUEUE_SCRIPT" stop --queue-root "$GPU_QUEUE_ROOT" \
-            --reason reserved_service_supervisor_failed > /dev/null
+        if [[ -f "$SERVICE_SESSION_ROOT/supervisor.success" ]]; then
+            GPU_WORKERS_STOPPED=1
+        else
+            PARTIAL_REPORT=1
+            python3 "$QUEUE_SCRIPT" stop --queue-root "$GPU_QUEUE_ROOT" \
+                --reason reserved_service_supervisor_failed > /dev/null
+            python3 "$QUEUE_SCRIPT" fail-open-tasks \
+                --queue-root "$GPU_QUEUE_ROOT" \
+                --reason "Reserved service supervisor failed" > /dev/null
+            GPU_WORKERS_STOPPED=1
+        fi
     fi
 
     if (( CPU_CLOSED == 0 )) && \
@@ -1110,7 +1118,18 @@ do
         python3 "$QUEUE_SCRIPT" stop \
             --queue-root "$GPU_QUEUE_ROOT" --reason queue_complete > /dev/null
 
-        if cancel_and_settle_jobs '^(gpu_worker_|chandra_worker$)'; then
+        if (( RESERVED_MODE == 1 )); then
+            if [[ -f "$SERVICE_SESSION_ROOT/supervisor.success" ]]; then
+                if wait "$RESERVED_SUPERVISOR_PID"; then
+                    GPU_WORKERS_STOPPED=1
+                else
+                    PARTIAL_REPORT=1
+                fi
+            elif [[ -f "$SERVICE_SESSION_ROOT/supervisor.failed" ]]; then
+                PARTIAL_REPORT=1
+                GPU_WORKERS_STOPPED=1
+            fi
+        elif cancel_and_settle_jobs '^(gpu_worker_|chandra_worker$)'; then
             GPU_WORKERS_STOPPED=1
         else
             PARTIAL_REPORT=1
@@ -1120,7 +1139,7 @@ do
     python3 "$FINALIZATION_QUEUE_SCRIPT" reconcile \
         --queue-root "$FINALIZATION_QUEUE_ROOT" > /dev/null
 
-    if (( CPU_CLOSED == 1 )) && \
+    if (( CPU_CLOSED == 1 && GPU_WORKERS_STOPPED == 1 )) && \
        python3 "$QUEUE_SCRIPT" status \
            --queue-root "$GPU_QUEUE_ROOT" --complete-only && \
        python3 "$FINALIZATION_QUEUE_SCRIPT" status \
@@ -1169,5 +1188,19 @@ python3 "$FINALIZATION_QUEUE_SCRIPT" write-failure-report \
 chmod 0400 "$FINAL_FAILURE_REPORT"
 
 write_summary
+
+if (( RESERVED_MODE == 1 && NUM_PDFS == 25 )); then
+    [[ -f "$SERVICE_SESSION_ROOT/supervisor.success" ]] || {
+        echo "Reserved supervisor did not complete cleanly; preflight rejected." >&2
+        exit 1
+    }
+    python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" create \
+        --experiment-root "$EXPERIMENT_ROOT" \
+        --artifact "$EXPERIMENT_ROOT/preflight_success.json" \
+        --allocation-id "$RESERVED_ALLOCATION_ID" \
+        --allocation-cluster "$RESERVED_ALLOCATION_CLUSTER" \
+        --project-commit "$PROJECT_COMMIT"
+    chmod 0400 "$EXPERIMENT_ROOT/preflight_success.json"
+fi
 
 echo "Multi-cluster experiment complete: $EXPERIMENT_ROOT"

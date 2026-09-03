@@ -932,21 +932,6 @@ def run_inspection(args: argparse.Namespace) -> None:
     pages: list[dict[str, Any]] = []
     all_widgets: list[dict[str, Any]] = []
     start_time = time.perf_counter()
-    model_requests: list[dict[str, Any]] = []
-
-    def timed_granite_request(prompt: str) -> str:
-        request_started = time.time()
-        result = run_granite_task(model, processor, image, prompt, torch_module)
-        model_requests.append({
-            "model_id": model_id,
-            "request_started_epoch": request_started,
-            "request_ended_epoch": time.time(),
-            "latency_seconds": round(time.time() - request_started, 4),
-            "http_outcome": "local_model_success",
-            "task_type": task_type,
-        })
-        return result
-
     with pymupdf.open(pdf_path) as document:
         for page_index, page in enumerate(document):
             page_number = page_index + 1
@@ -2462,6 +2447,23 @@ def process_granite_picture_task(
         document_detection,
     )
     start_time = time.perf_counter()
+    model_requests: list[dict[str, Any]] = []
+
+    def timed_granite_request(prompt: str) -> str:
+        request_started = time.time()
+        result = run_granite_task(
+            model, processor, image, prompt, torch_module
+        )
+        request_ended = time.time()
+        model_requests.append({
+            "model_id": model_id,
+            "request_started_epoch": request_started,
+            "request_ended_epoch": request_ended,
+            "latency_seconds": round(request_ended - request_started, 4),
+            "http_outcome": "local_model_success",
+            "task_type": task_type,
+        })
+        return result
 
     with image_module.open(image_path) as source_image:
         if str(source_image.format or "").upper() != "PNG":
@@ -2554,6 +2556,20 @@ def granite_service_request(
 ) -> str:
     """Send one grounded Granite request to an OpenAI-compatible service."""
 
+    content, _ = granite_service_request_record(
+        endpoint, model_id, image_path, prompt
+    )
+    return content
+
+
+def granite_service_request_record(
+    endpoint: str,
+    model_id: str,
+    image_path: Path,
+    prompt: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Return Granite content plus request-level vLLM telemetry."""
+
     image_data = base64.b64encode(image_path.read_bytes()).decode("ascii")
     payload = {
         "model": model_id,
@@ -2575,20 +2591,37 @@ def granite_service_request(
         "temperature": 0,
         "max_tokens": prompt["max_tokens"],
     }
+    payload_bytes = json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(
         endpoint,
-        data=json.dumps(payload).encode("utf-8"),
+        data=payload_bytes,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     # Cluster-local vLLM traffic must never use login-node HTTP proxies.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request_started = time.time()
     with opener.open(request, timeout=300) as response:
+        http_status = getattr(response, "status", 200)
         result = json.loads(response.read().decode("utf-8"))
+    request_ended = time.time()
     try:
-        return str(result["choices"][0]["message"]["content"]).strip()
+        choice = result["choices"][0]
+        content = str(choice["message"]["content"]).strip()
     except (KeyError, IndexError, TypeError) as error:
         raise ValueError("Granite service response has no content") from error
+    usage = result.get("usage", {})
+    return content, {
+        "model_id": model_id,
+        "request_started_epoch": request_started,
+        "request_ended_epoch": request_ended,
+        "latency_seconds": round(request_ended - request_started, 4),
+        "http_outcome": int(http_status),
+        "finish_reason": choice.get("finish_reason"),
+        "prompt_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "payload_bytes": len(payload_bytes),
+    }
 
 
 def run_granite_service(args: argparse.Namespace) -> None:
