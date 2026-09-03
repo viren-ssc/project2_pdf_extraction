@@ -1255,10 +1255,10 @@ or Granite processing.
 
 ## 20. Main output files
 
-For one run:
+For one document in a grouped scale run:
 
 ```text
-outputs/final/<run-name>/
+/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs/<run-group>/<run-name>/
 ├── source.pdf
 ├── pymupdf_inspection.json
 ├── document.md
@@ -1927,6 +1927,10 @@ Use per-document dependencies for one PDF or durable queues and retries at scale
         ↓
 Preserve provenance and uncertainty instead of silently guessing.
 ```
+
+A single-document submission stores the same contents directly under
+`project2-final-outputs/<run-name>/`. See `docs/storage-layout.md` for the
+cluster defaults and supported path overrides.
 
 ---
 

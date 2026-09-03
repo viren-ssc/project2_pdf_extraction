@@ -26,6 +26,9 @@ umask 0077
 : "${ARRAY_CHUNK_SIZE:?ARRAY_CHUNK_SIZE was not supplied}"
 : "${EXPERIMENT_ROOT:?EXPERIMENT_ROOT was not supplied}"
 : "${RUN_FOLDER_LIST:?RUN_FOLDER_LIST was not supplied}"
+: "${PROJECT2_OUTPUT_ROOT:?PROJECT2_OUTPUT_ROOT was not supplied}"
+: "${PROJECT2_STATE_ROOT:?PROJECT2_STATE_ROOT was not supplied}"
+: "${RUN_GROUP:?RUN_GROUP was not supplied}"
 
 if [[ ! "$RUN_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
     echo "Unsafe RUN_PREFIX: $RUN_PREFIX" >&2
@@ -48,7 +51,7 @@ BUILDER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/build_pict
 GPU_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_gpu_array.sh"
 FINAL_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_finalize_array.sh"
 
-EXPECTED_EXPERIMENT_ROOT="$(realpath -e -- "$PROJECT_ROOT/outputs/scale-manifests/$RUN_PREFIX")"
+EXPECTED_EXPERIMENT_ROOT="$(realpath -e -- "$PROJECT2_STATE_ROOT/$RUN_PREFIX")"
 if [[ "$(realpath -e -- "$EXPERIMENT_ROOT")" != "$EXPECTED_EXPERIMENT_ROOT" ]]; then
     echo "Experiment root does not match the run prefix" >&2
     exit 2
@@ -85,7 +88,7 @@ SUCCESSFUL_RUNS="$(awk 'NF {count += 1} END {print count + 0}' "$SUCCESSFUL_RUN_
 echo "CPU runs ready for continuation: $SUCCESSFUL_RUNS of $NUM_PDFS"
 
 python3 "$BUILDER" \
-    --output-root "$PROJECT_ROOT/outputs/final" \
+    --output-root "$PROJECT2_OUTPUT_ROOT" \
     --run-prefix "$RUN_PREFIX" \
     --run-folder-list "$SUCCESSFUL_RUN_LIST" \
     --experiment-root "$EXPERIMENT_ROOT" \
@@ -93,13 +96,13 @@ python3 "$BUILDER" \
     --workers "$GPU_WORKERS"
 
 SHARD_COUNT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["shard_count"])' "$SHARD_FOLDER/shard_manifest.json")"
-COMMON_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,RUN_FOLDER_LIST=$SUCCESSFUL_RUN_LIST,HOME=$HOME,PATH=$PATH"
+COMMON_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,RUN_FOLDER_LIST=$SUCCESSFUL_RUN_LIST,HOME=$HOME,PATH=$PATH"
 GPU_JOB=""
 
 if (( SHARD_COUNT > 0 )); then
     GPU_JOB="$(sbatch --parsable \
         --array="0-$((SHARD_COUNT - 1))%${GPU_CONCURRENCY}" \
-        --export="PROJECT_ROOT=$PROJECT_ROOT,SHARD_FOLDER=$SHARD_FOLDER,RUN_FOLDER_LIST=$SUCCESSFUL_RUN_LIST,HOME=$HOME,PATH=$PATH" \
+        --export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,SHARD_FOLDER=$SHARD_FOLDER,RUN_FOLDER_LIST=$SUCCESSFUL_RUN_LIST,HOME=$HOME,PATH=$PATH" \
         "$GPU_SCRIPT")"
     echo "GPU worker array: $GPU_JOB"
 else

@@ -223,6 +223,41 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertNotIn("[KMGT]$", submit_script)
         self.assertEqual(submit_script.count('--cpus-per-task="$CPU_CPUS_PER_TASK"'), 1)
         self.assertEqual(submit_script.count('--mem="$CPU_MEMORY"'), 1)
+
+    def test_scale_storage_defaults_group_document_outputs(self) -> None:
+        """Scale runs use GPFS defaults and one output folder per experiment."""
+
+        repository_root = SCRIPT_FOLDER.parents[3]
+        submit_script = (
+            repository_root
+            / "slurm"
+            / "scale-experiment"
+            / "submit_multicluster_experiment.sh"
+        ).read_text(encoding="utf-8")
+        cpu_script = (
+            repository_root / "slurm" / "final" / "run_final_cpu.sh"
+        ).read_text(encoding="utf-8")
+        gpu_script = (
+            repository_root / "slurm" / "final" / "run_final_gpu.sh"
+        ).read_text(encoding="utf-8")
+        finalize_script = (
+            repository_root / "slurm" / "final" / "run_final_finalize.sh"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn(
+            "project2-warc-pdfs-20k/pdfs", submit_script
+        )
+        self.assertIn(
+            "project2-final-outputs", submit_script
+        )
+        self.assertIn(
+            'RUN_OUTPUT_ROOT="$PROJECT2_OUTPUT_ROOT/$RUN_GROUP"',
+            submit_script,
+        )
+        self.assertIn('run_folder="$RUN_OUTPUT_ROOT/$run_name"', submit_script)
+        for stage_script in (cpu_script, gpu_script, finalize_script):
+            self.assertIn("PROJECT2_OUTPUT_ROOT", stage_script)
+            self.assertIn('${RUN_GROUP:+$RUN_GROUP/}$RUN_NAME', stage_script)
         self.assertIn("resource_configuration.json", submit_script)
         self.assertIn(
             'chmod 0400 "$EXPERIMENT_ROOT/resource_configuration.json"',
