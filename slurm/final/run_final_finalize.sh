@@ -18,8 +18,9 @@ umask 0077
 
 : "${RUN_NAME:?RUN_NAME was not supplied}"
 
-PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
-OUTPUT_ROOT="$(realpath -e -- "$PROJECT_ROOT/outputs/final")"
+PROJECT_ROOT="${PROJECT_ROOT:-/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction}"
+PROJECT2_OUTPUT_ROOT="${PROJECT2_OUTPUT_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs}"
+OUTPUT_ROOT="$(realpath -e -- "$PROJECT2_OUTPUT_ROOT")"
 
 if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
       ! "$RUN_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
@@ -27,7 +28,7 @@ if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
     exit 2
 fi
 
-OUTPUT_FOLDER="$(realpath -e -- "$OUTPUT_ROOT/$RUN_NAME")"
+OUTPUT_FOLDER="$(realpath -e -- "$OUTPUT_ROOT/${RUN_GROUP:+$RUN_GROUP/}$RUN_NAME")"
 case "$OUTPUT_FOLDER" in
     "$OUTPUT_ROOT"/*) ;;
     *) echo "Output folder escapes the expected root: $OUTPUT_FOLDER" >&2; exit 2 ;;

@@ -11,7 +11,9 @@
 
 set -euo pipefail
 
-PROJECT_ROOT="$HOME/canai_projects/project2_pdf_extraction"
+PROJECT_ROOT="${PROJECT_ROOT:-$HOME/canai_projects/project2_pdf_extraction}"
+PROJECT2_STORAGE_ROOT="${PROJECT2_STORAGE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache}"
+PROJECT2_OUTPUT_ROOT="${PROJECT2_OUTPUT_ROOT:-$PROJECT2_STORAGE_ROOT/project2-final-outputs}"
 
 DOCLING_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
 
@@ -61,7 +63,8 @@ do
 
     if "$DOCLING_PYTHON" "$PIPELINE" \
         finalize \
-        --output-folder "$run_folder"
+        --output-folder "$run_folder" \
+        --trusted-output-root "$PROJECT2_OUTPUT_ROOT"
     then
         echo "[DONE] $run_folder"
         completed=$((completed + 1))
@@ -71,7 +74,7 @@ do
     fi
 
 done < <(
-    find outputs/final \
+    find "$PROJECT2_OUTPUT_ROOT" \
       -mindepth 1 \
       -maxdepth 1 \
       -type d \

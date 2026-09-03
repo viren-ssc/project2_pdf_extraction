@@ -67,11 +67,12 @@ the ordered valid portion without modifying the historical outputs:
 
 ```bash
 MANIFEST_ROOT="$PWD/outputs/reconstructed-manifests"
+OUTPUT_ROOT="/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs"
 mkdir -m 700 -p "$MANIFEST_ROOT"
 
 for index in $(seq -f '%06g' 1 99)
 do
-  manifest=$(find outputs/final -maxdepth 2 \
+  manifest=$(find "$OUTPUT_ROOT" -maxdepth 3 \
     -path "*/picture_scale_100_v2_${index}_*/routing_manifest.json" \
     -print -quit)
   test -n "$manifest"
@@ -84,7 +85,7 @@ a different valid PDF because the validation exclusion is part of the test:
 
 ```bash
 INVALID_PDF_NAME="replace-with-the-historical-invalid-filename.pdf"
-test -f "$PWD/local-data/warc-pdfs-20k/pdfs/$INVALID_PDF_NAME"
+  test -f "/gpfs/fs7/ssc/ssc_dsai/.cache/project2-warc-pdfs-20k/pdfs/$INVALID_PDF_NAME"
 printf '%s\n' "$INVALID_PDF_NAME" \
   >> "$MANIFEST_ROOT/picture_scale_100_v2_records.txt"
 ```
@@ -95,7 +96,7 @@ recoverable PDFs round-robin across GPSC5 through GPSC8, and starts a GPSC5
 coordinator:
 
 ```bash
-PDF_ROOT="$PWD/local-data/warc-pdfs-20k/pdfs" \
+PROJECT2_STORAGE_ROOT="/gpfs/fs7/ssc/ssc_dsai/.cache" \
 SOURCE_PDF_LIST="$MANIFEST_ROOT/picture_scale_100_v2_records.txt" \
 RUN_PREFIX="multicluster_100_v1_20260820" \
 bash slurm/scale-experiment/submit_multicluster_experiment.sh
@@ -128,7 +129,7 @@ CPU_RETRY_BACKOFF_SECONDS=120,600,1800 \
 FINALIZATION_BATCH_SIZE=100 \
 FINALIZATION_MAX_ATTEMPTS=3 \
 FINALIZATION_CLAIM_LEASE_SECONDS=900 \
-PDF_ROOT="$PWD/local-data/warc-pdfs-20k/pdfs" \
+PROJECT2_STORAGE_ROOT="/gpfs/fs7/ssc/ssc_dsai/.cache" \
 SOURCE_PDF_LIST="$MANIFEST_ROOT/picture_scale_100_v2_records.txt" \
 RUN_PREFIX="multicluster_100_shared_queue_v1" \
 bash slurm/scale-experiment/submit_multicluster_experiment.sh
@@ -174,7 +175,7 @@ Use the scoped status command instead of a user-wide monitoring loop:
 
 ```bash
 python scripts/text-extraction/document-routing/final/experiment_status.py \
-  --experiment-root "outputs/scale-manifests/$RUN_PREFIX" \
+  --experiment-root "/gpfs/fs7/ssc/ssc_dsai/.cache/project2-scale-manifests/$RUN_PREFIX" \
   --query-slurm
 ```
 
@@ -194,7 +195,7 @@ routing. Supply the calibrated service list through `CHANDRA_ENDPOINT_FILE`.
 Queue state is divided into bounded document batches:
 
 ```text
-outputs/scale-manifests/<run-prefix>/gpu-queue/
+/gpfs/fs7/ssc/ssc_dsai/.cache/project2-scale-manifests/<run-prefix>/gpu-queue/
   ready-batches/
   batches/batch-000000/
     tasks/
@@ -219,7 +220,7 @@ failures that permit partial finalization. Ready documents enter a second
 sharded queue:
 
 ```text
-outputs/scale-manifests/<run-prefix>/finalize-queue/
+/gpfs/fs7/ssc/ssc_dsai/.cache/project2-scale-manifests/<run-prefix>/finalize-queue/
   submissions/
   submission-attempts/
   batches/batch-000000/
@@ -271,8 +272,8 @@ only the CPU jobs accepted by that invocation.
 The completed experiment writes:
 
 ```text
-outputs/scale-manifests/<run-prefix>/multicluster_documents.csv
-outputs/scale-manifests/<run-prefix>/multicluster_summary.json
+/gpfs/fs7/ssc/ssc_dsai/.cache/project2-scale-manifests/<run-prefix>/multicluster_documents.csv
+/gpfs/fs7/ssc/ssc_dsai/.cache/project2-scale-manifests/<run-prefix>/multicluster_summary.json
 ```
 
 The summary separates original, valid, excluded, failed, finalization-command

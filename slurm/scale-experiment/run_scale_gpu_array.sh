@@ -16,6 +16,8 @@
 
 set -euo pipefail
 
+PROJECT2_OUTPUT_ROOT="${PROJECT2_OUTPUT_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs}"
+
 : "${PROJECT_ROOT:?PROJECT_ROOT was not supplied}"
 : "${SHARD_FOLDER:?SHARD_FOLDER was not supplied}"
 : "${RUN_FOLDER_LIST:?RUN_FOLDER_LIST was not supplied}"
@@ -72,7 +74,7 @@ fi
 nvidia-smi
 "$GRANITE_PYTHON" "$PIPELINE" charts \
     --tasks-jsonl "$TASKS_FILE" \
-    --trusted-output-root "$PROJECT_ROOT/outputs/final" \
+    --trusted-output-root "$PROJECT2_OUTPUT_ROOT" \
     --allowed-run-list "$RUN_FOLDER_LIST"
 
 status_value="success"

@@ -4,15 +4,22 @@ set -euo pipefail
 umask 0077
 
 PROJECT_ROOT="${PROJECT_ROOT:-$HOME/canai_projects/project2_pdf_extraction}"
-PDF_ROOT="${PDF_ROOT:?Set PDF_ROOT to the directory containing the PDFs}"
+PROJECT2_STORAGE_ROOT="${PROJECT2_STORAGE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache}"
+PROJECT2_PDF_ROOT="${PROJECT2_PDF_ROOT:-$PROJECT2_STORAGE_ROOT/project2-warc-pdfs-20k/pdfs}"
+PROJECT2_OUTPUT_ROOT="${PROJECT2_OUTPUT_ROOT:-$PROJECT2_STORAGE_ROOT/project2-final-outputs}"
+PROJECT2_STATE_ROOT="${PROJECT2_STATE_ROOT:-$PROJECT2_STORAGE_ROOT/project2-scale-manifests}"
+PDF_ROOT="${PDF_ROOT:-$PROJECT2_PDF_ROOT}"
 SOURCE_PDF_LIST="${SOURCE_PDF_LIST:?Set SOURCE_PDF_LIST to the input manifest}"
 RUN_PREFIX="${RUN_PREFIX:-scale_20k}"
+RUN_GROUP="${RUN_GROUP:-$RUN_PREFIX}"
 CPU_CONCURRENCY="${CPU_CONCURRENCY:-16}"
 GPU_WORKERS="${GPU_WORKERS:-32}"
 GPU_CONCURRENCY="${GPU_CONCURRENCY:-2}"
 FINAL_CONCURRENCY="${FINAL_CONCURRENCY:-16}"
 ARRAY_CHUNK_SIZE="${ARRAY_CHUNK_SIZE:-1000}"
-EXPERIMENT_ROOT="$PROJECT_ROOT/outputs/scale-manifests/$RUN_PREFIX"
+EXPERIMENT_ROOT="$(realpath -m -- "$PROJECT2_STATE_ROOT/$RUN_PREFIX")"
+PROJECT2_OUTPUT_ROOT="$(realpath -m -- "$PROJECT2_OUTPUT_ROOT")"
+RUN_OUTPUT_ROOT="$(realpath -m -- "$PROJECT2_OUTPUT_ROOT/$RUN_GROUP")"
 VALID_PDF_LIST="$EXPERIMENT_ROOT/valid_pdf_list.txt"
 INVALID_REPORT="$EXPERIMENT_ROOT/invalid_payloads.tsv"
 IMMUTABLE_SOURCE_LIST="$EXPERIMENT_ROOT/source_pdf_list.txt"
@@ -21,6 +28,24 @@ STATUS_FOLDER="$EXPERIMENT_ROOT/cpu-status"
 
 if [[ ! "$RUN_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
     echo "RUN_PREFIX must contain only letters, numbers, underscores, and hyphens." >&2
+    exit 2
+fi
+
+if [[ ! "$RUN_GROUP" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    echo "RUN_GROUP must contain only letters, numbers, underscores, and hyphens." >&2
+    exit 2
+fi
+
+if [[ "$(dirname -- "$RUN_OUTPUT_ROOT")" != "$PROJECT2_OUTPUT_ROOT" || \
+      "$(basename -- "$RUN_OUTPUT_ROOT")" != "$RUN_GROUP" ]]; then
+    echo "RUN_GROUP must resolve to a direct child of PROJECT2_OUTPUT_ROOT." >&2
+    exit 2
+fi
+
+if [[ "$RUN_OUTPUT_ROOT" == "$EXPERIMENT_ROOT" || \
+      "$RUN_OUTPUT_ROOT" == "$EXPERIMENT_ROOT/"* || \
+      "$EXPERIMENT_ROOT" == "$RUN_OUTPUT_ROOT/"* ]]; then
+    echo "Experiment state and document outputs must use disjoint directory trees." >&2
     exit 2
 fi
 
@@ -44,8 +69,24 @@ chmod 700 "$PROJECT_ROOT/logs/scale-experiment"
 mkdir -m 700 -p "$(dirname "$EXPERIMENT_ROOT")"
 chmod 700 "$(dirname "$EXPERIMENT_ROOT")"
 
-if ! mkdir -m 700 "$EXPERIMENT_ROOT"; then
+if [[ -e "$EXPERIMENT_ROOT" ]]; then
     echo "Experiment exists; choose a new RUN_PREFIX: $EXPERIMENT_ROOT" >&2
+    exit 2
+fi
+
+if [[ -e "$RUN_OUTPUT_ROOT" ]]; then
+    echo "Run output group exists; choose a new RUN_PREFIX or RUN_GROUP: $RUN_OUTPUT_ROOT" >&2
+    exit 2
+fi
+mkdir -m 700 -p "$PROJECT2_OUTPUT_ROOT"
+if ! mkdir -m 700 "$EXPERIMENT_ROOT"; then
+    echo "Could not claim experiment directory: $EXPERIMENT_ROOT" >&2
+    exit 2
+fi
+if ! mkdir -m 700 "$RUN_OUTPUT_ROOT"; then
+    rmdir -- "$EXPERIMENT_ROOT" || \
+        echo "Could not remove empty experiment claim: $EXPERIMENT_ROOT" >&2
+    echo "Could not claim run output group: $RUN_OUTPUT_ROOT" >&2
     exit 2
 fi
 mkdir -m 700 "$STATUS_FOLDER"
@@ -75,7 +116,7 @@ do
     SAFE_STEM="$(printf '%s' "$PDF_STEM" | tr -cs '[:alnum:]_-' '_' | sed 's/^_*//; s/_*$//')"
     SAFE_STEM="${SAFE_STEM:-pdf}"
     RUN_NAME="$(printf '%s_%06d_%s' "$RUN_PREFIX" "$SAMPLE_NUMBER" "$SAFE_STEM")"
-    RUN_FOLDER="$PROJECT_ROOT/outputs/final/$RUN_NAME"
+    RUN_FOLDER="$RUN_OUTPUT_ROOT/$RUN_NAME"
 
     if [[ -e "$RUN_FOLDER" ]]; then
         echo "Refusing to overwrite existing output: $RUN_FOLDER" >&2
@@ -98,7 +139,7 @@ do
     fi
 done
 
-COMMON_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,PDF_ROOT=$PDF_ROOT,PDF_LIST=$VALID_PDF_LIST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,HOME=$HOME,PATH=$PATH"
+COMMON_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,PDF_ROOT=$PDF_ROOT,PDF_LIST=$VALID_PDF_LIST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,HOME=$HOME,PATH=$PATH"
 CPU_JOB_IDS=()
 
 for ((offset=0; offset<NUM_PDFS; offset+=ARRAY_CHUNK_SIZE)); do
@@ -115,7 +156,7 @@ done
 dependency="afterany:$(IFS=:; echo "${CPU_JOB_IDS[*]}")"
 coordinator_job="$(sbatch --parsable \
     --dependency="$dependency" \
-    --export="PROJECT_ROOT=$PROJECT_ROOT,PDF_LIST=$VALID_PDF_LIST,RUN_PREFIX=$RUN_PREFIX,NUM_PDFS=$NUM_PDFS,GPU_WORKERS=$GPU_WORKERS,GPU_CONCURRENCY=$GPU_CONCURRENCY,FINAL_CONCURRENCY=$FINAL_CONCURRENCY,ARRAY_CHUNK_SIZE=$ARRAY_CHUNK_SIZE,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,HOME=$HOME,PATH=$PATH" \
+    --export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,PROJECT2_STATE_ROOT=$PROJECT2_STATE_ROOT,RUN_GROUP=$RUN_GROUP,PDF_LIST=$VALID_PDF_LIST,RUN_PREFIX=$RUN_PREFIX,NUM_PDFS=$NUM_PDFS,GPU_WORKERS=$GPU_WORKERS,GPU_CONCURRENCY=$GPU_CONCURRENCY,FINAL_CONCURRENCY=$FINAL_CONCURRENCY,ARRAY_CHUNK_SIZE=$ARRAY_CHUNK_SIZE,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,HOME=$HOME,PATH=$PATH" \
     "$COORDINATOR")"
 
 echo "Coordinator job: $coordinator_job"

@@ -223,6 +223,88 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertNotIn("[KMGT]$", submit_script)
         self.assertEqual(submit_script.count('--cpus-per-task="$CPU_CPUS_PER_TASK"'), 1)
         self.assertEqual(submit_script.count('--mem="$CPU_MEMORY"'), 1)
+
+    def test_scale_storage_defaults_group_document_outputs(self) -> None:
+        """Scale runs use GPFS defaults and one output folder per experiment."""
+
+        repository_root = SCRIPT_FOLDER.parents[3]
+        submit_script = (
+            repository_root
+            / "slurm"
+            / "scale-experiment"
+            / "submit_multicluster_experiment.sh"
+        ).read_text(encoding="utf-8")
+        cpu_script = (
+            repository_root / "slurm" / "final" / "run_final_cpu.sh"
+        ).read_text(encoding="utf-8")
+        gpu_script = (
+            repository_root / "slurm" / "final" / "run_final_gpu.sh"
+        ).read_text(encoding="utf-8")
+        finalize_script = (
+            repository_root / "slurm" / "final" / "run_final_finalize.sh"
+        ).read_text(encoding="utf-8")
+        single_submitter = (
+            repository_root / "slurm" / "final" / "submit_final_pipeline.sh"
+        ).read_text(encoding="utf-8")
+        legacy_submitter = (
+            repository_root
+            / "slurm"
+            / "scale-experiment"
+            / "submit_scale_experiment.sh"
+        ).read_text(encoding="utf-8")
+        pilot_submitters = [
+            (repository_root / "slurm" / "warc-pilot" / filename).read_text(
+                encoding="utf-8"
+            )
+            for filename in (
+                "submit_warc_pilot_arrays.sh",
+                "submit_warc_pilot_arrays_validated.sh",
+            )
+        ]
+
+        self.assertIn(
+            "project2-warc-pdfs-20k/pdfs", submit_script
+        )
+        self.assertIn(
+            "project2-final-outputs", submit_script
+        )
+        self.assertIn(
+            'RUN_OUTPUT_ROOT="$(realpath -m -- "$PROJECT2_OUTPUT_ROOT/$RUN_GROUP")"',
+            submit_script,
+        )
+        self.assertIn('run_folder="$RUN_OUTPUT_ROOT/$run_name"', submit_script)
+        for stage_script in (cpu_script, gpu_script, finalize_script):
+            self.assertIn("PROJECT2_OUTPUT_ROOT", stage_script)
+            self.assertIn('${RUN_GROUP:+$RUN_GROUP/}$RUN_NAME', stage_script)
+        self.assertIn("PROJECT2_STORAGE_ROOT", single_submitter)
+        self.assertGreaterEqual(single_submitter.count("RUN_GROUP="), 3)
+        self.assertIn(
+            "RUN_GROUP must contain only letters, numbers, underscores, and hyphens.",
+            legacy_submitter,
+        )
+        self.assertIn(
+            "RUN_GROUP must resolve to a direct child of PROJECT2_OUTPUT_ROOT.",
+            legacy_submitter,
+        )
+        self.assertIn(
+            "Experiment state and document outputs must use disjoint directory trees.",
+            legacy_submitter,
+        )
+        self.assertIn(
+            '"$RUN_OUTPUT_ROOT" == "$EXPERIMENT_ROOT/"*', legacy_submitter
+        )
+        self.assertIn(
+            '"$EXPERIMENT_ROOT" == "$RUN_OUTPUT_ROOT/"*', legacy_submitter
+        )
+        self.assertIn(
+            "Experiment state and document outputs must use disjoint directory trees.",
+            submit_script,
+        )
+        self.assertIn('rmdir -- "$EXPERIMENT_ROOT"', legacy_submitter)
+        for pilot_submitter in pilot_submitters:
+            self.assertIn("PROJECT2_STORAGE_ROOT", pilot_submitter)
+            self.assertIn("PROJECT2_OUTPUT_ROOT", pilot_submitter)
+            self.assertIn("RUN_GROUP=", pilot_submitter)
         self.assertIn("resource_configuration.json", submit_script)
         self.assertIn(
             'chmod 0400 "$EXPERIMENT_ROOT/resource_configuration.json"',

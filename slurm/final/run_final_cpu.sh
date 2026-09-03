@@ -19,8 +19,9 @@ umask 0077
 : "${PDF_PATH:?PDF_PATH was not supplied}"
 : "${RUN_NAME:?RUN_NAME was not supplied}"
 
-PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
-OUTPUT_ROOT="$(realpath -m -- "$PROJECT_ROOT/outputs/final")"
+PROJECT_ROOT="${PROJECT_ROOT:-/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction}"
+PROJECT2_OUTPUT_ROOT="${PROJECT2_OUTPUT_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs}"
+OUTPUT_ROOT="$(realpath -m -- "$PROJECT2_OUTPUT_ROOT")"
 mkdir -m 700 -p -- "$OUTPUT_ROOT"
 chmod 700 -- "$OUTPUT_ROOT"
 PIPELINE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
@@ -33,7 +34,7 @@ if [[ "$RUN_NAME" == "." || "$RUN_NAME" == ".." || \
     exit 2
 fi
 
-OUTPUT_CANDIDATE="$OUTPUT_ROOT/$RUN_NAME"
+OUTPUT_CANDIDATE="$OUTPUT_ROOT/${RUN_GROUP:+$RUN_GROUP/}$RUN_NAME"
 OUTPUT_FOLDER="$(realpath -m -- "$OUTPUT_CANDIDATE")"
 
 case "$OUTPUT_FOLDER" in
