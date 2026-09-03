@@ -2677,6 +2677,7 @@ def worker_process(args: argparse.Namespace) -> int:
         "gpu_target": args.gpu_target,
         "slurm_job_id": args.slurm_job_id,
         "worker_id": args.worker_id,
+        "service_identity": getattr(args, "service_identity", None),
     }
 
     try:
@@ -2798,6 +2799,8 @@ def worker_process(args: argparse.Namespace) -> int:
                 "model_kind": model_kind,
                 "model_id": args.model_id,
                 "gpu_target": args.gpu_target,
+                "service_identity": getattr(args, "service_identity", None),
+                "request_started_epoch": epoch_now(),
             }
 
             try:
@@ -3135,6 +3138,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model-kind", choices=("granite", "chandra"), default="granite"
     )
     worker.add_argument("--model-endpoint")
+    worker.add_argument("--service-identity")
     worker.add_argument(
         "--output-language", choices=("auto", "en", "fr"), default="auto"
     )

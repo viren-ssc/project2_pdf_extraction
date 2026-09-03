@@ -51,6 +51,9 @@ if [[ -n "${GPU_QUEUE_ROOT:-}" ]]; then
         --worker-deadline-epoch "$DEADLINE"
         --model-kind "$MODEL_KIND"
     )
+    if [[ -n "${SERVICE_IDENTITY:-}" ]]; then
+        worker_arguments+=(--service-identity "$SERVICE_IDENTITY")
+    fi
     if [[ "$MODEL_KIND" == "chandra" ]]; then
         worker_arguments+=(
             --model-id "${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"

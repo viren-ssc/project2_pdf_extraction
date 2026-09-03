@@ -1044,7 +1044,7 @@ class GpuTaskQueueTests(unittest.TestCase):
         self.assertNotIn("2>/dev/null || true", coordinator[coordinator.index("recover_reserved_job_id"):coordinator.index("record_recovered_job")])
         self.assertIn("start-submission", coordinator)
         self.assertIn("expected-cleanup/$job_id", coordinator)
-        self.assertIn("ArrayTaskID", coordinator)
+        self.assertIn("--format=JobID,JobIDRaw,JobName,State", coordinator)
         self.assertIn("submit_completed_gpu_continuations", coordinator)
         self.assertIn("max_tasks|worker_deadline", coordinator)
         self.assertIn("gpu_exhaustion_recorded", coordinator)

@@ -50,8 +50,12 @@ WORKER_ID="${WORKER_CLUSTER}-${GPU_TARGET}-${SLURM_JOB_ID}-${ARRAY_TASK_ID}"
 WORKER_DEADLINE_EPOCH=$((START_EPOCH + WORKER_LIFETIME_SECONDS))
 SHELL_STATUS_FOLDER="$GPU_QUEUE_ROOT/worker-shell-status"
 status_value="failed"
+mkdir -m 700 -p "$SHELL_STATUS_FOLDER"
 
 write_shell_status() {
+    original_exit_code="$?"
+    trap - EXIT
+    set +e
     end_epoch="$(date +%s)"
 
     if [[ -f "$GPU_QUEUE_ROOT/expected-cleanup/$SLURM_JOB_ID" ]]; then
@@ -60,11 +64,12 @@ write_shell_status() {
 
     status_file="$SHELL_STATUS_FOLDER/$WORKER_ID.tsv"
     temporary_status="${status_file}.tmp.${SLURM_JOB_ID}.${ARRAY_TASK_ID}"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$WORKER_ID" "$WORKER_CLUSTER" "$GPU_TARGET" "$SLURM_JOB_ID" \
         "$ARRAY_TASK_ID" "${HOSTNAME:-unknown}" "$START_EPOCH" \
-        "$end_epoch" "$status_value" > "$temporary_status"
+        "$end_epoch" "$status_value" "$original_exit_code" > "$temporary_status"
     mv -- "$temporary_status" "$status_file"
+    exit "$original_exit_code"
 }
 
 trap write_shell_status EXIT
@@ -82,6 +87,8 @@ fi
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export TOKENIZERS_PARALLELISM=false
+export PYTHONUNBUFFERED=1
+export PYTHONFAULTHANDLER=1
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost"
 export no_proxy="$NO_PROXY"

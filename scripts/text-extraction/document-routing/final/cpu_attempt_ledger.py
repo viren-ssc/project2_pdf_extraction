@@ -39,6 +39,18 @@ DOCUMENT_LOCK_LEASE_SECONDS = 3600
 SUBMISSION_LEASE_SECONDS = 300
 
 
+def parse_array_job_id(job_id: object) -> tuple[str, int] | None:
+    """Return the parent and index encoded in a supported Slurm ``JobID``."""
+
+    value = str(job_id or "")
+    if "." in value or "_" not in value:
+        return None
+    parent_job_id, array_index = value.rsplit("_", 1)
+    if not parent_job_id.isdigit() or not array_index.isdigit():
+        return None
+    return parent_job_id, int(array_index)
+
+
 def epoch_now() -> int:
     return int(time.time())
 
@@ -643,9 +655,13 @@ class CpuAttemptLedger:
             if state not in terminal_states:
                 skipped += 1
                 continue
-            array_value = record.get("ArrayTaskID", record.get("array_task_id"))
+            parsed_job_id = parse_array_job_id(
+                record.get("JobID", record.get("job_id_display"))
+            )
             try:
-                array_index = int(str(array_value))
+                if parsed_job_id is None:
+                    raise ValueError("not an array child")
+                record_parent_job_id, array_index = parsed_job_id
                 document_index = int(index_list[array_index]) + 1
                 document = documents_by_index[document_index]
             except (IndexError, KeyError, TypeError, ValueError):
@@ -658,7 +674,8 @@ class CpuAttemptLedger:
                 record.get("JobIDRaw", record.get("job_id", parent_job_id))
             )
             record_matches_last_attempt = bool(
-                str(document.get("last_slurm_job_id") or "") == allocation_id
+                str(document.get("last_slurm_job_id") or "")
+                in {record_parent_job_id, allocation_id}
                 and str(document.get("last_array_index") or "")
                 == str(array_index)
             )
@@ -735,13 +752,13 @@ class CpuAttemptLedger:
 
         command = [
             "sacct", "-M", cluster, "-X", "-j", job_id, "--array", "-n", "-P",
-            "--format=JobIDRaw,ArrayTaskID,State,Reason,ExitCode,Elapsed,Start,End,NodeList,MaxRSS",
+            "--format=JobID,JobIDRaw,JobName,State,Reason,ExitCode,Elapsed,Start,End,NodeList,MaxRSS",
         ]
         completed = subprocess.run(
             command, check=True, capture_output=True, text=True
         )
         fields = (
-            "JobIDRaw", "ArrayTaskID", "State", "Reason", "ExitCode",
+            "JobID", "JobIDRaw", "JobName", "State", "Reason", "ExitCode",
             "Elapsed", "Start", "End", "NodeList", "MaxRSS",
         )
         records = []

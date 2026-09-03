@@ -932,6 +932,20 @@ def run_inspection(args: argparse.Namespace) -> None:
     pages: list[dict[str, Any]] = []
     all_widgets: list[dict[str, Any]] = []
     start_time = time.perf_counter()
+    model_requests: list[dict[str, Any]] = []
+
+    def timed_granite_request(prompt: str) -> str:
+        request_started = time.time()
+        result = run_granite_task(model, processor, image, prompt, torch_module)
+        model_requests.append({
+            "model_id": model_id,
+            "request_started_epoch": request_started,
+            "request_ended_epoch": time.time(),
+            "latency_seconds": round(time.time() - request_started, 4),
+            "http_outcome": "local_model_success",
+            "task_type": task_type,
+        })
+        return result
 
     with pymupdf.open(pdf_path) as document:
         for page_index, page in enumerate(document):
@@ -2464,24 +2478,16 @@ def process_granite_picture_task(
 
         if task_type == "chart":
             data_prompt, summary_prompt = chart_prompts(output_language)
-            raw_chart_data = run_granite_task(
-                model, processor, image, data_prompt, torch_module
-            )
-            picture_summary = run_granite_task(
-                model, processor, image, summary_prompt, torch_module
-            )
+            raw_chart_data = timed_granite_request(data_prompt)
+            picture_summary = timed_granite_request(summary_prompt)
             chart_data = strip_markdown_code_fence(raw_chart_data) or ""
             chart_data = localize_generic_csv_headers(
                 chart_data,
                 output_language,
             )
         else:
-            picture_summary = run_granite_task(
-                model,
-                processor,
-                image,
-                photograph_prompt(output_language),
-                torch_module,
+            picture_summary = timed_granite_request(
+                photograph_prompt(output_language)
             )
             chart_data = ""
 
@@ -2505,6 +2511,7 @@ def process_granite_picture_task(
         "page_number": task["page_number"],
         "picture_number": task["picture_number"],
         "task_type": task_type,
+        "model_requests": model_requests,
         "classification": task["classification"],
         "classification_confidence": task.get("classification_confidence"),
         "output_language": output_language,

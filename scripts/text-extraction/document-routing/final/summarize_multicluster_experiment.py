@@ -1011,6 +1011,21 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         "completed_pages_per_hour": round(
             completed_pages / (makespan_seconds / 3600), 4
         ) if makespan_seconds else None,
+        "eight_million_pdf_projection": {
+            "workload_scope": "estimate for this workload distribution and hardware allocation, not a universal production guarantee",
+            "observed_throughput_pdfs_per_hour": round(
+                completed / (makespan_seconds / 3600), 4
+            ) if makespan_seconds and completed else None,
+            "observed_hours": round(
+                8_000_000 / (completed / (makespan_seconds / 3600)), 2
+            ) if makespan_seconds and completed else None,
+            "bottleneck_normalized_pdfs_per_hour": round(
+                completed / (max(stage_wall_seconds.values()) / 3600), 4
+            ) if completed and stage_wall_seconds and max(stage_wall_seconds.values()) else None,
+            "bottleneck_normalized_hours": round(
+                8_000_000 / (completed / (max(stage_wall_seconds.values()) / 3600)), 2
+            ) if completed and stage_wall_seconds and max(stage_wall_seconds.values()) else None,
+        },
         "cpu_runtime_median_seconds": (
             round(statistics.median(cpu_runtimes), 4) if cpu_runtimes else None
         ),

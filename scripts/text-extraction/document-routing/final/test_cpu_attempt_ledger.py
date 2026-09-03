@@ -256,8 +256,8 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             (run / "picture_tasks.jsonl").write_text("", encoding="utf-8")
             (run / "chandra_tasks.jsonl").write_text("", encoding="utf-8")
             records = [{
+                "JobID": "3_0",
                 "JobIDRaw": "3001",
-                "ArrayTaskID": "0",
                 "State": "COMPLETED",
                 "Reason": "None",
                 "ExitCode": "0:0",
@@ -322,8 +322,8 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             ledger = self.make_ledger(root, document_count=2)
             records = [
                 {
+                    "JobID": f"8515066_{index}",
                     "JobIDRaw": "8515703",
-                    "ArrayTaskID": str(index),
                     "State": "NODE_FAIL",
                     "Reason": "None",
                     "ExitCode": "1:0",
@@ -436,8 +436,8 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             self.assertEqual(ledger.plan_retry_batches(now_epoch=102), [])
             ledger.reconcile_allocation_records(
                 [{
+                    "JobID": "8515066_0",
                     "JobIDRaw": "8515703",
-                    "ArrayTaskID": "0",
                     "State": "COMPLETED",
                     "Reason": "None",
                     "ExitCode": "0:0",

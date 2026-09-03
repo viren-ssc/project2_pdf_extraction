@@ -141,10 +141,12 @@ def process_task(
     parsed_markdown = ""
     for attempt_number in range(1, max_attempts + 1):
         attempt_started = time.perf_counter()
+        request_started_epoch = int(time.time() * 1000) / 1000
+        payload = build_request(task, prompt, model_id, image_bytes)
         try:
             response = sender(
                 endpoint,
-                build_request(task, prompt, model_id, image_bytes),
+                payload,
                 timeout_seconds,
             )
             final_text = extract_response_text(response)
@@ -161,8 +163,14 @@ def process_task(
                 "attempt": attempt_number,
                 "status": "repetition" if repeated else "success",
                 "runtime_seconds": round(time.perf_counter() - attempt_started, 4),
+                "request_started_epoch": request_started_epoch,
+                "request_ended_epoch": int(time.time() * 1000) / 1000,
+                "http_outcome": "success",
+                "payload_bytes": len(json.dumps(payload).encode("utf-8")),
                 "raw_response": response,
                 "finish_reason": finish_reason,
+                "prompt_tokens": response.get("usage", {}).get("prompt_tokens"),
+                "completion_tokens": response.get("usage", {}).get("completion_tokens"),
             })
             if not repeated:
                 status = "success"
@@ -172,6 +180,10 @@ def process_task(
                 "attempt": attempt_number,
                 "status": "request_failure",
                 "runtime_seconds": round(time.perf_counter() - attempt_started, 4),
+                "request_started_epoch": request_started_epoch,
+                "request_ended_epoch": int(time.time() * 1000) / 1000,
+                "http_outcome": "failure",
+                "payload_bytes": len(json.dumps(payload).encode("utf-8")),
                 "error": f"{type(error).__name__}: {error}",
             })
     return {
