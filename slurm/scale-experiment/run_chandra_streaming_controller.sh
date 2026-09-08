@@ -16,7 +16,8 @@
 set -euo pipefail
 umask 0077
 
-for name in PROJECT_ROOT PROJECT2_STATE_ROOT PREFLIGHT_PDF_LIST SCALE_PDF_LIST RUN_FAMILY \
+for name in PROJECT_ROOT PROJECT2_STATE_ROOT PREFLIGHT_PDF_LIST SCALE_PDF_LIST \
+    PREFLIGHT_PDF_ROOT SCALE_PDF_ROOT RUN_FAMILY \
     SERVICE_SESSION_ROOT EXPECTED_PROJECT_COMMIT
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
@@ -75,12 +76,12 @@ do
 done
 
 submit_phase() {
-    local phase="$1" list="$2" size="$3" generation="$4"
+    local phase="$1" list="$2" pdf_root="$3" size="$4" generation="$5"
     local prefix="${RUN_FAMILY}_${phase}"
     if [[ "$phase" == "scale" ]]; then
         validate_service_jobs || { echo "Four Chandra services must be running before scale submission" >&2; return 1; }
     fi
-    PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" RUN_PREFIX="$prefix" \
+    PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" PDF_ROOT="$pdf_root" RUN_PREFIX="$prefix" \
         RUN_GROUP="$prefix" REQUESTED_SAMPLE_SIZE="$size" V100_WORKERS=0 A100_WORKERS=0 \
         EXTERNAL_CHANDRA_SERVICES=1 SERVICE_SESSION_ROOT="$SERVICE_SESSION_ROOT" \
         CHANDRA_ROUTING_MODE=enabled CHANDRA_FAILURE_FALLBACK=disabled \
@@ -103,9 +104,9 @@ submit_phase() {
     [[ "$state" == COMPLETED* ]] || { echo "$phase coordinator failed: $state" >&2; return 1; }
 }
 
-submit_phase preflight "$PREFLIGHT_PDF_LIST" 25 1
+submit_phase preflight "$PREFLIGHT_PDF_LIST" "$PREFLIGHT_PDF_ROOT" 25 1
 python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" verify \
     --artifact "$SERVICE_SESSION_ROOT/preflight_success.json" \
     --service-session-root "$SERVICE_SESSION_ROOT" --project-commit "$project_commit" \
     --configuration "$PROJECT2_STATE_ROOT/${RUN_FAMILY}_preflight/resource_configuration.json"
-submit_phase scale "$SCALE_PDF_LIST" 1000 2
+submit_phase scale "$SCALE_PDF_LIST" "$SCALE_PDF_ROOT" 1000 2

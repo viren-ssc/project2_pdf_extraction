@@ -39,6 +39,18 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         for port in (8000, 8001, 8002, 8003):
             self.assertIn(port, SESSION.PORTS)
 
+    def test_preflight_and_scale_use_separate_pdf_roots(self) -> None:
+        submitter = (ROOT / "slurm/scale-experiment/submit_chandra_streaming_pipeline.sh").read_text()
+        controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
+        self.assertIn("PREFLIGHT_PDF_ROOT", submitter)
+        self.assertIn("SCALE_PDF_ROOT", submitter)
+        self.assertIn("PREFLIGHT_PDF_ROOT=$PREFLIGHT_PDF_ROOT", submitter)
+        self.assertIn("SCALE_PDF_ROOT=$SCALE_PDF_ROOT", submitter)
+        self.assertIn('[[ -d "$pdf_root" && -r "$pdf_root" ]]', submitter)
+        self.assertIn('PDF_ROOT="$pdf_root"', controller)
+        self.assertIn('"$PREFLIGHT_PDF_ROOT" 25 1', controller)
+        self.assertIn('"$SCALE_PDF_ROOT" 1000 2', controller)
+
     def test_picture_contracts_and_ocr_budget(self) -> None:
         csv_prompt, summary_prompt = PIPELINE.chandra_picture_prompts("chart", "fr")
         photo_prompt = PIPELINE.chandra_picture_prompts("photograph", "en")[0]

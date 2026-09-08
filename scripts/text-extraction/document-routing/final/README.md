@@ -52,6 +52,20 @@ the 1,000-PDF queue only after the strict preflight gate passes. Historical
 Granite and reserved-allocation scripts remain in the repository for result
 comparison, but are not launched by this entry point.
 
+The streaming submitter requires separate manifests and source roots because the
+curated preflight PDFs and scale corpus may be stored in different directories:
+
+```bash
+PREFLIGHT_PDF_LIST=/path/to/preflight-list.txt \
+PREFLIGHT_PDF_ROOT=/path/to/preflight-pdfs \
+SCALE_PDF_LIST=/path/to/scale-list.txt \
+SCALE_PDF_ROOT=/path/to/scale-pdfs \
+bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
+```
+
+Both roots must be readable directories. Manifest entries remain relative to their
+corresponding root.
+
 Its current version is:
 
 ```text
