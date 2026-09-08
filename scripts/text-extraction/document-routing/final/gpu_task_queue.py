@@ -2746,7 +2746,7 @@ def worker_process(args: argparse.Namespace) -> int:
                 now_epoch,
                 recover_before_claim=False,
                 allowed_task_types=(
-                    {"chandra_ocr"}
+                    {"chart", "photograph", "chandra_ocr"}
                     if model_kind == "chandra"
                     else {"chart", "photograph"}
                 ),
@@ -2815,7 +2815,7 @@ def worker_process(args: argparse.Namespace) -> int:
                     source_run = Path(
                         str(task["source_run_folder"])
                     ).resolve(strict=True)
-                    if model_kind == "chandra":
+                    if model_kind == "chandra" and task.get("task_type") == "chandra_ocr":
                         if not model_endpoint:
                             raise ValueError(
                                 "Chandra queue workers require --model-endpoint"
@@ -2854,6 +2854,10 @@ def worker_process(args: argparse.Namespace) -> int:
                             str(metadata.get("parsed_markdown") or ""),
                         )
                     else:
+                        if model_kind != "chandra":
+                            raise ValueError(
+                                "Active picture tasks require a Chandra service"
+                            )
                         validated = pipeline.validate_granite_task(
                             task, {source_run}
                         )
@@ -2900,6 +2904,10 @@ def worker_process(args: argparse.Namespace) -> int:
                                 chart_data = pipeline.strip_markdown_code_fence(
                                     chart_response
                                 ) or ""
+                                pipeline.validate_service_generation(
+                                    chart_data, chart_request
+                                )
+                                pipeline.validate_chart_csv(chart_data)
                                 summary, summary_request = pipeline.granite_service_request_record(
                                     model_endpoint,
                                     args.model_id,
@@ -2907,6 +2915,9 @@ def worker_process(args: argparse.Namespace) -> int:
                                     summary_prompt,
                                 )
                                 model_requests.append(summary_request)
+                                pipeline.validate_service_generation(
+                                    summary, summary_request
+                                )
                                 pipeline.write_text_secure(
                                     temporary_output / "chart_data.csv",
                                     chart_data + "\n",
@@ -2928,6 +2939,9 @@ def worker_process(args: argparse.Namespace) -> int:
                                     photo_prompt,
                                 )
                                 model_requests.append(photo_request)
+                                pipeline.validate_service_generation(
+                                    summary, photo_request
+                                )
                                 pipeline.write_text_secure(
                                     temporary_output / "picture_summary.txt",
                                     summary + "\n",
@@ -2985,7 +2999,7 @@ def worker_process(args: argparse.Namespace) -> int:
                             ],
                         }
                     )
-                    if model_kind == "granite":
+                    if task.get("task_type") in {"chart", "photograph"}:
                         pipeline.write_json(
                             temporary_output / "granite_metadata.json", metadata
                         )

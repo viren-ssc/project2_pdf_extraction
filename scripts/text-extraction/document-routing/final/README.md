@@ -30,7 +30,7 @@ PyMuPDF inspection
         ↓
 Docling layout, OCR, table, picture, and form processing
         ↓
-Granite Vision for chart and photograph crops
+Chandra for chart and photograph crops, page OCR, handwriting, and forms
         ↓
 Deterministic finalization
         ↓
@@ -42,6 +42,15 @@ The current consolidated pipeline is implemented in:
 ```text
 scripts/text-extraction/document-routing/final/pipeline.py
 ```
+
+The maintained scale entry point is
+`slurm/scale-experiment/submit_chandra_streaming_pipeline.sh`. It submits a
+CPU-only controller plus four independent one-A100 Chandra service jobs on
+gpsc7. Each allocated service loads the model once, attaches to the 25-PDF
+preflight queue, waits while retaining its allocation, and then attaches to
+the 1,000-PDF queue only after the strict preflight gate passes. Historical
+Granite and reserved-allocation scripts remain in the repository for result
+comparison, but are not launched by this entry point.
 
 Its current version is:
 

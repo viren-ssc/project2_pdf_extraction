@@ -227,8 +227,9 @@ def validate_chandra_task(task: Any, trusted_run_roots: set[Path]) -> dict[str, 
         "page_number", "image", "output_folder", "prompt_name", "prompt_version",
         "dpi", "max_tokens", "temperature", "top_p", "priority",
     }
-    if set(task) != required:
-        raise ValueError(f"Chandra task fields differ: missing={sorted(required - set(task))}, unexpected={sorted(set(task) - required)}")
+    optional = {"routing_reasons", "system_prompt"}
+    if not required.issubset(task) or set(task) - required - optional:
+        raise ValueError(f"Chandra task fields differ: missing={sorted(required - set(task))}, unexpected={sorted(set(task) - required - optional)}")
     if task["schema_version"] != CHANDRA_TASK_SCHEMA_VERSION or task["task_type"] != "chandra_ocr":
         raise ValueError("Unsupported Chandra task schema or type")
     if type(task["page_number"]) is not int or task["page_number"] < 1:

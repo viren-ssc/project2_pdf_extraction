@@ -41,30 +41,21 @@ class ReservedLaunchTests(unittest.TestCase):
         self.assertIn('bash "$PROJECT_ROOT/slurm/final/run_model_queue_worker.sh"', slot)
 
     @mock.patch.object(PREFLIGHT, "read_object")
-    def test_preflight_verification_is_bound_to_commit_and_models(self, read: mock.Mock) -> None:
+    def test_preflight_verification_is_bound_to_commit_and_services(self, read: mock.Mock) -> None:
         configuration = {"cpu": {"array_concurrency_mode": "unlimited"}}
         artifact = {
             "passed": True,
-            "allocation_id": "8570850",
-            "allocation_cluster": "gpsc7",
+            "service_session_root": str(Path("session").resolve()),
             "project_commit": "abc123",
             "completed_pdfs": 25,
-            "successful_task_types": ["chart", "chandra_ocr"],
+            "successful_task_types": ["chart", "photograph", "chandra_ocr"],
             "service_identities": ["a", "b", "c", "d"],
-            "launch_profile_sha256": PREFLIGHT.launch_profile_fingerprint(
-                configuration
-            ),
+            "launch_profile_sha256": PREFLIGHT.launch_profile_fingerprint(configuration),
         }
         read.side_effect = [artifact, configuration, artifact]
-        PREFLIGHT.verify_artifact(
-            Path("artifact.json"), "8570850", "gpsc7", "abc123",
-            Path("configuration.json"),
-        )
+        PREFLIGHT.verify_artifact(Path("artifact.json"), Path("session"), "abc123", Path("configuration.json"))
         with self.assertRaises(ValueError):
-            PREFLIGHT.verify_artifact(
-                Path("artifact.json"), "8570850", "gpsc7", "different",
-                Path("configuration.json"),
-            )
+            PREFLIGHT.verify_artifact(Path("artifact.json"), Path("session"), "different", Path("configuration.json"))
 
 
 if __name__ == "__main__":

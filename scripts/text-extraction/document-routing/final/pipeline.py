@@ -644,7 +644,7 @@ def preferred_language(
 
 
 def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return versioned Granite prompts while preserving specialized tags."""
+    """Return grounded Chandra chart prompts with task-specific budgets."""
 
     output_language = "French" if language == "fr" else "English"
     csv_system = (
@@ -660,11 +660,17 @@ def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
         "labels or infer missing information."
     )
     return (
-        {"system": csv_system, "user": "<chart2csv>", "max_tokens": 1024},
+        {
+            "system": csv_system,
+            "user": "Extract the visible chart data as CSV.",
+            "max_tokens": 4096,
+            "prompt_version": "chandra-chart-csv-1",
+        },
         {
             "system": summary_system,
-            "user": "<chart2summary>",
-            "max_tokens": 256,
+            "user": "Summarize the visible chart evidence.",
+            "max_tokens": 300,
+            "prompt_version": "chandra-chart-summary-1",
         },
     )
 
@@ -685,8 +691,39 @@ def photograph_prompt(language: str) -> dict[str, Any]:
             "intent, or demographics. Preserve source text and proper names."
         ),
         "user": "Describe the photograph.",
-        "max_tokens": 192,
+        "max_tokens": 300,
+        "prompt_version": "chandra-photograph-1",
     }
+
+
+def validate_chart_csv(csv_text: str) -> list[list[str]]:
+    """Reject empty, malformed, or ragged chart CSV before publication."""
+
+    try:
+        rows = list(csv.reader(io.StringIO(csv_text)))
+    except csv.Error as error:
+        raise ValueError(f"Chart response is not parseable CSV: {error}") from error
+    if not rows or not rows[0] or not any(cell.strip() for cell in rows[0]):
+        raise ValueError("Chart CSV requires a nonempty header")
+    width = len(rows[0])
+    if any(len(row) != width for row in rows):
+        raise ValueError("Chart CSV rows have inconsistent column counts")
+    return rows
+
+
+def validate_service_generation(response: str, request: dict[str, Any]) -> None:
+    """Reject truncated and pathological service responses."""
+
+    if request.get("finish_reason") not in {"stop", "eos_token"}:
+        raise ValueError(
+            "Chandra generation may be truncated: "
+            f"{request.get('finish_reason') or 'unknown'}"
+        )
+    normalized = [line.strip() for line in response.splitlines() if line.strip()]
+    if not normalized:
+        raise ValueError("Chandra response is empty")
+    if len(normalized) >= 8 and max(Counter(normalized).values()) >= 6:
+        raise ValueError("Chandra response contains pathological repetition")
 
 
 def localize_generic_csv_headers(csv_text: str, language: str) -> str:
@@ -795,6 +832,11 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="*",
         default=[],
         help="Explicit test override. Production routing remains policy based.",
+    )
+    extract_parser.add_argument(
+        "--docling-timeout-seconds", type=int, default=600,
+        choices=(600, 1200, 2400),
+        help="Bound Docling conversion for the three scale retry profiles.",
     )
 
     chart_parser = subparsers.add_parser(
@@ -1318,6 +1360,7 @@ def run_docling_extraction(
     languages: list[str],
     chandra_routing_mode: str,
     force_chandra_pages: set[int],
+    docling_timeout_seconds: int = 600,
 ) -> None:
     """Run Docling, save extracted assets, and create the routing manifest."""
 
@@ -1391,7 +1434,7 @@ def run_docling_extraction(
         # find and crop charts, not to interpret their values.
         do_chart_extraction=False,
         do_picture_description=False,
-        document_timeout=600,
+        document_timeout=docling_timeout_seconds,
     )
 
     converter = DocumentConverter(
@@ -1744,6 +1787,14 @@ def run_docling_extraction(
                 "temperature": 0,
                 "top_p": 0.1,
                 "priority": decision["priority"],
+                "routing_reasons": decision["reasons"],
+                "system_prompt": (
+                    "Transcribe handwriting exactly and preserve reading order, layout, and uncertainty."
+                    if "manual_override" in decision["reasons"]
+                    else "Preserve every form label and value association, checkbox state, table, and handwritten entry."
+                    if "scanned_or_flattened_form" in decision["reasons"]
+                    else "Perform faithful layout-preserving OCR in reading order. Do not invent missing content."
+                ),
             })
             asset_records.append({
                 "relative_path": page_image_path.relative_to(
@@ -2345,6 +2396,7 @@ def run_extraction(args: argparse.Namespace) -> None:
         languages=args.languages,
         chandra_routing_mode=args.chandra_routing_mode,
         force_chandra_pages=set(args.force_chandra_pages),
+        docling_timeout_seconds=args.docling_timeout_seconds,
     )
     run_form_processing(output_folder=output_folder)
 
@@ -2613,6 +2665,13 @@ def granite_service_request_record(
     usage = result.get("usage", {})
     return content, {
         "model_id": model_id,
+        "system_prompt": prompt["system"],
+        "user_prompt": prompt["user"],
+        "prompt_version": prompt.get("prompt_version"),
+        "generation_settings": {
+            "temperature": 0,
+            "max_tokens": prompt["max_tokens"],
+        },
         "request_started_epoch": request_started,
         "request_ended_epoch": request_ended,
         "latency_seconds": round(request_ended - request_started, 4),
@@ -2621,6 +2680,7 @@ def granite_service_request_record(
         "prompt_tokens": usage.get("prompt_tokens"),
         "completion_tokens": usage.get("completion_tokens"),
         "payload_bytes": len(payload_bytes),
+        "raw_response": result,
     }
 
 

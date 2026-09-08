@@ -110,6 +110,7 @@ EXTRACT_COMMAND=(
     --inspection-json "$OUTPUT_FOLDER/pymupdf_inspection.json"
     --languages eng fra
     --chandra-routing-mode "${CHANDRA_ROUTING_MODE:-shadow}"
+    --docling-timeout-seconds "${DOCLING_TIMEOUT_SECONDS:-600}"
 )
 
 "${EXTRACT_COMMAND[@]}"

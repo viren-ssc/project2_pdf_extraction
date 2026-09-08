@@ -25,6 +25,7 @@ FAILURE_CAUSES = {
     "node_failure",
     "out_of_memory",
     "timeout",
+    "docling_timeout_with_missing_page_images",
     "transient_environment",
     "extraction_error",
     "submission_failure",
@@ -189,6 +190,10 @@ def classify_failure(
         return "node_failure"
     if normalized_state == "OUT_OF_MEMORY" or "out of memory" in text or "oom" in text:
         return "out_of_memory"
+    if "missing page" in text and any(
+        phrase in text for phrase in ("timed out", "timeout", "stuck ocr")
+    ):
+        return "docling_timeout_with_missing_page_images"
     if normalized_state in {"TIMEOUT", "DEADLINE"} or "timed out" in text:
         return "timeout"
     if normalized_state in {"PREEMPTED"}:

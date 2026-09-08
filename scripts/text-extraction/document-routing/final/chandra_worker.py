@@ -41,6 +41,12 @@ def repetition_detected(text: str) -> bool:
     return max(counts.values(), default=0) >= 6
 
 
+def form_structure_detected(text: str) -> bool:
+    """Require visible field, table, or checkbox structure for form routes."""
+
+    return bool(re.search(r"(?m)(^\s*[-*]?\s*\[[ xX]\]|\|.+\||^[^\n:]{1,80}:\s*\S)", text))
+
+
 def prepare_image(task: dict[str, Any]) -> tuple[bytes, dict[str, int]]:
     """Apply Chandra's packaged image preprocessing before inference."""
 
@@ -71,6 +77,12 @@ def build_request(
     return {
         "model": model_id,
         "messages": [{
+            "role": "system",
+            "content": task.get("system_prompt") or (
+                "Perform faithful layout-preserving OCR in reading order. "
+                "Do not invent missing content."
+            ),
+        }, {
             "role": "user",
             "content": [
                 {"type": "text", "text": prompt},
@@ -158,6 +170,11 @@ def process_task(
             parsed_markdown = str(parse_markdown(final_text) or "").strip()
             if not parsed_markdown:
                 raise ValueError("Chandra parsed Markdown is empty")
+            if (
+                "scanned_or_flattened_form" in task.get("routing_reasons", [])
+                and not form_structure_detected(parsed_markdown)
+            ):
+                raise ValueError("Chandra form output has no field structure")
             repeated = repetition_detected(parsed_markdown)
             attempts.append({
                 "attempt": attempt_number,
@@ -192,6 +209,8 @@ def process_task(
         "prompt_name": "ocr_layout",
         "prompt_version": task["prompt_version"],
         "prompt": prompt,
+        "system_prompt": task.get("system_prompt"),
+        "routing_reasons": task.get("routing_reasons", []),
         "generation_settings": {
             "temperature": task["temperature"],
             "top_p": task["top_p"],
