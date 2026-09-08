@@ -644,7 +644,7 @@ def preferred_language(
 
 
 def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return grounded Chandra chart prompts with task-specific budgets."""
+    """Return the historical Granite prompts for local comparison runs."""
 
     output_language = "French" if language == "fr" else "English"
     csv_system = (
@@ -660,23 +660,17 @@ def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
         "labels or infer missing information."
     )
     return (
-        {
-            "system": csv_system,
-            "user": "Extract the visible chart data as CSV.",
-            "max_tokens": 4096,
-            "prompt_version": "chandra-chart-csv-1",
-        },
+        {"system": csv_system, "user": "<chart2csv>", "max_tokens": 1024},
         {
             "system": summary_system,
-            "user": "Summarize the visible chart evidence.",
-            "max_tokens": 300,
-            "prompt_version": "chandra-chart-summary-1",
+            "user": "<chart2summary>",
+            "max_tokens": 256,
         },
     )
 
 
 def photograph_prompt(language: str) -> dict[str, Any]:
-    """Return a grounded photograph-description prompt."""
+    """Return the historical Granite photograph prompt."""
 
     if language == "fr":
         language_instruction = "Respond in detected French."
@@ -691,24 +685,90 @@ def photograph_prompt(language: str) -> dict[str, Any]:
             "intent, or demographics. Preserve source text and proper names."
         ),
         "user": "Describe the photograph.",
-        "max_tokens": 300,
-        "prompt_version": "chandra-photograph-1",
+        "max_tokens": 192,
     }
+
+
+def chandra_picture_prompts(
+    task_type: str, language: str
+) -> tuple[dict[str, Any], ...]:
+    """Return versioned Chandra prompts without changing Granite behavior."""
+
+    output_language = "French" if language == "fr" else "English"
+    if task_type == "chart":
+        return (
+            {
+                "system": (
+                    "Extract only visible chart evidence. Preserve exact labels, "
+                    "series, categories, units, and values. Use an empty cell when "
+                    "a value is unreadable. Do not translate or invent values."
+                ),
+                "user": "Extract the visible chart data as CSV. Return CSV only.",
+                "max_tokens": 4096,
+                "prompt_version": "chandra-chart-csv-1",
+            },
+            {
+                "system": (
+                    f"Respond in {output_language} using only visible evidence. "
+                    "Give a concise factual interpretation. Preserve source labels "
+                    "and state uncertainty where necessary."
+                ),
+                "user": "Summarize the visible chart evidence.",
+                "max_tokens": 300,
+                "prompt_version": "chandra-chart-summary-1",
+            },
+        )
+    if task_type == "photograph":
+        return ({
+            "system": (
+                f"Respond in {output_language}. Describe only visible facts. "
+                "Preserve labels and proper names. Do not infer identity, event, "
+                "location, or intent. State uncertainty where necessary."
+            ),
+            "user": "Describe the photograph factually.",
+            "max_tokens": 300,
+            "prompt_version": "chandra-photograph-1",
+        },)
+    raise ValueError(f"Unsupported Chandra picture task: {task_type}")
 
 
 def validate_chart_csv(csv_text: str) -> list[list[str]]:
     """Reject empty, malformed, or ragged chart CSV before publication."""
 
     try:
-        rows = list(csv.reader(io.StringIO(csv_text)))
+        rows = list(csv.reader(io.StringIO(csv_text), strict=True))
     except csv.Error as error:
         raise ValueError(f"Chart response is not parseable CSV: {error}") from error
-    if not rows or not rows[0] or not any(cell.strip() for cell in rows[0]):
+    if len(rows) < 2 or len(rows[0]) < 2 or not any(
+        cell.strip() for cell in rows[0]
+    ):
         raise ValueError("Chart CSV requires a nonempty header")
     width = len(rows[0])
     if any(len(row) != width for row in rows):
         raise ValueError("Chart CSV rows have inconsistent column counts")
+    if not any(cell.strip() for row in rows[1:] for cell in row[1:]):
+        raise ValueError("Chart CSV has no extracted data values")
     return rows
+
+
+def refusal_detected(text: str) -> bool:
+    """Detect common model refusals without rejecting uncertainty statements."""
+
+    normalized = re.sub(r"\s+", " ", text.casefold()).strip()
+    if len(normalized) > 600:
+        return False
+    return any(normalized.startswith(phrase) for phrase in (
+        "i cannot inspect this image", "i can't inspect this image",
+        "i cannot view the image", "i cannot analyze the image",
+        "i cannot analyze this document", "i cannot analyze this chart",
+        "unable to inspect the image", "unable to extract chart data",
+        "unable to extract text from the image", "no image was provided",
+        "as an ai, i cannot", "je ne peux pas analyser cette image",
+        "je ne peux pas analyser ce document",
+        "je ne peux pas analyser ce graphique",
+        "impossible d'analyser l'image",
+        "impossible d'analyser le document",
+    ))
 
 
 def validate_service_generation(response: str, request: dict[str, Any]) -> None:
@@ -722,6 +782,8 @@ def validate_service_generation(response: str, request: dict[str, Any]) -> None:
     normalized = [line.strip() for line in response.splitlines() if line.strip()]
     if not normalized:
         raise ValueError("Chandra response is empty")
+    if refusal_detected(response):
+        raise ValueError("Chandra response is a refusal")
     if len(normalized) >= 8 and max(Counter(normalized).values()) >= 6:
         raise ValueError("Chandra response contains pathological repetition")
 

@@ -16,7 +16,7 @@
 set -euo pipefail
 umask 0077
 
-for name in PROJECT_ROOT PREFLIGHT_PDF_LIST SCALE_PDF_LIST RUN_FAMILY \
+for name in PROJECT_ROOT PROJECT2_STATE_ROOT PREFLIGHT_PDF_LIST SCALE_PDF_LIST RUN_FAMILY \
     SERVICE_SESSION_ROOT EXPECTED_PROJECT_COMMIT
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
@@ -41,16 +41,28 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 manifest_sha() { sha256sum "$1" | awk '{print $1}'; }
+validate_service_jobs() {
+    local running=0 slot job state
+    while IFS=$'\t' read -r slot job
+    do
+        [[ "$job" =~ ^[0-9]+$ ]] || return 1
+        state="$(squeue -h -M gpsc7 -j "$job" -o '%T' | awk 'NF {print; exit}')"
+        [[ "$state" == "RUNNING" ]] || return 1
+        running=$((running + 1))
+    done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
+    (( running == 4 ))
+}
 preflight_sha="$(manifest_sha "$PREFLIGHT_PDF_LIST")"
 scale_sha="$(manifest_sha "$SCALE_PDF_LIST")"
 python3 "$session_tool" init --root "$SERVICE_SESSION_ROOT" \
     --model-id datalab-to/chandra-ocr-2 --project-commit "$project_commit"
-python3 - "$SERVICE_SESSION_ROOT/manifests.json" <<PY
-import json
+python3 - "$SERVICE_SESSION_ROOT/manifests.json" \
+    "$PREFLIGHT_PDF_LIST" "$preflight_sha" "$SCALE_PDF_LIST" "$scale_sha" <<'PY'
+import json, sys
 from pathlib import Path
-Path("$SERVICE_SESSION_ROOT/manifests.json").write_text(json.dumps({
-    "preflight": {"path": "$PREFLIGHT_PDF_LIST", "sha256": "$preflight_sha", "expected": 25},
-    "scale": {"path": "$SCALE_PDF_LIST", "sha256": "$scale_sha", "expected": 1000},
+Path(sys.argv[1]).write_text(json.dumps({
+    "preflight": {"path": sys.argv[2], "sha256": sys.argv[3], "expected": 25},
+    "scale": {"path": sys.argv[4], "sha256": sys.argv[5], "expected": 1000},
 }, indent=2) + "\n", encoding="utf-8")
 PY
 
@@ -65,6 +77,9 @@ done
 submit_phase() {
     local phase="$1" list="$2" size="$3" generation="$4"
     local prefix="${RUN_FAMILY}_${phase}"
+    if [[ "$phase" == "scale" ]]; then
+        validate_service_jobs || { echo "Four Chandra services must be running before scale submission" >&2; return 1; }
+    fi
     PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" RUN_PREFIX="$prefix" \
         RUN_GROUP="$prefix" REQUESTED_SAMPLE_SIZE="$size" V100_WORKERS=0 A100_WORKERS=0 \
         EXTERNAL_CHANDRA_SERVICES=1 SERVICE_SESSION_ROOT="$SERVICE_SESSION_ROOT" \
@@ -73,7 +88,10 @@ submit_phase() {
         CPU_WALLTIME_TIERS=01:00:00,02:00:00,04:00:00 \
         PREFLIGHT_SUCCESS_FILE="$SERVICE_SESSION_ROOT/preflight_success.json" \
         bash "$submitter"
-    experiment_root="${PROJECT2_STATE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/project2-scale-manifests}/$prefix"
+    experiment_root="$PROJECT2_STATE_ROOT/$prefix"
+    if [[ "$phase" == "scale" ]]; then
+        validate_service_jobs || { echo "A Chandra service stopped before scale binding" >&2; return 1; }
+    fi
     python3 "$session_tool" bind --root "$SERVICE_SESSION_ROOT" \
         --generation "$generation" --phase "$phase" \
         --experiment-root "$experiment_root" --queue-root "$experiment_root/gpu-queue" \
@@ -89,5 +107,5 @@ submit_phase preflight "$PREFLIGHT_PDF_LIST" 25 1
 python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" verify \
     --artifact "$SERVICE_SESSION_ROOT/preflight_success.json" \
     --service-session-root "$SERVICE_SESSION_ROOT" --project-commit "$project_commit" \
-    --configuration "${PROJECT2_STATE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/project2-scale-manifests}/${RUN_FAMILY}_preflight/resource_configuration.json"
+    --configuration "$PROJECT2_STATE_ROOT/${RUN_FAMILY}_preflight/resource_configuration.json"
 submit_phase scale "$SCALE_PDF_LIST" 1000 2

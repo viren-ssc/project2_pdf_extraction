@@ -248,6 +248,20 @@ def validate_chandra_task(task: Any, trusted_run_roots: set[Path]) -> dict[str, 
         raise ValueError("Chandra must use packaged ocr_layout at 200 DPI")
     if task["max_tokens"] != 12_384 or task["temperature"] != 0 or task["top_p"] != 0.1:
         raise ValueError("Chandra generation settings differ from policy")
+    reasons = task.get("routing_reasons", [])
+    if (
+        not isinstance(reasons, list)
+        or len(reasons) > 16
+        or any(not isinstance(reason, str) or not reason or len(reason) > 80 for reason in reasons)
+    ):
+        raise ValueError("Chandra routing_reasons must be a bounded string list")
+    system_prompt = task.get("system_prompt")
+    if system_prompt is not None and (
+        not isinstance(system_prompt, str)
+        or not system_prompt.strip()
+        or len(system_prompt) > 2000
+    ):
+        raise ValueError("Chandra system_prompt must be a bounded nonempty string")
     return dict(task)
 
 

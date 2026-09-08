@@ -9,10 +9,33 @@ import csv
 import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+from service_session import validate_live_services
+
+
+def refusal_detected(text: str) -> bool:
+    """Detect common model refusals in artifacts at the independent gate."""
+
+    normalized = re.sub(r"\s+", " ", text.casefold()).strip()
+    if len(normalized) > 600:
+        return False
+    return any(normalized.startswith(phrase) for phrase in (
+        "i cannot inspect this image", "i can't inspect this image",
+        "i cannot view the image", "i cannot analyze the image",
+        "i cannot analyze this document", "i cannot analyze this chart",
+        "unable to inspect the image", "unable to extract chart data",
+        "unable to extract text from the image", "no image was provided",
+        "as an ai, i cannot", "je ne peux pas analyser cette image",
+        "je ne peux pas analyser ce document",
+        "je ne peux pas analyser ce graphique",
+        "impossible d'analyser l'image",
+        "impossible d'analyser le document",
+    ))
 
 
 def read_object(path: Path) -> dict[str, Any]:
@@ -41,7 +64,7 @@ def launch_profile_fingerprint(configuration: dict[str, Any]) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
-def validate_task_artifact(record: dict[str, Any]) -> None:
+def validate_task_artifact(record: dict[str, Any], model_id: str) -> None:
     """Recheck each published Chandra result at the launch gate."""
 
     output = Path(str(record.get("output_folder", "")))
@@ -50,22 +73,52 @@ def validate_task_artifact(record: dict[str, Any]) -> None:
     metadata = read_object(output / metadata_name)
     if metadata.get("status") != "success":
         raise ValueError(f"Unsuccessful {task_type} metadata: {output}")
+    if metadata.get("model_id") != model_id:
+        raise ValueError(f"Unexpected model provenance for {task_type}: {output}")
     if task_type == "chart":
-        rows = list(csv.reader((output / "chart_data.csv").open(encoding="utf-8")))
-        if not rows or not rows[0] or not any(cell.strip() for cell in rows[0]):
+        rows = list(csv.reader(
+            (output / "chart_data.csv").open(encoding="utf-8"), strict=True
+        ))
+        if len(rows) < 2 or len(rows[0]) < 2 or not any(
+            cell.strip() for cell in rows[0]
+        ):
             raise ValueError(f"Chart has no CSV header: {output}")
         if any(len(row) != len(rows[0]) for row in rows):
             raise ValueError(f"Chart CSV is ragged: {output}")
-        if not (output / "chart_summary.txt").read_text(encoding="utf-8").strip():
+        if not any(cell.strip() for row in rows[1:] for cell in row[1:]):
+            raise ValueError(f"Chart CSV has no extracted data values: {output}")
+        summary = (output / "chart_summary.txt").read_text(encoding="utf-8").strip()
+        if not summary:
             raise ValueError(f"Chart has no summary: {output}")
+        if refusal_detected(summary):
+            raise ValueError(f"Chart summary is a refusal: {output}")
+        if set(metadata.get("prompt_versions", [])) != {
+            "chandra-chart-csv-1", "chandra-chart-summary-1"
+        }:
+            raise ValueError(f"Chart prompt versions differ: {output}")
     elif task_type == "photograph":
-        if not (output / "picture_summary.txt").read_text(encoding="utf-8").strip():
+        description = (output / "picture_summary.txt").read_text(encoding="utf-8").strip()
+        if not description:
             raise ValueError(f"Photograph has no description: {output}")
+        if refusal_detected(description):
+            raise ValueError(f"Photograph description is a refusal: {output}")
+        if metadata.get("prompt_versions") != ["chandra-photograph-1"]:
+            raise ValueError(f"Photograph prompt version differs: {output}")
     elif task_type == "chandra_ocr":
-        if not str(metadata.get("parsed_markdown") or "").strip():
+        parsed_markdown = str(metadata.get("parsed_markdown") or "").strip()
+        if not parsed_markdown:
             raise ValueError(f"OCR result has no parsed content: {output}")
-        if not all(metadata.get("output_validation", {}).values()):
+        if refusal_detected(parsed_markdown):
+            raise ValueError(f"OCR result is a refusal: {output}")
+        validation = metadata.get("output_validation", {})
+        if not all(validation.get(key) is True for key in (
+            "nonempty", "nonrepetitive", "nontruncated"
+        )):
             raise ValueError(f"OCR result failed validation: {output}")
+        if metadata.get("prompt_version") != "chandra-packaged-ocr-layout-1":
+            raise ValueError(f"OCR prompt version differs: {output}")
+        if metadata.get("generation_settings", {}).get("max_tokens") != 12_384:
+            raise ValueError(f"OCR token budget differs: {output}")
 
 
 def create_artifact(
@@ -84,7 +137,8 @@ def create_artifact(
         or summary.get("partial_report")
     ):
         raise ValueError("Preflight requires exactly 25 successful PDFs")
-    expected_slots = {"0", "1", "2", "3"}
+    session = read_object(service_session_root / "session.json")
+    model_id = str(session.get("model_id") or "")
     queue_root = experiment_root / "gpu-queue"
     terminals = [
         read_object(path)
@@ -93,7 +147,7 @@ def create_artifact(
     if any(record.get("status") != "success" for record in terminals):
         raise ValueError("Preflight contains terminal GPU failures")
     for terminal in terminals:
-        validate_task_artifact(terminal)
+        validate_task_artifact(terminal, model_id)
     successful_types = {str(record.get("task_type")) for record in terminals}
     if not {"chart", "photograph", "chandra_ocr"}.issubset(successful_types):
         raise ValueError("Preflight did not exercise every Chandra task type")
@@ -102,22 +156,9 @@ def create_artifact(
     if any(queue_root.glob("batches/batch-*/claims/*.claim")):
         raise ValueError("Preflight has active GPU claims")
 
-    services = []
-    session = read_object(service_session_root / "session.json")
+    services = validate_live_services(service_session_root)
     if session.get("project_commit") != project_commit:
         raise ValueError("Service session uses a different project commit")
-    for slot in sorted(expected_slots):
-        records = sorted((service_session_root / "accepted").glob(
-            f"slot-{slot}-generation-*.json"
-        ))
-        if not records:
-            raise ValueError(f"Chandra slot {slot} was not accepted")
-        services.append(read_object(records[-1]))
-        health_path = service_session_root / "health" / f"slot-{slot}.json"
-        if not health_path.is_file():
-            raise ValueError(f"Chandra slot {slot} lacks health telemetry")
-        if not read_object(health_path).get("vllm_metrics_ok"):
-            raise ValueError(f"Chandra slot {slot} failed vLLM health sampling")
     identities = {
         f"{item.get('job_id')}:{item.get('slot')}:{item.get('generation')}"
         for item in services
@@ -139,6 +180,17 @@ def create_artifact(
         "successful_task_types": sorted(successful_types),
         "service_identities": sorted(identities),
         "gpu_uuids": sorted(item["gpu_uuid"] for item in services),
+        "services": [
+            {
+                "slot": int(item["slot"]),
+                "identity": (
+                    f"{item.get('job_id')}:{item.get('slot')}:"
+                    f"{item.get('generation')}"
+                ),
+                "gpu_uuid": item["gpu_uuid"],
+            }
+            for item in sorted(services, key=lambda item: int(item["slot"]))
+        ],
         "launch_profile_sha256": launch_profile_fingerprint(
             summary.get("requested_resources", {})
         ),
@@ -168,6 +220,8 @@ def verify_artifact(
     configuration: Path,
 ) -> None:
     value = read_object(artifact)
+    if value.get("schema_version") != "chandra-streaming-preflight-1.0":
+        raise ValueError("Unsupported preflight artifact schema")
     expected = {
         "passed": True,
         "service_session_root": str(service_session_root.resolve()),
@@ -182,6 +236,28 @@ def verify_artifact(
         raise ValueError("Preflight artifact lacks a Chandra task type")
     if len(set(value.get("service_identities", []))) != 4:
         raise ValueError("Preflight artifact lacks four service identities")
+    services = validate_live_services(service_session_root)
+    current_identities = {
+        f"{item.get('job_id')}:{item.get('slot')}:{item.get('generation')}"
+        for item in services
+    }
+    canonical_services = [
+        {
+            "slot": int(item["slot"]),
+            "identity": (
+                f"{item.get('job_id')}:{item.get('slot')}:"
+                f"{item.get('generation')}"
+            ),
+            "gpu_uuid": item["gpu_uuid"],
+        }
+        for item in services
+    ]
+    if value.get("services") != canonical_services:
+        raise ValueError("Preflight canonical service records are inconsistent")
+    if current_identities != set(value.get("service_identities", [])):
+        raise ValueError("Preflight service identities are no longer current")
+    if {item.get("gpu_uuid") for item in services} != set(value.get("gpu_uuids", [])):
+        raise ValueError("Preflight GPU identities are no longer current")
     expected_fingerprint = launch_profile_fingerprint(read_object(configuration))
     if value.get("launch_profile_sha256") != expected_fingerprint:
         raise ValueError("Preflight launch profile differs from this run")

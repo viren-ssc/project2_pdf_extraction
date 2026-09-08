@@ -59,6 +59,10 @@ GPU_SUBMISSION_REPORT="$EXPERIMENT_ROOT/gpu_worker_submissions.tsv"
 RESERVED_MODE=0
 [[ -n "${RESERVED_ALLOCATION_ID:-}" ]] && RESERVED_MODE=1
 EXTERNAL_CHANDRA_SERVICES="${EXTERNAL_CHANDRA_SERVICES:-0}"
+if (( RESERVED_MODE == 1 )); then
+    echo "Reserved parent-allocation mode is historical and cannot be resumed." >&2
+    exit 2
+fi
 RESERVED_SUPERVISOR_PID=""
 FINAL_SCRIPT="$PROJECT_ROOT/slurm/scale-experiment/run_scale_finalize_array.sh"
 CLUSTERS=(gpsc5 gpsc6 gpsc7 gpsc8)
@@ -754,9 +758,12 @@ submit_cpu_retry_batches() {
         python3 "$CPU_LEDGER_SCRIPT" start-submission \
             --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" --batch-kind retry \
             --reservation-id "$reservation_id" --job-name "$job_name" > /dev/null
-        docling_timeout=600
-        (( memory_gb >= 14 )) && docling_timeout=1200
-        (( memory_gb >= 28 )) && docling_timeout=2400
+        case "$walltime" in
+            01:00:00) docling_timeout=600 ;;
+            02:00:00) docling_timeout=1200 ;;
+            04:00:00) docling_timeout=2400 ;;
+            *) echo "Unsupported extraction walltime profile: $walltime" >&2; continue ;;
+        esac
         retry_export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=${CHANDRA_ROUTING_MODE:-shadow},CHANDRA_FAILURE_FALLBACK=${CHANDRA_FAILURE_FALLBACK:-disabled},DOCLING_TIMEOUT_SECONDS=$docling_timeout,DEPENDENCY_PREFLIGHT=$preflight,ARRAY_OFFSET=0,INDEX_LIST=$index_list,HOME=$HOME,PATH=$PATH"
         if submission="$(sbatch --parsable \
             --clusters="$cluster" \

@@ -91,9 +91,9 @@ table
 
 chart
   → Docling detection and crop
-  → Granite Vision chart extraction
+  → Chandra chart CSV and summary requests at scale
 
-Granite input boundary
+Chandra picture input boundary
   → chart and informative-photograph crops only
   → never the whole flattened form page merely because it is a form
 
@@ -1139,8 +1139,8 @@ persistent-service variant:
 ```text
 inspect  → PyMuPDF
 extract  → Docling/Tesseract
-charts   → Granite Vision
-granite-service → the same picture tasks through a persistent vLLM endpoint
+charts   → historical local Granite comparison stage
+granite-service → historical persistent Granite comparison stage
 finalize → deterministic merge and HTML-table rendering
 ```
 
@@ -1216,7 +1216,7 @@ JSON and Markdown outputs, including HTML tables.
 
 #### `slurm/final/submit_final_pipeline.sh`
 
-User-facing wrapper for one PDF. It submits:
+Historical user-facing wrapper for one PDF. It submits:
 
 ```text
 CPU job
@@ -1335,7 +1335,7 @@ the safe replacement surface for enabled Chandra results. The original
 ### `document_with_inline_charts.md` and `document_with_inline_forms.md`
 
 Progressive deterministic renderings used during finalization. The first adds
-successful Granite chart data and photograph descriptions to the HTML-table
+successful picture-task chart data and photograph descriptions to the HTML-table
 document. The second also places structured forms and is the document body used
 by `combined_result.md`.
 
@@ -1348,7 +1348,7 @@ photograph results.
 ### `training_text.md`
 
 The downstream-cleaned Markdown intended for LLM training preparation. It
-starts from the document after HTML tables and Granite picture results have
+starts from the document after HTML tables and picture results have
 been placed. It inserts a simplified semantic block only for authoritative
 PyMuPDF widget forms with usable fields. Generic Docling form blocks are not
 inserted again because their source text already remains in the document. It
@@ -1391,13 +1391,14 @@ does not publish automatic or manually forced page tasks.
 
 ### `chart_tasks.jsonl`
 
-One queued Granite task per chart crop, retained for compatibility.
+One queued picture task per chart crop, retaining its historical filename for
+compatibility.
 
 ### `picture_tasks.jsonl`
 
-The active typed Granite queue. Chart tasks produce canonical CSV and factual
-summaries. Photograph tasks produce grounded descriptions. Logos and icons are
-recorded in the routing manifest but are not queued for Granite.
+The active typed picture queue. Persistent Chandra workers produce canonical
+chart CSV, factual chart summaries, and grounded photograph descriptions.
+Logos and icons are recorded in the routing manifest but are not queued.
 
 ### `document_result.json`
 
@@ -1432,7 +1433,7 @@ Readable reconstructed form output.
 
 ### `charts/page_*_chart_*/` and `charts/page_*_photograph_*/`
 
-Granite results and runtime metadata. Charts contain canonical CSV plus a
+Picture results and runtime metadata. Charts contain canonical CSV plus a
 factual summary; photographs contain a grounded description. The source crops
 remain under `assets/`.
 
@@ -1830,7 +1831,7 @@ CSV → deterministic embedded HTML for Markdown
 ### Charts
 
 ```text
-Docling detection/crop → Granite Vision
+Docling detection/crop → four persistent Chandra replicas at scale
 ```
 
 ### Large batches
@@ -1932,7 +1933,7 @@ Use PyMuPDF for fast native signals and interactive widgets.
         ↓
 Use Docling for layout, OCR, tables, pictures, and document structure.
         ↓
-Use Granite only where visual semantics are necessary: charts and photographs.
+Use Chandra at scale where visual semantics are necessary: charts and photographs.
         ↓
 Record selective Chandra decisions for difficult pages; submit them only in enabled mode.
         ↓
@@ -2055,13 +2056,14 @@ missing Chandra result preserves the Docling page, records
 Interactive PyMuPDF widget values remain authoritative, and Docling CSV remains
 authoritative for tables.
 
-Granite prompts use exact `<chart2csv>` and `<chart2summary>` user tags. Prompt
-metadata and deterministic token ceilings are stored with each result. Chandra
+Historical Granite comparison prompts use exact `<chart2csv>` and
+`<chart2summary>` user tags. Active Chandra picture prompts have separate
+versions and token ceilings. Prompt metadata is stored with each result. Chandra
 loads `PROMPT_MAPPING["ocr_layout"]` from the installed package unchanged and
 uses 200 DPI, native scale-to-fit metadata, temperature 0, top-p 0.1, a 12,384
 token ceiling, and no more than two retries.
 
-## Persistent A100 services
+## Historical persistent A100 service experiment
 
 On `gpsc7`, the user can submit four independent Chandra replicas and four
 independent Granite replicas:

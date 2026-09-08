@@ -56,6 +56,12 @@ REQUESTED_SAMPLE_SIZE="${REQUESTED_SAMPLE_SIZE:-1000}"
 PREFLIGHT_SUCCESS_FILE="${PREFLIGHT_SUCCESS_FILE:-}"
 PROJECT_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
 
+if [[ -n "$RESERVED_ALLOCATION_ID" ]]; then
+    echo "Reserved parent-allocation mode is historical and no longer launchable." >&2
+    echo "Use submit_chandra_streaming_pipeline.sh." >&2
+    exit 2
+fi
+
 if [[ -n "$(git -C "$PROJECT_ROOT" status --porcelain --untracked-files=normal)" ]]; then
     echo "Experiment submission requires a clean project checkout." >&2
     exit 2
@@ -135,6 +141,12 @@ do
         exit 2
     fi
 done
+
+if [[ "${cpu_memory_tiers[*]}" != "7G 14G 28G" || \
+      "${cpu_walltime_tiers[*]}" != "01:00:00 02:00:00 04:00:00" ]]; then
+    echo "Scale extraction requires profiles 7G/1h, 14G/2h, and 28G/4h." >&2
+    exit 2
+fi
 
 if [[ ! "$CPU_WALLTIME" =~ ^[0-9]+:[0-5][0-9]:[0-5][0-9]$ ]]; then
     echo "CPU_WALLTIME must use HH:MM:SS." >&2

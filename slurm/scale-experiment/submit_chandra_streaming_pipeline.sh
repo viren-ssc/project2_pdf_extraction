@@ -18,10 +18,19 @@ PROJECT2_STATE_ROOT="${PROJECT2_STATE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/projec
 project_commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
 session_root="$PROJECT2_STATE_ROOT/service-sessions/$RUN_FAMILY"
 [[ ! -e "$session_root" ]] || { echo "Service session already exists: $session_root" >&2; exit 2; }
+for export_value in "$PROJECT_ROOT" "$PROJECT2_STATE_ROOT" \
+    "$PREFLIGHT_PDF_LIST" "$SCALE_PDF_LIST" "$RUN_FAMILY" \
+    "$session_root" "$project_commit" "$HOME" "$PATH"
+do
+    if [[ "$export_value" == *','* || "$export_value" == *$'\n'* ]]; then
+        echo "SLURM export values cannot contain commas or newlines." >&2
+        exit 2
+    fi
+done
+mkdir -m 700 -p "$PROJECT_ROOT/logs/scale-experiment"
 
 submission="$(sbatch --parsable --clusters=gpsc5 \
-    --export="PROJECT_ROOT=$PROJECT_ROOT,PREFLIGHT_PDF_LIST=$PREFLIGHT_PDF_LIST,SCALE_PDF_LIST=$SCALE_PDF_LIST,RUN_FAMILY=$RUN_FAMILY,SERVICE_SESSION_ROOT=$session_root,EXPECTED_PROJECT_COMMIT=$project_commit,HOME=$HOME,PATH=$PATH" \
+    --export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_STATE_ROOT=$PROJECT2_STATE_ROOT,PREFLIGHT_PDF_LIST=$PREFLIGHT_PDF_LIST,SCALE_PDF_LIST=$SCALE_PDF_LIST,RUN_FAMILY=$RUN_FAMILY,SERVICE_SESSION_ROOT=$session_root,EXPECTED_PROJECT_COMMIT=$project_commit,HOME=$HOME,PATH=$PATH" \
     "$PROJECT_ROOT/slurm/scale-experiment/run_chandra_streaming_controller.sh")"
 echo "Chandra streaming controller: ${submission%%;*} on gpsc5"
 echo "Service session: $session_root"
-

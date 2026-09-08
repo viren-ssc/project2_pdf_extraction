@@ -537,23 +537,16 @@ class CpuAttemptLedger:
             document.update(status="failed", terminal=True, updated_epoch=now_epoch)
             return
 
-        if cause == "out_of_memory":
-            memory = next_tier(
-                int(profile["memory_gb"]), self.configuration.memory_tiers_gb
-            )
-            if memory is None:
-                document.update(status="failed", terminal=True, updated_epoch=now_epoch)
-                return
-            profile["memory_gb"] = memory
-        elif cause == "timeout":
-            walltime = next_tier(
-                int(profile["walltime_seconds"]),
-                self.configuration.walltime_tiers_seconds,
-            )
-            if walltime is None:
-                document.update(status="failed", terminal=True, updated_epoch=now_epoch)
-                return
-            profile["walltime_seconds"] = walltime
+        if cause in {
+            "out_of_memory", "timeout",
+            "docling_timeout_with_missing_page_images", "extraction_error",
+        }:
+            # Every real extraction failure advances to the next complete
+            # benchmark profile. Submission failures never reach ledger begin.
+            profile_index = min(attempts, len(self.configuration.memory_tiers_gb) - 1)
+            profile["memory_gb"] = self.configuration.memory_tiers_gb[profile_index]
+            profile["walltime_seconds"] = self.configuration.walltime_tiers_seconds[profile_index]
+            document["clean_docling_retry"] = True
         elif cause == "transient_environment":
             environment_clusters = {
                 str(attempt.get("cluster"))
@@ -567,12 +560,13 @@ class CpuAttemptLedger:
                 document.update(status="failed", terminal=True, updated_epoch=now_epoch)
                 return
             document["dependency_preflight_required"] = True
-        elif cause == "extraction_error":
+        if cause == "extraction_error":
             failures = sum(
                 read_json(path).get("failure_cause") == "extraction_error"
                 for path in (self.root / "attempts" / document["document_id"]).glob("*.json")
             )
-            if failures >= 2:
+            failure_limit = 2 if self.configuration.chandra_failure_fallback else 3
+            if failures >= failure_limit:
                 if self.configuration.chandra_failure_fallback:
                     document.update(
                         status="chandra_fallback_pending",
@@ -584,7 +578,6 @@ class CpuAttemptLedger:
                 else:
                     document.update(status="failed", terminal=True, updated_epoch=now_epoch)
                 return
-            document["clean_docling_retry"] = True
 
         failure_count = sum(
             read_json(path).get("outcome") == "failed"

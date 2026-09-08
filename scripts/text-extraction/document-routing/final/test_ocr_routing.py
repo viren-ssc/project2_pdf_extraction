@@ -141,11 +141,10 @@ class OcrRoutingTests(unittest.TestCase):
     def test_granite_prompts_preserve_tags_and_token_limits(self) -> None:
         csv_prompt, summary_prompt = PIPELINE.chart_prompts("en")
         photograph = PIPELINE.photograph_prompt("fr")
-        self.assertEqual(csv_prompt["user"], "Extract the visible chart data as CSV.")
-        self.assertEqual(csv_prompt["max_tokens"], 4096)
-        self.assertEqual(summary_prompt["max_tokens"], 300)
-        self.assertEqual(photograph["max_tokens"], 300)
-        self.assertEqual(csv_prompt["prompt_version"], "chandra-chart-csv-1")
+        self.assertEqual(csv_prompt["user"], "<chart2csv>")
+        self.assertEqual(csv_prompt["max_tokens"], 1024)
+        self.assertEqual(summary_prompt["max_tokens"], 256)
+        self.assertEqual(photograph["max_tokens"], 192)
         self.assertIn("Never guess identity", photograph["system"])
 
     def test_page_replacement_preserves_unaffected_structure(self) -> None:

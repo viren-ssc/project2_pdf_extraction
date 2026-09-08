@@ -141,7 +141,10 @@ if (( cpu_status != 0 )); then
     status_value="failed"
     failure_cause="extraction_error"
     error_excerpt="$(tail -n 200 "$STDOUT_LOG" "$STDERR_LOG" 2>/dev/null || true)"
-    if grep -Eqi 'out of memory|oom-kill|cuda out of memory' <<< "$error_excerpt"; then
+    if grep -Eqi 'missing page (numbers?|images?)|stuck ocr[- ]thread' <<< "$error_excerpt" && \
+       grep -Eqi 'timed out|timeout|stuck ocr[- ]thread' <<< "$error_excerpt"; then
+        failure_cause="docling_timeout_with_missing_page_images"
+    elif grep -Eqi 'out of memory|oom-kill|cuda out of memory' <<< "$error_excerpt"; then
         failure_cause="out_of_memory"
     elif grep -Eqi 'stale file handle|input/output error|container|prolog|module not found|dependency preflight' <<< "$error_excerpt"; then
         failure_cause="transient_environment"

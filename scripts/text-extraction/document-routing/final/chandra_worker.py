@@ -44,7 +44,27 @@ def repetition_detected(text: str) -> bool:
 def form_structure_detected(text: str) -> bool:
     """Require visible field, table, or checkbox structure for form routes."""
 
-    return bool(re.search(r"(?m)(^\s*[-*]?\s*\[[ xX]\]|\|.+\||^[^\n:]{1,80}:\s*\S)", text))
+    return bool(re.search(r"(?m)(^\s*[-*]?\s*\[[ xX]\]|\|.+\||^[^\n:]{1,80}:(?:\s*\S.*)?$)", text))
+
+
+def refusal_detected(text: str) -> bool:
+    """Detect common English and French model refusals."""
+
+    normalized = re.sub(r"\s+", " ", text.casefold()).strip()
+    if len(normalized) > 600:
+        return False
+    return any(normalized.startswith(phrase) for phrase in (
+        "i cannot inspect this image", "i can't inspect this image",
+        "i cannot view the image", "i cannot analyze the image",
+        "i cannot analyze this document", "i cannot analyze this chart",
+        "unable to inspect the image", "unable to extract chart data",
+        "unable to extract text from the image", "no image was provided",
+        "as an ai, i cannot", "je ne peux pas analyser cette image",
+        "je ne peux pas analyser ce document",
+        "je ne peux pas analyser ce graphique",
+        "impossible d'analyser l'image",
+        "impossible d'analyser le document",
+    ))
 
 
 def prepare_image(task: dict[str, Any]) -> tuple[bytes, dict[str, int]]:
@@ -170,6 +190,8 @@ def process_task(
             parsed_markdown = str(parse_markdown(final_text) or "").strip()
             if not parsed_markdown:
                 raise ValueError("Chandra parsed Markdown is empty")
+            if refusal_detected(parsed_markdown):
+                raise ValueError("Chandra OCR response is a refusal")
             if (
                 "scanned_or_flattened_form" in task.get("routing_reasons", [])
                 and not form_structure_detected(parsed_markdown)
@@ -205,6 +227,7 @@ def process_task(
             })
     return {
         "status": status,
+        "model_id": model_id,
         "page_number": task["page_number"],
         "prompt_name": "ocr_layout",
         "prompt_version": task["prompt_version"],

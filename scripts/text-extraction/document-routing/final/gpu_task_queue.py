@@ -2890,7 +2890,9 @@ def worker_process(args: argparse.Namespace) -> int:
                             model_requests: list[dict[str, Any]] = []
                             if worker_task["task_type"] == "chart":
                                 csv_prompt, summary_prompt = (
-                                    pipeline.chart_prompts(language)
+                                    pipeline.chandra_picture_prompts(
+                                        "chart", language
+                                    )
                                 )
                                 chart_response, chart_request = (
                                     pipeline.granite_service_request_record(
@@ -2931,7 +2933,9 @@ def worker_process(args: argparse.Namespace) -> int:
                                     "chart_summary": summary_prompt,
                                 }
                             else:
-                                photo_prompt = pipeline.photograph_prompt(language)
+                                photo_prompt = pipeline.chandra_picture_prompts(
+                                    "photograph", language
+                                )[0]
                                 summary, photo_request = pipeline.granite_service_request_record(
                                     model_endpoint,
                                     args.model_id,
@@ -2955,7 +2959,10 @@ def worker_process(args: argparse.Namespace) -> int:
                                 "picture_number": worker_task["picture_number"],
                                 "output_language": language,
                                 "language_source": language_source,
-                                "prompt_version": pipeline.GRANITE_PROMPT_VERSION,
+                                "prompt_versions": sorted({
+                                    str(prompt["prompt_version"])
+                                    for prompt in prompts.values()
+                                }),
                                 "prompts": prompts,
                                 "generation_settings": {"temperature": 0},
                                 "model_requests": model_requests,

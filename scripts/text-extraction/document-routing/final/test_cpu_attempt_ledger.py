@@ -94,6 +94,7 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             ("NODE_FAIL", "1:0", ""): "node_failure",
             ("OUT_OF_MEMORY", "0:125", ""): "out_of_memory",
             ("TIMEOUT", "0:0", ""): "timeout",
+            ("FAILED", "1:0", "Docling timed out with missing page images"): "docling_timeout_with_missing_page_images",
             ("FAILED", "1:0", "stale file handle"): "transient_environment",
             ("FAILED", "1:0", "Docling conversion failed"): "extraction_error",
             ("FAILED", "1:0", "invalid PDF"): "invalid_input",
@@ -111,16 +112,16 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             self.assertEqual(document["next_cluster"], "gpsc6")
             self.assertEqual(document["resource_profile"]["memory_gb"], 7)
 
-    def test_oom_and_timeout_escalate_only_their_resource(self) -> None:
+    def test_real_failures_advance_complete_extraction_profiles(self) -> None:
         with test_directory() as root:
             ledger = self.make_ledger(root)
             document = self.fail_attempt(ledger, "out_of_memory")
             self.assertEqual(document["resource_profile"]["memory_gb"], 14)
-            self.assertEqual(document["resource_profile"]["walltime_seconds"], 3600)
+            self.assertEqual(document["resource_profile"]["walltime_seconds"], 7200)
 
             document = self.fail_attempt(ledger, "timeout", "gpsc6", "2")
-            self.assertEqual(document["resource_profile"]["memory_gb"], 14)
-            self.assertEqual(document["resource_profile"]["walltime_seconds"], 7200)
+            self.assertEqual(document["resource_profile"]["memory_gb"], 28)
+            self.assertEqual(document["resource_profile"]["walltime_seconds"], 14400)
 
     def test_environment_failure_requires_preflight_and_three_clusters(self) -> None:
         with test_directory() as root:
