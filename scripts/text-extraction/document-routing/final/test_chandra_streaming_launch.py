@@ -33,7 +33,9 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
         self.assertIn("for slot in 0 1 2 3", controller)
         self.assertNotIn("--array", service)
-        self.assertIn("#SBATCH --gres=gpu:a100:1", service)
+        self.assertIn("#SBATCH --partition=gpu_a100", service)
+        self.assertIn("#SBATCH --gres=gpu:1", service)
+        self.assertIn("generic-job:ubuntu24.04", service)
         self.assertIn("#SBATCH --cpus-per-task=8", service)
         self.assertIn("#SBATCH --mem=64G", service)
         for port in (8000, 8001, 8002, 8003):
