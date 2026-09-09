@@ -25,7 +25,11 @@ done
 
 source "$HOME/shared_cache_env.sh"
 model_id="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
+model_revision="${CHANDRA_MODEL_REVISION:-af93b47dba1b47b6640c86ccf487ed2260ab9a09}"
 model_python="${CHANDRA_PYTHON:-/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-chandra-ocr2/bin/python}"
+model_cache="${HF_HUB_CACHE:-${HF_HOME:?HF_HOME is unavailable}/hub}"
+model_repo_cache="models--${model_id//\//--}"
+model_path="$model_cache/$model_repo_cache/snapshots/$model_revision"
 port=$((8000 + SERVICE_SLOT))
 session_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py"
 queue_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
@@ -35,11 +39,18 @@ active_binding=0
 server_started_epoch=0
 gpu_uuid="$(nvidia-smi --query-gpu=uuid --format=csv,noheader | sed -n '1p')"
 host="${HOSTNAME:?HOSTNAME is unavailable}"
+[[ -x "$model_python" ]] || { echo "Chandra Python is missing: $model_python" >&2; exit 1; }
+[[ -f "$model_path/config.json" ]] || {
+    echo "Pinned Chandra snapshot is missing: $model_path" >&2
+    exit 1
+}
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false
+export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000}"
 export OMP_NUM_THREADS=1 OMP_THREAD_LIMIT="${SLURM_CPUS_PER_TASK:-8}"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$host,127.0.0.1,localhost"
 export no_proxy="$NO_PROXY"
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+mkdir -m 700 -p "$VLLM_CACHE_ROOT"
 
 write_record() {
     local path="$1" status="$2" detail="$3"
@@ -88,7 +99,7 @@ start_server() {
     generation_root="$SERVICE_SESSION_ROOT/slots/$SERVICE_SLOT/generations/$(printf '%04d' "$generation")"
     mkdir -m 700 -p "$generation_root"
     "$model_python" -m vllm.entrypoints.openai.api_server \
-        --model "$model_id" --served-model-name "$model_id" --host 0.0.0.0 \
+        --model "$model_path" --served-model-name "$model_id" --host 0.0.0.0 \
         --port "$port" --dtype bfloat16 --gpu-memory-utilization 0.85 \
         --max-model-len 18000 --max-num-seqs 4 --enable-prefix-caching \
         --limit-mm-per-prompt '{"image": 1, "video": 0}' \

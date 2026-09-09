@@ -633,6 +633,7 @@ class CpuAttemptLedger:
         cluster: str,
         parent_job_id: str,
         now_epoch: int | None = None,
+        active_job_ids: set[str] | None = None,
     ) -> dict[str, int]:
         """Reconcile allocation-only Slurm rows with documents lacking outcomes."""
 
@@ -647,8 +648,12 @@ class CpuAttemptLedger:
             "BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED",
             "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT",
         }
+        active_job_ids = active_job_ids or set()
 
         for record in records:
+            if str(record.get("JobID") or "") in active_job_ids:
+                skipped += 1
+                continue
             state = str(record.get("State") or record.get("state") or "").split("+")[0]
             if state not in terminal_states:
                 skipped += 1
@@ -755,6 +760,18 @@ class CpuAttemptLedger:
         completed = subprocess.run(
             command, check=True, capture_output=True, text=True
         )
+        active = subprocess.run(
+            [
+                "squeue", "-M", cluster, "-h", "-r", "-j", job_id,
+                "-o", "%i",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        active_job_ids = {
+            line.strip() for line in active.stdout.splitlines() if line.strip()
+        }
         fields = (
             "JobID", "JobIDRaw", "JobName", "State", "Reason", "ExitCode",
             "Elapsed", "Start", "End", "NodeList", "MaxRSS",
@@ -771,7 +788,7 @@ class CpuAttemptLedger:
             if line.strip()
         ]
         return self.reconcile_allocation_records(
-            records, indices, cluster, job_id
+            records, indices, cluster, job_id, active_job_ids=active_job_ids
         )
 
     def archive_partial_run(

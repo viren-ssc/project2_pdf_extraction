@@ -346,6 +346,35 @@ class CpuAttemptLedgerTests(unittest.TestCase):
                 ledger.status()["failure_categories"], {"node_failure": 2}
             )
 
+    def test_terminal_accounting_row_is_ignored_while_child_is_active(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            ledger.begin_attempt(
+                "doc-1", "gpsc5", "8515066", "0", started_epoch=100
+            )
+            records = [{
+                "JobID": "8515066_0",
+                "JobIDRaw": "8515703",
+                "State": "COMPLETED",
+                "Reason": "None",
+                "ExitCode": "0:0",
+                "MaxRSS": "",
+            }]
+
+            result = ledger.reconcile_allocation_records(
+                records,
+                [0],
+                "gpsc5",
+                "8515066",
+                now_epoch=101,
+                active_job_ids={"8515066_0"},
+            )
+            document = ledger.documents()[0]
+
+            self.assertEqual(result, {"reconciled": 0, "skipped": 1})
+            self.assertEqual(document["status"], "running")
+            self.assertEqual(Path(document["active_attempt"]).name, "attempt-0001.json")
+
     def test_complete_partial_output_is_recovered_before_retry(self) -> None:
         with test_directory() as root:
             ledger = self.make_ledger(root)

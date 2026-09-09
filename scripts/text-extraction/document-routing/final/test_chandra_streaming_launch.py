@@ -95,6 +95,22 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn("inference_probe_failures=0", post_restart)
         self.assertIn("last_inference_probe_epoch=0", post_restart)
 
+    def test_service_uses_pinned_local_snapshot(self) -> None:
+        service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
+        self.assertIn("CHANDRA_MODEL_REVISION", service)
+        self.assertIn("af93b47dba1b47b6640c86ccf487ed2260ab9a09", service)
+        self.assertIn('[[ -f "$model_path/config.json" ]]', service)
+        self.assertIn('--model "$model_path"', service)
+        self.assertIn("VLLM_CACHE_ROOT", service)
+
+    def test_controller_fails_fast_when_external_service_dies(self) -> None:
+        controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
+        self.assertIn("service_failure()", controller)
+        for state in ("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL"):
+            self.assertIn(state, controller)
+        self.assertIn('touch "$SERVICE_SESSION_ROOT/abort"', controller)
+        self.assertIn('scancel -M gpsc5 "$coordinator"', controller)
+
     def test_scale_binding_has_strict_preflight_checks(self) -> None:
         SESSION.validate_binding_identity(1, "preflight")
         SESSION.validate_binding_identity(2, "scale")

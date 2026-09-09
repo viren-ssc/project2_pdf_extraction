@@ -53,6 +53,21 @@ validate_service_jobs() {
     done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
     (( running == 4 ))
 }
+service_failure() {
+    local slot job state
+    while IFS=$'\t' read -r slot job
+    do
+        state="$(sacct -M gpsc7 -X -j "$job" -n -P -o State 2>/dev/null |
+            awk -F '|' 'NF {print $1; exit}')"
+        case "$state" in
+            COMPLETED*|FAILED*|CANCELLED*|TIMEOUT*|OUT_OF_MEMORY*|NODE_FAIL*|BOOT_FAIL*|PREEMPTED*)
+                echo "Chandra service slot $slot job $job terminated: $state" >&2
+                return 0
+                ;;
+        esac
+    done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
+    return 1
+}
 preflight_sha="$(manifest_sha "$PREFLIGHT_PDF_LIST")"
 scale_sha="$(manifest_sha "$SCALE_PDF_LIST")"
 python3 "$session_tool" init --root "$SERVICE_SESSION_ROOT" \
@@ -99,7 +114,15 @@ submit_phase() {
         --producer-count "$size" --project-commit "$project_commit" \
         --configuration "$experiment_root/resource_configuration.json"
     coordinator="$(awk -F '\t' '$1 == "coordinator" {print $3}' "$experiment_root/job_ids.tsv")"
-    while squeue -h -M gpsc5 -j "$coordinator" | grep -q .; do sleep 30; done
+    while squeue -h -M gpsc5 -j "$coordinator" | grep -q .; do
+        if service_failure; then
+            touch "$SERVICE_SESSION_ROOT/abort"
+            scancel -M gpsc5 "$coordinator" || true
+            echo "$phase aborted because a Chandra service terminated" >&2
+            return 1
+        fi
+        sleep 30
+    done
     state="$(sacct -M gpsc5 -X -j "$coordinator" -n -P -o State | awk -F '|' 'NF {print $1; exit}')"
     [[ "$state" == COMPLETED* ]] || { echo "$phase coordinator failed: $state" >&2; return 1; }
 }
