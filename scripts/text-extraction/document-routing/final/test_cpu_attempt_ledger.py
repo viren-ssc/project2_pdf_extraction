@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 import types
 import unittest
@@ -374,6 +375,24 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             self.assertEqual(result, {"reconciled": 0, "skipped": 1})
             self.assertEqual(document["status"], "running")
             self.assertEqual(Path(document["active_attempt"]).name, "attempt-0001.json")
+
+    def test_reconciliation_defers_when_active_job_query_fails(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            index_path = root / "indices.txt"
+            index_path.write_text("0\n", encoding="utf-8")
+            accounting = mock.Mock(stdout="8515066_0|8515703|job|COMPLETED|None|0:0|||||\n")
+            unavailable = subprocess.CalledProcessError(1, ["squeue"])
+
+            with mock.patch.object(
+                LEDGER.subprocess,
+                "run",
+                side_effect=[accounting, unavailable],
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    ledger.reconcile_slurm_job("gpsc5", "8515066", index_path)
+
+            self.assertEqual(ledger.documents()[0]["status"], "pending")
 
     def test_complete_partial_output_is_recovered_before_retry(self) -> None:
         with test_directory() as root:

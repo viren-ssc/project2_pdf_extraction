@@ -60,7 +60,7 @@ service_failure() {
         state="$(sacct -M gpsc7 -X -j "$job" -n -P -o State 2>/dev/null |
             awk -F '|' 'NF {print $1; exit}')"
         case "$state" in
-            COMPLETED*|FAILED*|CANCELLED*|TIMEOUT*|OUT_OF_MEMORY*|NODE_FAIL*|BOOT_FAIL*|PREEMPTED*)
+            COMPLETED*|FAILED*|CANCELLED*|TIMEOUT*|OUT_OF_MEMORY*|NODE_FAIL*|BOOT_FAIL*|PREEMPTED*|DEADLINE*|REVOKED*)
                 echo "Chandra service slot $slot job $job terminated: $state" >&2
                 return 0
                 ;;

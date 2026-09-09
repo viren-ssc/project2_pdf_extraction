@@ -765,7 +765,7 @@ class CpuAttemptLedger:
                 "squeue", "-M", cluster, "-h", "-r", "-j", job_id,
                 "-o", "%i",
             ],
-            check=False,
+            check=True,
             capture_output=True,
             text=True,
         )

@@ -63,6 +63,8 @@ Path(sys.argv[1]).write_text(json.dumps({
     "gpu_uuid": os.environ["SERVICE_GPU_UUID"],
     "port": int(os.environ["SERVICE_PORT"]),
     "model_id": os.environ["CHANDRA_SERVICE_MODEL"],
+    "model_revision": os.environ["CHANDRA_SERVICE_REVISION"],
+    "model_path": os.environ["CHANDRA_SERVICE_MODEL_PATH"],
     "server_pid": int(os.environ.get("SERVER_PID", "0")),
     "server_started_epoch": int(os.environ.get("SERVER_STARTED_EPOCH", "0")),
     "binding_generation": int(os.environ.get("ACTIVE_BINDING", "0")),
@@ -72,6 +74,7 @@ PY
 }
 
 export SERVICE_GPU_UUID="$gpu_uuid" SERVICE_PORT="$port" CHANDRA_SERVICE_MODEL="$model_id"
+export CHANDRA_SERVICE_REVISION="$model_revision" CHANDRA_SERVICE_MODEL_PATH="$model_path"
 export SERVICE_SLOT
 mkdir -m 700 -p "$SERVICE_SESSION_ROOT/slots/$SERVICE_SLOT"
 

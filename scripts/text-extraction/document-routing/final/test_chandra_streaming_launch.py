@@ -102,11 +102,16 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('[[ -f "$model_path/config.json" ]]', service)
         self.assertIn('--model "$model_path"', service)
         self.assertIn("VLLM_CACHE_ROOT", service)
+        self.assertIn('"model_revision": os.environ["CHANDRA_SERVICE_REVISION"]', service)
+        self.assertIn('"model_path": os.environ["CHANDRA_SERVICE_MODEL_PATH"]', service)
 
     def test_controller_fails_fast_when_external_service_dies(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
         self.assertIn("service_failure()", controller)
-        for state in ("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL"):
+        for state in (
+            "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY",
+            "NODE_FAIL", "DEADLINE", "REVOKED",
+        ):
             self.assertIn(state, controller)
         self.assertIn('touch "$SERVICE_SESSION_ROOT/abort"', controller)
         self.assertIn('scancel -M gpsc5 "$coordinator"', controller)
