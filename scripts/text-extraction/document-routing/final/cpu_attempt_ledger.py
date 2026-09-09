@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import re
@@ -762,15 +763,18 @@ class CpuAttemptLedger:
         )
         active = subprocess.run(
             [
-                "squeue", "-M", cluster, "-h", "-r", "-j", job_id,
-                "-o", "%i",
+                "squeue", "-M", cluster, "-h", "-r", "-u",
+                str(os.environ.get("USER") or getpass.getuser()), "-o", "%i",
             ],
             check=True,
             capture_output=True,
             text=True,
         )
         active_job_ids = {
-            line.strip() for line in active.stdout.splitlines() if line.strip()
+            value
+            for line in active.stdout.splitlines()
+            if (value := line.strip())
+            and (value == job_id or value.startswith(f"{job_id}_"))
         }
         fields = (
             "JobID", "JobIDRaw", "JobName", "State", "Reason", "ExitCode",

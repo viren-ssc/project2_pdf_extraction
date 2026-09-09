@@ -388,11 +388,34 @@ class CpuAttemptLedgerTests(unittest.TestCase):
                 LEDGER.subprocess,
                 "run",
                 side_effect=[accounting, unavailable],
-            ):
+            ) as run:
                 with self.assertRaises(subprocess.CalledProcessError):
                     ledger.reconcile_slurm_job("gpsc5", "8515066", index_path)
 
+            self.assertTrue(run.call_args_list[1].kwargs["check"])
             self.assertEqual(ledger.documents()[0]["status"], "pending")
+
+    def test_absent_live_job_reconciles_terminal_accounting(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            index_path = root / "indices.txt"
+            index_path.write_text("0\n", encoding="utf-8")
+            accounting = mock.Mock(
+                stdout="8515066_0|8515703|job|FAILED|None|1:0|||||\n"
+            )
+            live_jobs = mock.Mock(stdout="9999999_0\n")
+
+            with mock.patch.object(
+                LEDGER.subprocess,
+                "run",
+                side_effect=[accounting, live_jobs],
+            ):
+                result = ledger.reconcile_slurm_job(
+                    "gpsc5", "8515066", index_path
+                )
+
+            self.assertEqual(result, {"reconciled": 1, "skipped": 0})
+            self.assertEqual(ledger.documents()[0]["status"], "retry_pending")
 
     def test_complete_partial_output_is_recovered_before_retry(self) -> None:
         with test_directory() as root:

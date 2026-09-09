@@ -278,15 +278,30 @@ mkdir -m 700 "$INDEX_FOLDER" "$CPU_STATUS_FOLDER" "$CPU_TIMING_FOLDER" \
 cp -- "$SOURCE_PDF_LIST" "$IMMUTABLE_SOURCE_LIST"
 ORIGINAL_RECORDS="$(awk 'END {print NR + 0}' "$IMMUTABLE_SOURCE_LIST")"
 
+JOB_FILE="$EXPERIMENT_ROOT/job_ids.tsv"
+SUBMISSION_RESERVATIONS="$EXPERIMENT_ROOT/initial_submission_reservations.tsv"
+submission_tag="$(printf '%s' "$RUN_PREFIX" | sha256sum | cut -c1-12)"
+printf 'stage\tcluster\tjob_id\n' > "$JOB_FILE"
+printf 'stage\tcluster\tjob_name\tstatus\tjob_id\n' > "$SUBMISSION_RESERVATIONS"
+
 preparation_export="PROJECT_ROOT=$PROJECT_ROOT,SOURCE_PDF_LIST=$IMMUTABLE_SOURCE_LIST,PDF_ROOT=$PDF_ROOT,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,MAX_ARCHIVE_MEMBER_BYTES=$MAX_ARCHIVE_MEMBER_BYTES,MAX_ARCHIVE_TOTAL_BYTES=$MAX_ARCHIVE_TOTAL_BYTES,MAX_ARCHIVE_MEMBERS=$MAX_ARCHIVE_MEMBERS,MAX_ARCHIVE_COMPRESSION_RATIO=$MAX_ARCHIVE_COMPRESSION_RATIO,HOME=$HOME,PATH=$PATH"
+preparation_job_name="p2-${submission_tag}-prepare"
+printf 'input_preparation\tgpsc5\t%s\tsubmitting\t-\n' \
+    "$preparation_job_name" >> "$SUBMISSION_RESERVATIONS"
 if ! preparation_submission="$(sbatch --parsable --wait \
     --clusters=gpsc5 \
+    --job-name="$preparation_job_name" \
     --export="$preparation_export" \
     "$PREPARATION_SCRIPT")"; then
+    printf 'input_preparation\tgpsc5\t%s\tfailed\t-\n' \
+        "$preparation_job_name" >> "$SUBMISSION_RESERVATIONS"
     echo "Input preparation failed; no processing jobs were submitted." >&2
     exit 1
 fi
 preparation_job="${preparation_submission%%;*}"
+printf 'input_preparation\tgpsc5\t%s\n' "$preparation_job" >> "$JOB_FILE"
+printf 'input_preparation\tgpsc5\t%s\taccepted\t%s\n' \
+    "$preparation_job_name" "$preparation_job" >> "$SUBMISSION_RESERVATIONS"
 
 if [[ ! -f "$EXPERIMENT_ROOT/input_preparation_sealed" ]]; then
     echo "Input preparation ended without sealing its manifests." >&2
@@ -438,7 +453,7 @@ configuration = {
         "chandra_model_id": "$CHANDRA_MODEL_ID",
         "max_num_seqs": 4,
         "gpu_memory_utilization": 0.85,
-        "ports": {"chandra": [8000, 8001, 8002, 8003]},
+        "ports": {"chandra": [8000, 8001]},
     },
     "finalization": {
         "max_command_attempts": $FINALIZATION_MAX_ATTEMPTS,
@@ -511,24 +526,24 @@ do
 done
 
 COMMON_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,CHANDRA_FAILURE_FALLBACK=$CHANDRA_FAILURE_FALLBACK,DOCLING_TIMEOUT_SECONDS=600,HOME=$HOME,PATH=$PATH"
-JOB_FILE="$EXPERIMENT_ROOT/job_ids.tsv"
 SUBMITTED_EPOCH="$(date +%s)"
-printf 'stage\tcluster\tjob_id\n' > "$JOB_FILE"
-printf 'input_preparation\tgpsc5\t%s\n' "$preparation_job" >> "$JOB_FILE"
 
 for cluster in "${CLUSTERS[@]}"
 do
     index_list="$INDEX_FOLDER/$cluster.txt"
     task_count="$(awk 'NF {count += 1} END {print count + 0}' "$index_list")"
     (( task_count > 0 )) || continue
+    cpu_job_name="p2-${submission_tag}-cpu-${cluster}"
     python3 "$CPU_LEDGER_SCRIPT" record-initial-submission \
         --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
         --index-list "$index_list" \
         --cluster "$cluster" \
         --job-id submission-pending > /dev/null
+    printf 'cpu\t%s\t%s\tsubmitting\t-\n' \
+        "$cluster" "$cpu_job_name" >> "$SUBMISSION_RESERVATIONS"
     if submission="$(sbatch --parsable \
         --clusters="$cluster" \
-        --job-name="pdf-scale-cpu-$cluster" \
+        --job-name="$cpu_job_name" \
         --output="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-cpu-$cluster-%A_%a.out" \
         --error="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-cpu-$cluster-%A_%a.err" \
         --array="$(array_spec "$((task_count - 1))" "$CPU_CONCURRENCY")" \
@@ -545,6 +560,8 @@ do
         fi
 
         printf 'cpu\t%s\t%s\n' "$cluster" "$job_id" >> "$JOB_FILE"
+        printf 'cpu\t%s\t%s\taccepted\t%s\n' \
+            "$cluster" "$cpu_job_name" "$job_id" >> "$SUBMISSION_RESERVATIONS"
         python3 "$CPU_LEDGER_SCRIPT" record-initial-submission \
             --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
             --index-list "$index_list" \
@@ -552,6 +569,8 @@ do
             --job-id "$job_id" > /dev/null
         echo "CPU array on $cluster: $job_id ($task_count PDFs)"
     else
+        printf 'cpu\t%s\t%s\tfailed\t-\n' \
+            "$cluster" "$cpu_job_name" >> "$SUBMISSION_RESERVATIONS"
         echo "CPU submission failed on $cluster; recording retryable attempts." >&2
         printf 'cpu_submit_failed\t%s\t-\n' "$cluster" >> "$JOB_FILE"
         python3 "$CPU_LEDGER_SCRIPT" record-submission-failure \
@@ -563,10 +582,16 @@ do
 done
 
 COORDINATOR_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,RUN_PREFIX=$RUN_PREFIX,NUM_PDFS=$NUM_PDFS,ORIGINAL_RECORDS=$ORIGINAL_RECORDS,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,INDEX_FOLDER=$INDEX_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_CONCURRENCY=$CPU_CONCURRENCY,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,FINALIZATION_QUEUE_ROOT=$FINALIZATION_QUEUE_ROOT,FINAL_STATUS_FOLDER=$FINAL_STATUS_FOLDER,FINAL_TIMING_FOLDER=$FINAL_TIMING_FOLDER,V100_WORKERS=$V100_WORKERS,A100_WORKERS=$A100_WORKERS,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,GPU_WORKER_REPLACEMENT_LIMIT=$GPU_WORKER_REPLACEMENT_LIMIT,FINAL_CONCURRENCY=$FINAL_CONCURRENCY,FINALIZATION_BATCH_SIZE=$FINALIZATION_BATCH_SIZE,POLL_SECONDS=$POLL_SECONDS,TIMEOUT_SECONDS=$TIMEOUT_SECONDS,SUBMITTED_EPOCH=$SUBMITTED_EPOCH,JOB_FILE=$JOB_FILE,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,CHANDRA_FAILURE_FALLBACK=$CHANDRA_FAILURE_FALLBACK,CHANDRA_ENDPOINT_FILE=$CHANDRA_ENDPOINT_FILE,EXTERNAL_CHANDRA_SERVICES=$EXTERNAL_CHANDRA_SERVICES,RESERVED_ALLOCATION_ID=$RESERVED_ALLOCATION_ID,RESERVED_ALLOCATION_CLUSTER=$RESERVED_ALLOCATION_CLUSTER,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,PROJECT_COMMIT=$PROJECT_COMMIT,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,HOME=$HOME,PATH=$PATH"
+coordinator_job_name="p2-${submission_tag}-coordinator"
+printf 'coordinator\tgpsc5\t%s\tsubmitting\t-\n' \
+    "$coordinator_job_name" >> "$SUBMISSION_RESERVATIONS"
 if ! coordinator_submission="$(sbatch --parsable \
     --clusters=gpsc5 \
+    --job-name="$coordinator_job_name" \
     --export="$COORDINATOR_EXPORT" \
     "$COORDINATOR")"; then
+    printf 'coordinator\tgpsc5\t%s\tfailed\t-\n' \
+        "$coordinator_job_name" >> "$SUBMISSION_RESERVATIONS"
     chmod 0400 "$JOB_FILE"
     echo "Coordinator submission failed. Accepted CPU jobs remain recorded in:" >&2
     echo "  $JOB_FILE" >&2
@@ -584,6 +609,8 @@ if [[ ! "$coordinator_job" =~ ^[0-9]+$ ]]; then
 fi
 
 printf 'coordinator\tgpsc5\t%s\n' "$coordinator_job" >> "$JOB_FILE"
+printf 'coordinator\tgpsc5\t%s\taccepted\t%s\n' \
+    "$coordinator_job_name" "$coordinator_job" >> "$SUBMISSION_RESERVATIONS"
 chmod 0400 "$JOB_FILE"
 job_file_ready="$EXPERIMENT_ROOT/job_ids_ready.tmp.$BASHPID"
 printf '%s\n' "$(date +%s)" > "$job_file_ready"

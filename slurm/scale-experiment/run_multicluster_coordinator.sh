@@ -191,7 +191,27 @@ record_job() {
     chmod 0600 "$JOB_FILE"
     printf '%s\t%s\t%s\n' "$stage" "$cluster" "$job_id" >> "$JOB_FILE"
     chmod 0400 "$JOB_FILE"
+    if (( EXTERNAL_CHANDRA_SERVICES == 1 )) && \
+       [[ -f "$SERVICE_SESSION_ROOT/abort" ]]; then
+        echo "Phase abort requested after recording $stage job $job_id" >&2
+        exit 143
+    fi
     printf '%s' "$job_id"
+}
+
+DYNAMIC_SUBMISSION_RESERVATIONS="$EXPERIMENT_ROOT/coordinator_submission_reservations.tsv"
+if [[ ! -f "$DYNAMIC_SUBMISSION_RESERVATIONS" ]]; then
+    printf 'stage\tcluster\tjob_name\tstatus\tjob_id\n' > "$DYNAMIC_SUBMISSION_RESERVATIONS"
+fi
+
+reserve_dynamic_submission() {
+    printf '%s\t%s\t%s\tsubmitting\t-\n' "$1" "$2" "$3" \
+        >> "$DYNAMIC_SUBMISSION_RESERVATIONS"
+}
+
+settle_dynamic_submission() {
+    printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" \
+        >> "$DYNAMIC_SUBMISSION_RESERVATIONS"
 }
 
 cancel_and_settle_jobs() {
@@ -308,13 +328,14 @@ submit_gpu_pool() {
 
     worker_export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,GPU_TARGET=$gpu_target,WORKER_CLUSTER=$cluster,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,HOME=$HOME,PATH=$PATH"
     submission_epoch="$(date +%s)"
+    dynamic_job_name="p2-gpu-${submission_epoch}-${gpu_target}-${cluster}"
     submit_command=(
         sbatch
         --parsable
         "--clusters=$cluster"
         "--partition=$partition"
         "--account=$account"
-        "--job-name=pdf-shared-gpu-$cluster"
+        "--job-name=$dynamic_job_name"
         "--output=$PROJECT_ROOT/logs/scale-experiment/pdf-shared-gpu-$cluster-%A_%a.out"
         "--error=$PROJECT_ROOT/logs/scale-experiment/pdf-shared-gpu-$cluster-%A_%a.err"
         "--array=0-$((workers - 1))%${workers}"
@@ -327,8 +348,10 @@ submit_gpu_pool() {
 
     submit_command+=("$GPU_WORKER_SCRIPT")
 
+    reserve_dynamic_submission "gpu_worker_$gpu_target" "$cluster" "$dynamic_job_name"
     if submission="$("${submit_command[@]}")"; then
         job_id="$(record_job "gpu_worker_$gpu_target" "$cluster" "$submission")"
+        settle_dynamic_submission "gpu_worker_$gpu_target" "$cluster" "$dynamic_job_name" accepted "$job_id"
         printf 'gpu_worker_%s\t%s\t%s\t%s\t%s\t%s\tsuccess\t\n' \
             "$gpu_target" "$cluster" "$gpu_target" "$job_id" \
             "$workers" "$submission_epoch" >> "$GPU_SUBMISSION_REPORT"
@@ -336,6 +359,7 @@ submit_gpu_pool() {
         GPU_LAST_SUBMISSION_STATUS="success"
         echo "Shared $gpu_target worker pool on $cluster: $job_id ($workers workers)"
     else
+        settle_dynamic_submission "gpu_worker_$gpu_target" "$cluster" "$dynamic_job_name" failed -
         printf 'gpu_worker_%s\t%s\t%s\t-\t%s\t%s\tfailed\tsbatch_failed\n' \
             "$gpu_target" "$cluster" "$gpu_target" \
             "$workers" "$submission_epoch" >> "$GPU_SUBMISSION_REPORT"
@@ -456,14 +480,17 @@ submit_ready_batches() {
 
         final_export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,FINALIZATION_QUEUE_ROOT=$FINALIZATION_QUEUE_ROOT,FINAL_STATUS_FOLDER=$FINAL_STATUS_FOLDER,FINAL_TIMING_FOLDER=$FINAL_TIMING_FOLDER,INDEX_LIST=$index_list,RESERVATION_ID=$reservation_id,HOME=$HOME,PATH=$PATH"
         submission_epoch="$(date +%s)"
+        final_job_name="p2-final-${reservation_id}"
 
+        reserve_dynamic_submission "finalize_batch_$reservation_id" "$cluster" "$final_job_name"
         if submission="$(sbatch --parsable --clusters="$cluster" \
-            --job-name="pdf-scale-final-$cluster" \
+            --job-name="$final_job_name" \
             --output="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-final-$cluster-%A_%a.out" \
             --error="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-final-$cluster-%A_%a.err" \
             --array="$(array_spec "$((task_count - 1))" "$FINAL_CONCURRENCY")" \
             --export="$final_export" "$FINAL_SCRIPT")"; then
             job_id="$(record_job "finalize_batch_$reservation_id" "$cluster" "$submission")"
+            settle_dynamic_submission "finalize_batch_$reservation_id" "$cluster" "$final_job_name" accepted "$job_id"
             python3 "$FINALIZATION_QUEUE_SCRIPT" record-submission \
                 --queue-root "$FINALIZATION_QUEUE_ROOT" \
                 --reservation-id "$reservation_id" \
@@ -474,6 +501,7 @@ submit_ready_batches() {
                 "$submission_epoch" >> "$FINAL_SUBMISSION_REPORT"
             submitted=$((submitted + 1))
         else
+            settle_dynamic_submission "finalize_batch_$reservation_id" "$cluster" "$final_job_name" failed -
             python3 "$FINALIZATION_QUEUE_SCRIPT" record-submission \
                 --queue-root "$FINALIZATION_QUEUE_ROOT" \
                 --reservation-id "$reservation_id" \
@@ -568,6 +596,8 @@ submit_chandra_pool() {
         endpoint_export="MODEL_ENDPOINT=$selected_endpoint"
     fi
     chandra_export="PROJECT_ROOT=$PROJECT_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,MODEL_KIND=chandra,$endpoint_export,WORKER_CLUSTER=gpsc7,GPU_WORKER_IDLE_SECONDS=$GPU_WORKER_IDLE_SECONDS,GPU_WORKER_MAX_TASKS=$GPU_WORKER_MAX_TASKS,HOME=$HOME,PATH=$PATH"
+    chandra_job_name="p2-chandra-$(date +%s)-${workers}"
+    reserve_dynamic_submission chandra_worker gpsc7 "$chandra_job_name"
     if submission="$(sbatch --parsable \
         --clusters=gpsc7 \
         --partition=standard \
@@ -575,18 +605,20 @@ submit_chandra_pool() {
         --time=24:00:00 \
         --cpus-per-task=2 \
         --mem=8G \
-        --job-name=pdf-shared-chandra-gpsc7 \
+        --job-name="$chandra_job_name" \
         --output="$PROJECT_ROOT/logs/scale-experiment/pdf-shared-chandra-gpsc7-%A_%a.out" \
         --error="$PROJECT_ROOT/logs/scale-experiment/pdf-shared-chandra-gpsc7-%A_%a.err" \
         --array="0-$((workers - 1))" \
         --export="$chandra_export" \
         "$MODEL_QUEUE_WORKER_SCRIPT")"; then
         job_id="$(record_job chandra_worker gpsc7 "$submission")"
+        settle_dynamic_submission chandra_worker gpsc7 "$chandra_job_name" accepted "$job_id"
         printf 'chandra_worker\tgpsc7\ta100\t%s\t%s\t%s\tsuccess\t\n' \
             "$job_id" "$workers" "$(date +%s)" >> "$GPU_SUBMISSION_REPORT"
         GPU_POOL_SUBMISSIONS=$((GPU_POOL_SUBMISSIONS + 1))
         GPU_LAST_SUBMISSION_STATUS="success"
     else
+        settle_dynamic_submission chandra_worker gpsc7 "$chandra_job_name" failed -
         printf 'chandra_worker\tgpsc7\ta100\t-\t%s\t%s\tfailed\tsbatch_failed\n' \
             "$workers" "$(date +%s)" >> "$GPU_SUBMISSION_REPORT"
         GPU_SUBMISSION_FAILURES=$((GPU_SUBMISSION_FAILURES + 1))
@@ -703,6 +735,7 @@ submit_chandra_fallback_batch() {
         --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" --batch-kind fallback \
         --reservation-id "$reservation_id" --job-name "$job_name" > /dev/null
     fallback_export="PROJECT_ROOT=$PROJECT_ROOT,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,INDEX_LIST=$index_list,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,HOME=$HOME,PATH=$PATH"
+    reserve_dynamic_submission "cpu_fallback_$reservation_id" "$cluster" "$job_name"
     if submission="$(sbatch --parsable \
         --clusters="$cluster" \
         --job-name="$job_name" \
@@ -712,12 +745,14 @@ submit_chandra_fallback_batch() {
         --export="$fallback_export" \
         "$FALLBACK_SCRIPT")"; then
         job_id="$(record_job "cpu_fallback_$reservation_id" "$cluster" "$submission")"
+        settle_dynamic_submission "cpu_fallback_$reservation_id" "$cluster" "$job_name" accepted "$job_id"
         python3 "$CPU_LEDGER_SCRIPT" record-fallback-submission \
             --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
             --reservation-id "$reservation_id" \
             --status success \
             --job-id "$job_id" > /dev/null
     else
+        settle_dynamic_submission "cpu_fallback_$reservation_id" "$cluster" "$job_name" failed -
         python3 "$CPU_LEDGER_SCRIPT" record-fallback-submission \
             --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
             --reservation-id "$reservation_id" \
@@ -765,6 +800,7 @@ submit_cpu_retry_batches() {
             *) echo "Unsupported extraction walltime profile: $walltime" >&2; continue ;;
         esac
         retry_export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=${CHANDRA_ROUTING_MODE:-shadow},CHANDRA_FAILURE_FALLBACK=${CHANDRA_FAILURE_FALLBACK:-disabled},DOCLING_TIMEOUT_SECONDS=$docling_timeout,DEPENDENCY_PREFLIGHT=$preflight,ARRAY_OFFSET=0,INDEX_LIST=$index_list,HOME=$HOME,PATH=$PATH"
+        reserve_dynamic_submission "cpu_retry_$reservation_id" "$cluster" "$job_name"
         if submission="$(sbatch --parsable \
             --clusters="$cluster" \
             --job-name="$job_name" \
@@ -777,12 +813,14 @@ submit_cpu_retry_batches() {
             --export="$retry_export" \
             "$CPU_SCRIPT")"; then
             job_id="$(record_job "cpu_retry_$reservation_id" "$cluster" "$submission")"
+            settle_dynamic_submission "cpu_retry_$reservation_id" "$cluster" "$job_name" accepted "$job_id"
             python3 "$CPU_LEDGER_SCRIPT" record-retry-submission \
                 --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
                 --reservation-id "$reservation_id" \
                 --status success \
                 --job-id "$job_id" > /dev/null
         else
+            settle_dynamic_submission "cpu_retry_$reservation_id" "$cluster" "$job_name" failed -
             python3 "$CPU_LEDGER_SCRIPT" record-retry-submission \
                 --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
                 --reservation-id "$reservation_id" \
@@ -1091,6 +1129,11 @@ GPU_WORKERS_STOPPED=0
 
 while true
 do
+    if (( EXTERNAL_CHANDRA_SERVICES == 1 )) && \
+       [[ -f "$SERVICE_SESSION_ROOT/abort" ]]; then
+        echo "Phase abort requested; coordinator will stop submitting work." >&2
+        exit 143
+    fi
     now="$(date +%s)"
     heartbeat_coordinator_lease
     reconcile_cpu_allocations

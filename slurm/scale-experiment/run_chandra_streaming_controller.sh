@@ -11,6 +11,7 @@
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=2G
 #SBATCH --no-requeue
+#SBATCH --signal=B:TERM@180
 #SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04"
 
 set -euo pipefail
@@ -26,28 +27,97 @@ done
 session_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py"
 submitter="$PROJECT_ROOT/slurm/scale-experiment/submit_multicluster_experiment.sh"
 project_commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+controller_user="$(id -un)"
 [[ "$project_commit" == "$EXPECTED_PROJECT_COMMIT" ]] || { echo "Project commit changed" >&2; exit 2; }
 [[ -z "$(git -C "$PROJECT_ROOT" status --porcelain --untracked-files=normal)" ]] || { echo "Project checkout is dirty" >&2; exit 2; }
+ACTIVE_EXPERIMENT_ROOT=""
+ACTIVE_PHASE=""
+PHASE_ABORT_HANDLED=0
+SIGNAL_CLEANUP_SECONDS=90
+SIGNAL_CLEANUP_DEADLINE=0
+ACTIVE_COMMAND_TIMEOUT_SECONDS=60
+SERVICE_RESERVATIONS="$SERVICE_SESSION_ROOT/service_submission_reservations.tsv"
+ACTIVE_SUBMITTER_PID=""
+
+handle_signal() {
+    local status="$1"
+    SIGNAL_CLEANUP_DEADLINE=$(($(date +%s) + SIGNAL_CLEANUP_SECONDS))
+    if [[ "$ACTIVE_SUBMITTER_PID" =~ ^[0-9]+$ ]]; then
+        kill -TERM -- "-$ACTIVE_SUBMITTER_PID" 2>/dev/null || true
+        sleep 2
+        kill -KILL -- "-$ACTIVE_SUBMITTER_PID" 2>/dev/null || true
+        wait "$ACTIVE_SUBMITTER_PID" 2>/dev/null || true
+        ACTIVE_SUBMITTER_PID=""
+    fi
+    exit "$status"
+}
+
+run_with_cleanup_deadline() {
+    local remaining
+    if (( SIGNAL_CLEANUP_DEADLINE == 0 )); then
+        timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" "$@"
+        return
+    fi
+    remaining=$((SIGNAL_CLEANUP_DEADLINE - $(date +%s)))
+    (( remaining > 0 )) || return 124
+    (( remaining <= 3 )) || remaining=3
+    timeout --signal=KILL "${remaining}s" "$@"
+}
+
+sleep_with_cleanup_deadline() {
+    local requested="$1" remaining
+    if (( SIGNAL_CLEANUP_DEADLINE == 0 )); then
+        sleep "$requested"
+        return
+    fi
+    remaining=$((SIGNAL_CLEANUP_DEADLINE - $(date +%s)))
+    (( remaining > 0 )) || return 124
+    (( requested < remaining )) || requested="$remaining"
+    sleep "$requested"
+}
 
 cleanup() {
     status=$?
     trap - EXIT INT TERM
+    set +e
     if (( status == 0 )); then
-        touch "$SERVICE_SESSION_ROOT/stop"
+        run_with_cleanup_deadline touch "$SERVICE_SESSION_ROOT/stop" || \
+            echo "Could not write the service stop marker" >&2
     else
-        touch "$SERVICE_SESSION_ROOT/abort"
+        run_with_cleanup_deadline touch "$SERVICE_SESSION_ROOT/abort" || \
+            echo "Could not write the service abort marker" >&2
+        if [[ -n "$ACTIVE_EXPERIMENT_ROOT" && "$PHASE_ABORT_HANDLED" == 0 ]]; then
+            if ! abort_phase "$ACTIVE_EXPERIMENT_ROOT" "$ACTIVE_PHASE" \
+                "streaming controller exited with status $status" \
+                "$SIGNAL_CLEANUP_DEADLINE"; then
+                echo "Controller exit cleanup did not settle every phase job" >&2
+                if (( SIGNAL_CLEANUP_DEADLINE == 0 )); then
+                    status=2
+                fi
+            fi
+        fi
+        if declare -F cancel_reserved_jobs > /dev/null; then
+            cancel_reserved_jobs "$SERVICE_RESERVATIONS" || \
+                echo "Could not cancel every reserved Chandra service" >&2
+        fi
     fi
     exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'handle_signal 130' INT
+trap 'handle_signal 143' TERM
 
-manifest_sha() { sha256sum "$1" | awk '{print $1}'; }
+manifest_sha() {
+    timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+        sha256sum "$1" | awk '{print $1}'
+}
 validate_service_jobs() {
     local running=0 slot job state
     while IFS=$'\t' read -r slot job
     do
         [[ "$job" =~ ^[0-9]+$ ]] || return 1
-        state="$(squeue -h -M gpsc7 -j "$job" -o '%T' | awk 'NF {print; exit}')"
+        state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+            squeue -h -M gpsc7 -j "$job" -o '%T' | awk 'NF {print; exit}')"
         [[ "$state" == "RUNNING" ]] || return 1
         running=$((running + 1))
     done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
@@ -57,8 +127,16 @@ service_failure() {
     local slot job state
     while IFS=$'\t' read -r slot job
     do
-        state="$(sacct -M gpsc7 -X -j "$job" -n -P -o State 2>/dev/null |
-            awk -F '|' 'NF {print $1; exit}')"
+        if ! state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+            sacct -M gpsc7 -X -j "$job" -n -P -o State 2>/dev/null |
+            awk -F '|' 'NF {print $1; exit}')"; then
+            echo "Could not query Chandra service slot $slot job $job" >&2
+            return 2
+        fi
+        if [[ -z "$state" ]]; then
+            echo "No accounting state for Chandra service slot $slot job $job" >&2
+            return 2
+        fi
         case "$state" in
             COMPLETED*|FAILED*|CANCELLED*|TIMEOUT*|OUT_OF_MEMORY*|NODE_FAIL*|BOOT_FAIL*|PREEMPTED*|DEADLINE*|REVOKED*)
                 echo "Chandra service slot $slot job $job terminated: $state" >&2
@@ -68,11 +146,311 @@ service_failure() {
     done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
     return 1
 }
+recover_initial_submissions() {
+    local experiment_root="$1" settle_deadline="${2:-0}" reservation_file job_file
+    local stage cluster job_name live_ids job_id
+    reservation_file="$experiment_root/initial_submission_reservations.tsv"
+    job_file="$experiment_root/job_ids.tsv"
+    [[ -f "$reservation_file" && -f "$job_file" ]] || return 0
+    while IFS=$'\t' read -r stage cluster job_name
+    do
+        [[ -n "$job_name" ]] || continue
+        live_ids=""
+        for _ in $(seq 1 5); do
+            (( settle_deadline == 0 || $(date +%s) < settle_deadline )) || return 1
+            if ! live_ids="$(run_with_cleanup_deadline squeue \
+                -h -M "$cluster" -r -u "$controller_user" \
+                -n "$job_name" -o '%A')"; then
+                echo "Could not recover initial reservation $job_name on $cluster" >&2
+                return 1
+            fi
+            [[ -n "$live_ids" ]] && break
+            sleep_with_cleanup_deadline 2 || return 1
+        done
+        live_ids="$(printf '%s\n' "$live_ids" | awk 'NF && !seen[$1]++ {print $1}')"
+        [[ -n "$live_ids" ]] || continue
+        [[ "$(printf '%s\n' "$live_ids" | awk 'NF {count++} END {print count + 0}')" == 1 ]] || {
+            echo "Initial reservation $job_name matched multiple live jobs" >&2
+            return 1
+        }
+        job_id="$live_ids"
+        [[ "$job_id" =~ ^[0-9]+$ ]] || return 1
+        if ! awk -F '\t' -v id="$job_id" '$3 == id {found=1} END {exit !found}' \
+            "$job_file"; then
+            chmod 0600 "$job_file"
+            printf '%s\t%s\t%s\n' "$stage" "$cluster" "$job_id" >> "$job_file"
+            chmod 0400 "$job_file"
+        fi
+    done < <(awk -F '\t' '
+        NR > 1 {latest[$3]=$4; stage[$3]=$1; cluster[$3]=$2}
+        END {for (name in latest) if (latest[name] == "submitting" || latest[name] == "failed")
+            print stage[name] "\t" cluster[name] "\t" name}
+    ' "$reservation_file")
+}
+cancel_phase_jobs() {
+    local job_file="$1" phase_name="$2" coordinator="$3"
+    local settle_deadline="${4:-0}"
+    local stage cluster job live_jobs remaining query_failed
+    [[ -f "$job_file" ]] || {
+        echo "Missing $phase_name job manifest: $job_file" >&2
+        return 1
+    }
+
+    # Give the coordinator time to observe the abort marker after recording any
+    # accepted submission. Force cancellation only if cooperative exit stalls.
+    for _ in $(seq 1 30); do
+        (( settle_deadline == 0 || $(date +%s) < settle_deadline )) || break
+        if ! live_jobs="$(run_with_cleanup_deadline squeue \
+            -h -M gpsc5 -r -u "$controller_user" -o '%A')"; then
+            echo "Could not query gpsc5 while stopping the $phase_name coordinator" >&2
+            (( settle_deadline == 0 )) || return 1
+            sleep 2
+            continue
+        fi
+        if ! grep -Fqx "$coordinator" <<< "$live_jobs"; then
+            break
+        fi
+        sleep_with_cleanup_deadline 2 || return 1
+    done
+    if ! live_jobs="$(run_with_cleanup_deadline squeue \
+        -h -M gpsc5 -r -u "$controller_user" -o '%A')"; then
+        echo "Could not verify the $phase_name coordinator stopped" >&2
+        return 1
+    fi
+    if grep -Fqx "$coordinator" <<< "$live_jobs"; then
+        run_with_cleanup_deadline scancel -M gpsc5 "$coordinator" || return 1
+        for _ in $(seq 1 30); do
+            (( settle_deadline == 0 || $(date +%s) < settle_deadline )) || break
+            if ! live_jobs="$(run_with_cleanup_deadline squeue \
+                -h -M gpsc5 -r -u "$controller_user" -o '%A')"; then
+                echo "Could not query gpsc5 after canceling the $phase_name coordinator" >&2
+                (( settle_deadline == 0 )) || return 1
+                sleep 2
+                continue
+            fi
+            grep -Fqx "$coordinator" <<< "$live_jobs" || break
+            sleep_with_cleanup_deadline 2 || return 1
+        done
+        if grep -Fqx "$coordinator" <<< "$live_jobs"; then
+            echo "$phase_name coordinator did not settle after cancellation" >&2
+            return 1
+        fi
+    fi
+
+    for _ in $(seq 1 30); do
+        (( settle_deadline == 0 || $(date +%s) < settle_deadline )) || break
+        remaining=0
+        query_failed=0
+        while IFS=$'\t' read -r stage cluster job
+        do
+            [[ "$job" =~ ^[0-9]+$ ]] || continue
+            if ! live_jobs="$(run_with_cleanup_deadline squeue \
+                -h -M "$cluster" -r -u "$controller_user" -o '%A')"; then
+                echo "Could not query $cluster while canceling $phase_name" >&2
+                query_failed=1
+                continue
+            fi
+            if grep -Fqx "$job" <<< "$live_jobs"; then
+                remaining=1
+                run_with_cleanup_deadline scancel \
+                    -M "$cluster" "$job" || query_failed=1
+            fi
+        done < "$job_file"
+        (( remaining == 0 && query_failed == 0 )) && return 0
+        sleep_with_cleanup_deadline 2 || return 1
+    done
+    echo "Some canceled $phase_name allocations did not settle within 60 seconds" >&2
+    return 1
+}
+recover_initial_coordinator() {
+    local experiment_root="$1" reservation_file job_file record job_name reservation_status job_id
+    local live_ids="" consecutive_empty=0
+    reservation_file="$experiment_root/initial_submission_reservations.tsv"
+    job_file="$experiment_root/job_ids.tsv"
+    [[ -f "$reservation_file" && -f "$job_file" ]] || return 0
+    record="$(awk -F '\t' '
+        NR > 1 && $1 == "coordinator" {name=$3; status=$4; job=$5}
+        END {if (name) print name "\t" status "\t" job}
+    ' "$reservation_file")"
+    IFS=$'\t' read -r job_name reservation_status job_id <<< "$record"
+    [[ -n "$job_name" ]] || return 0
+    if [[ "$reservation_status" == "accepted" && "$job_id" =~ ^[0-9]+$ ]]; then
+        live_ids="$job_id"
+    else
+        while (( consecutive_empty < 5 )); do
+            if ! live_ids="$(run_with_cleanup_deadline squeue -h -M gpsc5 -r \
+                -u "$controller_user" -n "$job_name" -o '%A')"; then
+                consecutive_empty=0
+                sleep_with_cleanup_deadline 2 || return 1
+                continue
+            fi
+            [[ -n "$live_ids" ]] && break
+            consecutive_empty=$((consecutive_empty + 1))
+            (( consecutive_empty == 5 )) || sleep_with_cleanup_deadline 2 || return 1
+        done
+    fi
+    job_id="$(printf '%s\n' "$live_ids" | awk 'NF {print $1; exit}')"
+    if [[ ! "$job_id" =~ ^[0-9]+$ ]]; then
+        (( consecutive_empty == 5 )) && return 0
+        return 1
+    fi
+    if ! awk -F '\t' -v id="$job_id" '$1 == "coordinator" && $3 == id {found=1} END {exit !found}' "$job_file"; then
+        chmod 0600 "$job_file"
+        printf 'coordinator\tgpsc5\t%s\n' "$job_id" >> "$job_file"
+        chmod 0400 "$job_file"
+    fi
+}
+
+cancel_known_phase_jobs() {
+    local job_file="$1" coordinator live_jobs cluster status=0
+    local cooperative_deadline fence_deadline coordinator_stopped=0
+    local -a job_ids=()
+    [[ -f "$job_file" ]] || return 1
+    # Fence the coordinator first so it cannot submit retries while the
+    # controller is canceling the phase's recorded worker allocations.
+    coordinator="$(awk -F '\t' '$1 == "coordinator" && $3 ~ /^[0-9]+$/ {print $3; exit}' "$job_file")"
+    if [[ "$coordinator" =~ ^[0-9]+$ ]]; then
+        # Let an in-flight coordinator submission return and be recorded before
+        # forcing termination. Keep the final 20 seconds for worker cleanup.
+        cooperative_deadline=$(($(date +%s) + 35))
+        while (( $(date +%s) < cooperative_deadline )); do
+            if ! live_jobs="$(run_with_cleanup_deadline squeue -h -M gpsc5 -r \
+                -u "$controller_user" -o '%A')"; then
+                status=1
+                sleep_with_cleanup_deadline 1 || break
+                continue
+            fi
+            if ! grep -Fqx "$coordinator" <<< "$live_jobs"; then
+                coordinator_stopped=1
+                break
+            fi
+            sleep_with_cleanup_deadline 1 || { status=1; break; }
+        done
+        if (( coordinator_stopped == 0 )); then
+            run_with_cleanup_deadline scancel -M gpsc5 "$coordinator" || status=1
+            fence_deadline=$((SIGNAL_CLEANUP_DEADLINE - 20))
+            while (( $(date +%s) < fence_deadline )); do
+                if ! live_jobs="$(run_with_cleanup_deadline squeue -h -M gpsc5 -r \
+                    -u "$controller_user" -o '%A')"; then
+                    status=1
+                    sleep_with_cleanup_deadline 1 || break
+                    continue
+                fi
+                if ! grep -Fqx "$coordinator" <<< "$live_jobs"; then
+                    coordinator_stopped=1
+                    break
+                fi
+                sleep_with_cleanup_deadline 1 || break
+            done
+        fi
+        if (( coordinator_stopped == 0 )); then
+            echo "Coordinator $coordinator did not stop before phase cancellation" >&2
+            return 1
+        fi
+    fi
+    # The coordinator is fenced. Reread the stable manifest and cancel all
+    # exact allocations with one scheduler request per cluster.
+    for cluster in gpsc5 gpsc6 gpsc7 gpsc8; do
+        mapfile -t job_ids < <(awk -F '\t' -v target="$cluster" \
+            '$2 == target && $1 != "coordinator" && $3 ~ /^[0-9]+$/ {print $3}' "$job_file")
+        (( ${#job_ids[@]} > 0 )) || continue
+        run_with_cleanup_deadline scancel -M "$cluster" "${job_ids[@]}" || status=1
+    done
+    return "$status"
+}
+
+cancel_reserved_jobs() {
+    local reservation_file="$1" stage cluster job_name reservation_status job_id
+    local live_ids status=0
+    [[ -f "$reservation_file" ]] || return 0
+    while IFS=$'\t' read -r stage cluster job_name reservation_status job_id
+    do
+        [[ -n "$job_name" ]] || continue
+        if [[ "$reservation_status" == "accepted" && "$job_id" =~ ^[0-9]+$ ]]; then
+            run_with_cleanup_deadline scancel -M "$cluster" "$job_id" || status=1
+            continue
+        fi
+        [[ "$reservation_status" == "submitting" || "$reservation_status" == "failed" || \
+            "$reservation_status" == "accepted" ]] || continue
+        live_ids=""
+        for _ in $(seq 1 5); do
+            if ! live_ids="$(run_with_cleanup_deadline squeue -h -M "$cluster" -r \
+                -u "$controller_user" -n "$job_name" -o '%A')"; then
+                status=1
+                continue
+            fi
+            [[ -n "$live_ids" ]] && break
+            sleep_with_cleanup_deadline 2 || break
+        done
+        while IFS= read -r job_id
+        do
+            [[ "$job_id" =~ ^[0-9]+$ ]] || continue
+            run_with_cleanup_deadline scancel -M "$cluster" "$job_id" || status=1
+        done <<< "$live_ids"
+    done < <(awk -F '\t' '
+        NR > 1 {latest[$3]=$4; stage[$3]=$1; cluster[$3]=$2; job[$3]=$5}
+        END {for (name in latest) print stage[name] "\t" cluster[name] "\t" name "\t" latest[name] "\t" job[name]}
+    ' "$reservation_file")
+    return "$status"
+}
+
+cancel_signal_phase() {
+    local experiment_root="$1" status=0
+    if ! recover_initial_coordinator "$experiment_root"; then
+        echo "Could not establish the initial coordinator fence" >&2
+        return 1
+    fi
+    cancel_known_phase_jobs "$experiment_root/job_ids.tsv" || status=1
+    cancel_reserved_jobs "$experiment_root/coordinator_submission_reservations.tsv" || status=1
+    cancel_reserved_jobs "$experiment_root/initial_submission_reservations.tsv" || status=1
+    return "$status"
+}
+abort_phase() {
+    local experiment_root="$1" phase_name="$2" reason="$3"
+    local settle_deadline="${4:-0}" coordinator status recovery_status=0
+    run_with_cleanup_deadline touch "$SERVICE_SESSION_ROOT/abort" || return 1
+    if (( settle_deadline != 0 )); then
+        echo "$phase_name aborted: $reason" >&2
+        if cancel_signal_phase "$experiment_root"; then
+            PHASE_ABORT_HANDLED=1
+            return 0
+        fi
+        return 1
+    else
+        recover_initial_submissions "$experiment_root" "$settle_deadline" || \
+            recovery_status=1
+    fi
+    coordinator="$(run_with_cleanup_deadline awk -F '\t' \
+        '$1 == "coordinator" {print $3}' \
+        "$experiment_root/job_ids.tsv" 2>/dev/null || true)"
+    echo "$phase_name aborted: $reason" >&2
+    if [[ "$coordinator" =~ ^[0-9]+$ ]]; then
+        if cancel_phase_jobs \
+            "$experiment_root/job_ids.tsv" "$phase_name" "$coordinator" \
+            "$settle_deadline"; then
+            status=0
+        else
+            status=$?
+        fi
+    else
+        if cancel_phase_jobs "$experiment_root/job_ids.tsv" "$phase_name" "0" \
+            "$settle_deadline"; then
+            status=0
+        else
+            status=$?
+        fi
+    fi
+    (( status == 0 && recovery_status == 0 )) && PHASE_ABORT_HANDLED=1
+    (( recovery_status == 0 )) || status=1
+    return "$status"
+}
 preflight_sha="$(manifest_sha "$PREFLIGHT_PDF_LIST")"
 scale_sha="$(manifest_sha "$SCALE_PDF_LIST")"
-python3 "$session_tool" init --root "$SERVICE_SESSION_ROOT" \
+timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+    python3 "$session_tool" init --root "$SERVICE_SESSION_ROOT" \
     --model-id datalab-to/chandra-ocr-2 --project-commit "$project_commit"
-python3 - "$SERVICE_SESSION_ROOT/manifests.json" \
+timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+    python3 - "$SERVICE_SESSION_ROOT/manifests.json" \
     "$PREFLIGHT_PDF_LIST" "$preflight_sha" "$SCALE_PDF_LIST" "$scale_sha" <<'PY'
 import json, sys
 from pathlib import Path
@@ -82,53 +460,120 @@ Path(sys.argv[1]).write_text(json.dumps({
 }, indent=2) + "\n", encoding="utf-8")
 PY
 
+service_tag="$(printf '%s' "$RUN_FAMILY" | sha256sum | cut -c1-12)"
+printf 'stage\tcluster\tjob_name\tstatus\tjob_id\n' > "$SERVICE_RESERVATIONS"
+
 for slot in 0 1
 do
     service_export="PROJECT_ROOT=$PROJECT_ROOT,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,SERVICE_SLOT=$slot,PROJECT_COMMIT=$project_commit,HOME=$HOME,PATH=$PATH"
-    job="$(sbatch --parsable --clusters=gpsc7 --export="$service_export" \
+    service_job_name="p2-${service_tag}-chandra-${slot}"
+    printf 'chandra_service\tgpsc7\t%s\tsubmitting\t-\n' \
+        "$service_job_name" >> "$SERVICE_RESERVATIONS"
+    job="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+        sbatch --parsable --clusters=gpsc7 --job-name="$service_job_name" \
+        --export="$service_export" \
         "$PROJECT_ROOT/slurm/scale-experiment/run_chandra_service.sh")"
-    printf '%s\t%s\n' "$slot" "${job%%;*}" >> "$SERVICE_SESSION_ROOT/service_jobs.tsv"
+    job="${job%%;*}"
+    if [[ ! "$job" =~ ^[0-9]+$ ]]; then
+        printf 'chandra_service\tgpsc7\t%s\tfailed\t-\n' \
+            "$service_job_name" >> "$SERVICE_RESERVATIONS"
+        echo "Unexpected Chandra service job ID: $job" >&2
+        exit 1
+    fi
+    printf '%s\t%s\n' "$slot" "$job" >> "$SERVICE_SESSION_ROOT/service_jobs.tsv"
+    printf 'chandra_service\tgpsc7\t%s\taccepted\t%s\n' \
+        "$service_job_name" "$job" >> "$SERVICE_RESERVATIONS"
 done
 
 submit_phase() {
     local phase="$1" list="$2" pdf_root="$3" size="$4" generation="$5"
     local prefix="${RUN_FAMILY}_${phase}"
+    local experiment_root="$PROJECT2_STATE_ROOT/$prefix" coordinator live_jobs state
     if [[ "$phase" == "scale" ]]; then
         validate_service_jobs || { echo "Two Chandra services must be running before scale submission" >&2; return 1; }
     fi
-    PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" PDF_ROOT="$pdf_root" RUN_PREFIX="$prefix" \
+    ACTIVE_EXPERIMENT_ROOT="$experiment_root"
+    ACTIVE_PHASE="$phase"
+    PHASE_ABORT_HANDLED=0
+    env \
+        PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" PDF_ROOT="$pdf_root" RUN_PREFIX="$prefix" \
         RUN_GROUP="$prefix" REQUESTED_SAMPLE_SIZE="$size" V100_WORKERS=0 A100_WORKERS=0 \
         EXTERNAL_CHANDRA_SERVICES=1 SERVICE_SESSION_ROOT="$SERVICE_SESSION_ROOT" \
         CHANDRA_ROUTING_MODE=enabled CHANDRA_FAILURE_FALLBACK=disabled \
         CPU_MAX_ATTEMPTS=3 CPU_MEMORY_TIERS=7G,14G,28G \
         CPU_WALLTIME_TIERS=01:00:00,02:00:00,04:00:00 \
         PREFLIGHT_SUCCESS_FILE="$SERVICE_SESSION_ROOT/preflight_success.json" \
-        bash "$submitter"
-    experiment_root="$PROJECT2_STATE_ROOT/$prefix"
-    if [[ "$phase" == "scale" ]]; then
-        validate_service_jobs || { echo "A Chandra service stopped before scale binding" >&2; return 1; }
+        setsid bash "$submitter" &
+    ACTIVE_SUBMITTER_PID=$!
+    if ! wait "$ACTIVE_SUBMITTER_PID"; then
+        ACTIVE_SUBMITTER_PID=""
+        if [[ -f "$experiment_root/job_ids.tsv" ]]; then
+            abort_phase "$experiment_root" "$phase" \
+                "phase submission failed after accepting jobs" || return 2
+        fi
+        return 1
     fi
-    python3 "$session_tool" bind --root "$SERVICE_SESSION_ROOT" \
+    ACTIVE_SUBMITTER_PID=""
+    if [[ "$phase" == "scale" ]]; then
+        if ! validate_service_jobs; then
+            abort_phase "$experiment_root" "$phase" \
+                "a Chandra service stopped before scale binding" || return 2
+            return 1
+        fi
+    fi
+    if ! timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+        python3 "$session_tool" bind --root "$SERVICE_SESSION_ROOT" \
         --generation "$generation" --phase "$phase" \
         --experiment-root "$experiment_root" --queue-root "$experiment_root/gpu-queue" \
         --producer-count "$size" --project-commit "$project_commit" \
-        --configuration "$experiment_root/resource_configuration.json"
+        --configuration "$experiment_root/resource_configuration.json"; then
+        abort_phase "$experiment_root" "$phase" \
+            "service queue binding failed" || return 2
+        return 1
+    fi
     coordinator="$(awk -F '\t' '$1 == "coordinator" {print $3}' "$experiment_root/job_ids.tsv")"
-    while squeue -h -M gpsc5 -j "$coordinator" | grep -q .; do
-        if service_failure; then
-            touch "$SERVICE_SESSION_ROOT/abort"
-            scancel -M gpsc5 "$coordinator" || true
-            echo "$phase aborted because a Chandra service terminated" >&2
+    while true; do
+        if ! live_jobs="$(timeout --signal=KILL \
+            "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" squeue \
+            -h -M gpsc5 -r -u "$controller_user" -o '%A')"; then
+            abort_phase "$experiment_root" "$phase" \
+                "coordinator status query failed" || return 2
             return 1
+        fi
+        grep -Fqx "$coordinator" <<< "$live_jobs" || break
+        if service_failure; then
+            abort_phase "$experiment_root" "$phase" \
+                "a Chandra service terminated" || return 2
+            return 1
+        else
+            service_status=$?
+            if (( service_status == 2 )); then
+                abort_phase "$experiment_root" "$phase" \
+                    "Chandra service accounting query failed" || return 2
+                return 1
+            fi
         fi
         sleep 30
     done
-    state="$(sacct -M gpsc5 -X -j "$coordinator" -n -P -o State | awk -F '|' 'NF {print $1; exit}')"
-    [[ "$state" == COMPLETED* ]] || { echo "$phase coordinator failed: $state" >&2; return 1; }
+    if ! state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+        sacct -M gpsc5 -X -j "$coordinator" -n -P -o State |
+        awk -F '|' 'NF {print $1; exit}')"; then
+        abort_phase "$experiment_root" "$phase" \
+            "coordinator accounting query failed" || return 2
+        return 1
+    fi
+    if [[ "$state" != COMPLETED* ]]; then
+        abort_phase "$experiment_root" "$phase" \
+            "coordinator failed with state $state" || return 2
+        return 1
+    fi
+    ACTIVE_EXPERIMENT_ROOT=""
+    ACTIVE_PHASE=""
 }
 
 submit_phase preflight "$PREFLIGHT_PDF_LIST" "$PREFLIGHT_PDF_ROOT" 25 1
-python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" verify \
+timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+    python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" verify \
     --artifact "$SERVICE_SESSION_ROOT/preflight_success.json" \
     --service-session-root "$SERVICE_SESSION_ROOT" --project-commit "$project_commit" \
     --configuration "$PROJECT2_STATE_ROOT/${RUN_FAMILY}_preflight/resource_configuration.json"

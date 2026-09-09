@@ -54,6 +54,81 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('"$PREFLIGHT_PDF_ROOT" 25 1', controller)
         self.assertIn('"$SCALE_PDF_ROOT" 1000 2', controller)
 
+    def test_initial_submissions_are_reserved_before_sbatch(self) -> None:
+        submitter = (ROOT / "slurm/scale-experiment/submit_multicluster_experiment.sh").read_text()
+        controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
+        self.assertIn("initial_submission_reservations.tsv", submitter)
+        preparation_reservation = "printf 'input_preparation\\tgpsc5\\t%s\\tsubmitting\\t-\\n'"
+        self.assertLess(
+            submitter.index(preparation_reservation),
+            submitter.index('if ! preparation_submission="$(sbatch'),
+        )
+        cpu_reservation = "printf 'cpu\\t%s\\t%s\\tsubmitting\\t-\\n'"
+        self.assertLess(submitter.index(cpu_reservation), submitter.index('if submission="$(sbatch'))
+        coordinator_reservation = "printf 'coordinator\\tgpsc5\\t%s\\tsubmitting\\t-\\n'"
+        self.assertLess(
+            submitter.index(coordinator_reservation),
+            submitter.index('if ! coordinator_submission="$(sbatch'),
+        )
+        self.assertIn("recover_initial_submissions()", controller)
+        self.assertIn("recover_initial_coordinator()", controller)
+        self.assertIn('-n "$job_name"', controller)
+        self.assertIn('ACTIVE_EXPERIMENT_ROOT=""', controller)
+        self.assertIn('ACTIVE_EXPERIMENT_ROOT="$experiment_root"', controller)
+        cleanup_block = controller[controller.index("cleanup()") : controller.index("manifest_sha()")]
+        self.assertIn('abort_phase "$ACTIVE_EXPERIMENT_ROOT" "$ACTIVE_PHASE"', cleanup_block)
+        self.assertIn("#SBATCH --signal=B:TERM@180", controller)
+        self.assertIn("trap cleanup EXIT", cleanup_block)
+        self.assertIn("trap 'handle_signal 130' INT", cleanup_block)
+        self.assertIn("trap 'handle_signal 143' TERM", cleanup_block)
+        self.assertNotIn("trap cleanup EXIT INT TERM", cleanup_block)
+        self.assertIn("SIGNAL_CLEANUP_SECONDS=90", controller)
+        self.assertIn("ACTIVE_COMMAND_TIMEOUT_SECONDS=60", controller)
+        self.assertIn('"$SIGNAL_CLEANUP_DEADLINE"', cleanup_block)
+        self.assertIn("if (( SIGNAL_CLEANUP_DEADLINE == 0 ));", cleanup_block)
+        self.assertIn("set +e", cleanup_block)
+        self.assertIn('run_with_cleanup_deadline touch "$SERVICE_SESSION_ROOT/abort" ||', cleanup_block)
+        self.assertIn("run_with_cleanup_deadline()", controller)
+        self.assertIn('timeout --signal=KILL "${remaining}s" "$@"', controller)
+        self.assertIn("remaining=3", controller)
+        self.assertIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" "$@"', controller)
+        self.assertIn('sha256sum "$1"', controller)
+        self.assertIn('squeue -h -M gpsc7 -j "$job"', controller)
+        self.assertIn('python3 "$session_tool" init', controller)
+        self.assertIn('sbatch --parsable --clusters=gpsc7', controller)
+        self.assertIn("service_submission_reservations.tsv", controller)
+        service_reservation = "printf 'chandra_service\\tgpsc7\\t%s\\tsubmitting\\t-\\n'"
+        self.assertLess(
+            controller.index(service_reservation),
+            controller.index('sbatch --parsable --clusters=gpsc7'),
+        )
+        self.assertIn('preflight_gate.py" verify', controller)
+        self.assertIn('PHASE_ABORT_HANDLED=0', controller)
+        recovery_block = controller[
+            controller.index("recover_initial_submissions()") :
+            controller.index("cancel_phase_jobs()")
+        ]
+        self.assertIn("for _ in $(seq 1 5)", recovery_block)
+        self.assertIn('latest[name] == "failed"', recovery_block)
+        self.assertIn("settle_deadline", recovery_block)
+        self.assertIn("run_with_cleanup_deadline squeue", recovery_block)
+        self.assertIn("sleep_with_cleanup_deadline 2", recovery_block)
+        abort_block = controller[controller.index("abort_phase()") : controller.index("preflight_sha=")]
+        self.assertIn("if (( settle_deadline != 0 ));", abort_block)
+        self.assertIn('cancel_signal_phase "$experiment_root"', abort_block)
+        self.assertIn("coordinator_submission_reservations.tsv", controller)
+        self.assertIn('recover_initial_coordinator "$experiment_root"', controller)
+        self.assertIn("consecutive_empty < 5", controller)
+        self.assertIn("consecutive_empty == 5", controller)
+        signal_cancel_block = controller[
+            controller.index("cancel_signal_phase()") : controller.index("abort_phase()")
+        ]
+        self.assertIn('if ! recover_initial_coordinator "$experiment_root"', signal_cancel_block)
+        self.assertLess(signal_cancel_block.index("return 1"), signal_cancel_block.index("cancel_known_phase_jobs"))
+        self.assertIn("recovery_status=1", abort_block)
+        self.assertIn("run_with_cleanup_deadline awk", abort_block)
+        self.assertLess(abort_block.index("recover_initial_submissions"), abort_block.index("cancel_phase_jobs"))
+
     def test_picture_contracts_and_ocr_budget(self) -> None:
         csv_prompt, summary_prompt = PIPELINE.chandra_picture_prompts("chart", "fr")
         photo_prompt = PIPELINE.chandra_picture_prompts("photograph", "en")[0]
@@ -109,13 +184,53 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
     def test_controller_fails_fast_when_external_service_dies(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
         self.assertIn("service_failure()", controller)
+        service_failure_block = controller[
+            controller.index("service_failure()") :
+            controller.index("recover_initial_submissions()")
+        ]
+        self.assertIn('if ! state="$(timeout --signal=KILL', service_failure_block)
+        self.assertIn('sacct -M gpsc7', service_failure_block)
+        self.assertIn("return 2", service_failure_block)
+        self.assertIn('if [[ -z "$state" ]]', service_failure_block)
+        self.assertIn("service_status=$?", controller)
+        self.assertIn("service_status == 2", controller)
+        self.assertIn("Chandra service accounting query failed", controller)
+        submit_phase_block = controller[controller.index("submit_phase()"):]
+        self.assertNotIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" env', submit_phase_block)
+        self.assertIn('setsid bash "$submitter" &', submit_phase_block)
+        self.assertIn('ACTIVE_SUBMITTER_PID=$!', submit_phase_block)
+        self.assertIn('wait "$ACTIVE_SUBMITTER_PID"', submit_phase_block)
+        signal_block = controller[controller.index("handle_signal()") : controller.index("run_with_cleanup_deadline()")]
+        self.assertIn('kill -TERM -- "-$ACTIVE_SUBMITTER_PID"', signal_block)
+        self.assertIn('kill -KILL -- "-$ACTIVE_SUBMITTER_PID"', signal_block)
+        self.assertIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s"', submit_phase_block)
+        self.assertIn('python3 "$session_tool" bind', submit_phase_block)
+        self.assertIn('"${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" squeue', submit_phase_block)
+        self.assertIn('sacct -M gpsc5', submit_phase_block)
         for state in (
             "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY",
             "NODE_FAIL", "DEADLINE", "REVOKED",
         ):
             self.assertIn(state, controller)
         self.assertIn('touch "$SERVICE_SESSION_ROOT/abort"', controller)
-        self.assertIn('scancel -M gpsc5 "$coordinator"', controller)
+        self.assertIn("cancel_phase_jobs()", controller)
+        self.assertIn("abort_phase()", controller)
+        self.assertIn('scancel -M gpsc5 "$coordinator" || return 1', controller)
+        cancel_block = controller[controller.index("cancel_phase_jobs()"):]
+        self.assertLess(
+            cancel_block.index('scancel -M gpsc5 "$coordinator"'),
+            cancel_block.index('while IFS=$\'\\t\' read -r stage cluster job'),
+        )
+        self.assertIn('run_with_cleanup_deadline scancel', controller)
+        self.assertIn('cooperative_deadline=$(($(date +%s) + 35))', controller)
+        self.assertIn('fence_deadline=$((SIGNAL_CLEANUP_DEADLINE - 20))', controller)
+        self.assertIn('coordinator_stopped=1', controller)
+        self.assertIn('reservation_status" == "failed"', controller)
+        self.assertIn('reservation_status" == "accepted"', controller)
+        self.assertIn('-M "$cluster" "$job" || query_failed=1', controller)
+        self.assertIn("service queue binding failed", controller)
+        self.assertIn("a Chandra service stopped before scale binding", controller)
+        self.assertNotIn("cancel_phase_jobs \"$experiment_root/job_ids.tsv\" \"$phase\" || true", controller)
 
     def test_scale_binding_has_strict_preflight_checks(self) -> None:
         SESSION.validate_binding_identity(1, "preflight")
