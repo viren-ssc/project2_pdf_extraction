@@ -51,7 +51,7 @@ validate_service_jobs() {
         [[ "$state" == "RUNNING" ]] || return 1
         running=$((running + 1))
     done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
-    (( running == 4 ))
+    (( running == 2 ))
 }
 service_failure() {
     local slot job state
@@ -82,7 +82,7 @@ Path(sys.argv[1]).write_text(json.dumps({
 }, indent=2) + "\n", encoding="utf-8")
 PY
 
-for slot in 0 1 2 3
+for slot in 0 1
 do
     service_export="PROJECT_ROOT=$PROJECT_ROOT,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,SERVICE_SLOT=$slot,PROJECT_COMMIT=$project_commit,HOME=$HOME,PATH=$PATH"
     job="$(sbatch --parsable --clusters=gpsc7 --export="$service_export" \
@@ -94,7 +94,7 @@ submit_phase() {
     local phase="$1" list="$2" pdf_root="$3" size="$4" generation="$5"
     local prefix="${RUN_FAMILY}_${phase}"
     if [[ "$phase" == "scale" ]]; then
-        validate_service_jobs || { echo "Four Chandra services must be running before scale submission" >&2; return 1; }
+        validate_service_jobs || { echo "Two Chandra services must be running before scale submission" >&2; return 1; }
     fi
     PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" PDF_ROOT="$pdf_root" RUN_PREFIX="$prefix" \
         RUN_GROUP="$prefix" REQUESTED_SAMPLE_SIZE="$size" V100_WORKERS=0 A100_WORKERS=0 \

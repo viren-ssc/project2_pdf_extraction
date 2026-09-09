@@ -28,17 +28,18 @@ CHANDRA = load("chandra_worker", FINAL / "chandra_worker.py")
 
 
 class ChandraStreamingLaunchTests(unittest.TestCase):
-    def test_four_scalar_services_and_no_parent_gpu_allocation(self) -> None:
+    def test_two_scalar_services_and_no_parent_gpu_allocation(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
-        self.assertIn("for slot in 0 1 2 3", controller)
+        self.assertIn("for slot in 0 1", controller)
         self.assertNotIn("--array", service)
         self.assertIn("#SBATCH --partition=gpu_a100", service)
         self.assertIn("#SBATCH --gres=gpu:1", service)
         self.assertIn("generic-job:ubuntu24.04", service)
         self.assertIn("#SBATCH --cpus-per-task=8", service)
         self.assertIn("#SBATCH --mem=64G", service)
-        for port in (8000, 8001, 8002, 8003):
+        self.assertEqual(SESSION.SLOTS, (0, 1))
+        for port in (8000, 8001):
             self.assertIn(port, SESSION.PORTS)
 
     def test_preflight_and_scale_use_separate_pdf_roots(self) -> None:
@@ -136,11 +137,11 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self, write: mock.Mock
     ) -> None:
         SESSION.record(
-            Path("session"), "accepted", 2, 3,
+            Path("session"), "accepted", 1, 3,
             {"slot": 0, "generation": 99, "schema_version": "wrong"},
         )
         value = write.call_args.args[1]
-        self.assertEqual(value["slot"], 2)
+        self.assertEqual(value["slot"], 1)
         self.assertEqual(value["generation"], 3)
         self.assertEqual(value["schema_version"], SESSION.SCHEMA_VERSION)
 

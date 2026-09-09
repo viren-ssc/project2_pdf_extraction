@@ -45,7 +45,7 @@ scripts/text-extraction/document-routing/final/pipeline.py
 
 The maintained scale entry point is
 `slurm/scale-experiment/submit_chandra_streaming_pipeline.sh`. It submits a
-CPU-only controller plus four independent one-A100 Chandra service jobs on
+CPU-only controller plus two independent one-A100 Chandra service jobs on
 gpsc7. Each allocated service loads the model once, attaches to the 25-PDF
 preflight queue, waits while retaining its allocation, and then attaches to
 the 1,000-PDF queue only after the strict preflight gate passes. Historical
@@ -1845,7 +1845,7 @@ CSV → deterministic embedded HTML for Markdown
 ### Charts
 
 ```text
-Docling detection/crop → four persistent Chandra replicas at scale
+Docling detection/crop → two persistent Chandra replicas at scale
 ```
 
 ### Large batches

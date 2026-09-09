@@ -1239,7 +1239,7 @@ chmod 0400 "$FINAL_FAILURE_REPORT"
 write_summary
 
 if (( EXTERNAL_CHANDRA_SERVICES == 1 && NUM_PDFS == 25 )); then
-    for slot in 0 1 2 3; do
+    for slot in 0 1; do
         [[ -f "$SERVICE_SESSION_ROOT/detached/slot-$slot-generation-0001.json" ]] || {
             echo "Chandra slot $slot did not detach from preflight." >&2; exit 1;
         }

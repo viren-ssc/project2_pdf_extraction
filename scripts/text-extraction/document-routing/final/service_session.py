@@ -15,8 +15,8 @@ from typing import Any
 
 
 SCHEMA_VERSION = "chandra-service-session-1.0"
-SLOTS = tuple(range(4))
-PORTS = (8000, 8001, 8002, 8003)
+SLOTS = tuple(range(2))
+PORTS = (8000, 8001)
 HEALTH_MAX_AGE_SECONDS = 60
 
 
@@ -84,7 +84,7 @@ def service_identity(service: dict[str, Any]) -> str:
 
 
 def validate_live_services(root: Path, now_epoch: int | None = None) -> list[dict[str, Any]]:
-    """Require four fresh, generation-matched services with no exit record."""
+    """Require two fresh, generation-matched services with no exit record."""
 
     now_epoch = now_epoch or int(time.time())
     services = []
@@ -98,8 +98,8 @@ def validate_live_services(root: Path, now_epoch: int | None = None) -> list[dic
         ):
             raise ValueError(f"Chandra slot {slot} is not currently healthy")
         services.append(accepted)
-    if len({item.get("gpu_uuid") for item in services}) != 4:
-        raise ValueError("Chandra services do not use four distinct GPUs")
+    if len({item.get("gpu_uuid") for item in services}) != len(SLOTS):
+        raise ValueError("Chandra services do not use two distinct GPUs")
     return services
 
 

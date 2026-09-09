@@ -55,23 +55,23 @@ class ReservedLaunchTests(unittest.TestCase):
             "project_commit": "abc123",
             "completed_pdfs": 25,
             "successful_task_types": ["chart", "photograph", "chandra_ocr"],
-            "service_identities": ["a", "b", "c", "d"],
+            "service_identities": ["a", "b"],
             "launch_profile_sha256": PREFLIGHT.launch_profile_fingerprint(configuration),
         }
         read.side_effect = [artifact, configuration, artifact]
         services.return_value = [
             {"job_id": value, "slot": index, "generation": 1, "gpu_uuid": f"GPU-{index}"}
-            for index, value in enumerate(("a", "b", "c", "d"))
+            for index, value in enumerate(("a", "b"))
         ]
-        artifact["service_identities"] = [f"{value}:{index}:1" for index, value in enumerate(("a", "b", "c", "d"))]
-        artifact["gpu_uuids"] = [f"GPU-{index}" for index in range(4)]
+        artifact["service_identities"] = [f"{value}:{index}:1" for index, value in enumerate(("a", "b"))]
+        artifact["gpu_uuids"] = [f"GPU-{index}" for index in range(2)]
         artifact["services"] = [
             {
                 "slot": index,
                 "identity": f"{value}:{index}:1",
                 "gpu_uuid": f"GPU-{index}",
             }
-            for index, value in enumerate(("a", "b", "c", "d"))
+            for index, value in enumerate(("a", "b"))
         ]
         PREFLIGHT.verify_artifact(Path("artifact.json"), Path("session"), "abc123", Path("configuration.json"))
         with self.assertRaises(ValueError):

@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from service_session import validate_live_services
+from service_session import SLOTS, validate_live_services
 
 
 def refusal_detected(text: str) -> bool:
@@ -163,10 +163,10 @@ def create_artifact(
         f"{item.get('job_id')}:{item.get('slot')}:{item.get('generation')}"
         for item in services
     }
-    if len(services) != 4 or len(identities) != 4:
-        raise ValueError("Preflight requires four distinct validated services")
-    if len({item.get("gpu_uuid") for item in services}) != 4:
-        raise ValueError("Preflight requires four distinct GPU UUIDs")
+    if len(services) != len(SLOTS) or len(identities) != len(SLOTS):
+        raise ValueError("Preflight requires two distinct validated services")
+    if len({item.get("gpu_uuid") for item in services}) != len(SLOTS):
+        raise ValueError("Preflight requires two distinct GPU UUIDs")
     if {item.get("model_id") for item in services} != {session.get("model_id")}:
         raise ValueError("Accepted services use an unexpected model")
 
@@ -234,8 +234,8 @@ def verify_artifact(
     task_types = set(value.get("successful_task_types", []))
     if not {"chart", "photograph", "chandra_ocr"}.issubset(task_types):
         raise ValueError("Preflight artifact lacks a Chandra task type")
-    if len(set(value.get("service_identities", []))) != 4:
-        raise ValueError("Preflight artifact lacks four service identities")
+    if len(set(value.get("service_identities", []))) != len(SLOTS):
+        raise ValueError("Preflight artifact lacks two service identities")
     services = validate_live_services(service_session_root)
     current_identities = {
         f"{item.get('job_id')}:{item.get('slot')}:{item.get('generation')}"

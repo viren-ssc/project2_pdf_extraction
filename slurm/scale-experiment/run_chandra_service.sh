@@ -21,7 +21,7 @@ for name in PROJECT_ROOT SERVICE_SESSION_ROOT SERVICE_SLOT PROJECT_COMMIT
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
 done
-[[ "$SERVICE_SLOT" =~ ^[0-3]$ ]] || { echo "SERVICE_SLOT must be 0 through 3" >&2; exit 2; }
+[[ "$SERVICE_SLOT" =~ ^[0-1]$ ]] || { echo "SERVICE_SLOT must be 0 or 1" >&2; exit 2; }
 
 source "$HOME/shared_cache_env.sh"
 model_id="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
