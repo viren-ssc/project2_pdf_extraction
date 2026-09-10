@@ -99,8 +99,38 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn("#SBATCH --cpus-per-task=8", service)
         self.assertIn("#SBATCH --mem=64G", service)
         self.assertEqual(SESSION.SLOTS, (0, 1))
-        for port in (8000, 8001):
-            self.assertIn(port, SESSION.PORTS)
+        self.assertIn('port="$(select_service_port)"', service)
+        self.assertNotIn("port=$((8000 + SERVICE_SLOT))", service)
+        self.assertIn('"SLURM_JOB_ID"', service)
+        self.assertNotIn("PORTS =", (FINAL / "service_session.py").read_text())
+
+    def test_service_uses_bounded_proven_vllm_launch_settings(self) -> None:
+        service = (
+            ROOT / "slurm/scale-experiment/run_chandra_service.sh"
+        ).read_text()
+        submitter = (
+            ROOT / "slurm/scale-experiment/submit_multicluster_experiment.sh"
+        ).read_text()
+        coordinator = (
+            ROOT / "slurm/scale-experiment/run_multicluster_coordinator.sh"
+        ).read_text()
+        self.assertIn("--host 127.0.0.1", service)
+        self.assertIn("--max-num-seqs 2", service)
+        self.assertIn("--max-num-batched-tokens 4096", service)
+        self.assertIn(
+            "--mm-processor-kwargs '{\"min_pixels\": 3136, "
+            "\"max_pixels\": 6291456}'",
+            service,
+        )
+        self.assertIn('"max_num_seqs": 2', submitter)
+        self.assertIn('"max_num_batched_tokens": 4096', submitter)
+        self.assertIn('"multimodal_pixel_bounds"', submitter)
+        self.assertIn(
+            "chandra_services\\tgpsc7\\ta100\\texternal\\t2", coordinator
+        )
+        self.assertNotIn(
+            "chandra_services\\tgpsc7\\ta100\\texternal\\t4", coordinator
+        )
 
     def test_preflight_and_scale_use_separate_pdf_roots(self) -> None:
         submitter = (ROOT / "slurm/scale-experiment/submit_chandra_streaming_pipeline.sh").read_text()
@@ -237,7 +267,10 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn("probe_inference_if_due", service)
         self.assertIn("inference_probe_failures", service)
         restart_block = service[service.index("if (( failed_probes >= 3 ))"):]
-        self.assertLess(restart_block.index('kill "$worker_pid"'), restart_block.index("restart_server"))
+        self.assertLess(
+            restart_block.index('terminate_process "$worker_pid" 1 10'),
+            restart_block.index("restart_server"),
+        )
         post_restart = restart_block[restart_block.index("restart_server"):]
         self.assertIn("inference_probe_failures=0", post_restart)
         self.assertIn("last_inference_probe_epoch=0", post_restart)
@@ -260,11 +293,11 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertNotIn(
             'parse_markdown("<p>Chandra task import smoke test</p>")', service
         )
-        self.assertIn('"$model_python" "$queue_tool" worker', service)
+        self.assertIn('setsid "$model_python" "$queue_tool" worker', service)
         self.assertNotIn('python3 "$queue_tool" worker', service)
         self.assertLess(
             service.index("from chandra.prompts import PROMPT_MAPPING"),
-            service.index('"$model_python" -m vllm.entrypoints.openai.api_server'),
+            service.index('setsid "$model_python" -m vllm.entrypoints.openai.api_server'),
         )
 
     def test_cleanup_skips_unregistered_service_generation(self) -> None:
@@ -285,8 +318,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         accept = service[service.index('if ! python3 "$session_tool" accept') :]
         guarded_accept = accept[:accept.index('accepted_generation="$generation"')]
         self.assertIn('if ! python3 "$session_tool" accept', guarded_accept)
-        self.assertIn('kill "$server_pid"', guarded_accept)
-        self.assertIn('wait "$server_pid"', guarded_accept)
+        self.assertIn('terminate_process "$server_pid" 1 20', guarded_accept)
         self.assertIn("return 1", guarded_accept)
         self.assertIn('accepted_server_pid="$server_pid"', accept)
         self.assertIn(
@@ -362,12 +394,38 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                 SESSION.validate_binding_identity(generation, phase)
 
     def test_service_health_is_fresh_and_generation_matched(self) -> None:
-        accepted = {"generation": 2}
-        healthy = {"service_generation": 2, "sampled_epoch": 100, "vllm_metrics_ok": True}
+        accepted = {
+            "generation": 2,
+            "status": "accepted",
+            "port": 20_001,
+            "server_pid": 123,
+        }
+        healthy = {
+            "service_generation": 2,
+            "sampled_epoch": 100,
+            "vllm_metrics_ok": True,
+            "port": 20_001,
+            "server_pid": 123,
+        }
         self.assertTrue(SESSION.service_is_current(accepted, healthy, 150, False))
         self.assertFalse(SESSION.service_is_current(accepted, healthy, 161, False))
         self.assertFalse(SESSION.service_is_current(accepted, healthy, 150, True))
         self.assertFalse(SESSION.service_is_current(accepted, {**healthy, "service_generation": 1}, 150, False))
+        self.assertFalse(SESSION.service_is_current(accepted, {**healthy, "port": 20_002}, 150, False))
+        self.assertFalse(SESSION.service_is_current(accepted, {**healthy, "server_pid": 124}, 150, False))
+        self.assertFalse(SESSION.service_is_current(
+            {**accepted, "status": "failed"}, healthy, 150, False
+        ))
+
+    def test_health_sampler_and_shutdown_are_recoverable(self) -> None:
+        service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
+        self.assertIn("ensure_health_sampler()", service)
+        self.assertIn("ensure_health_sampler\n", service)
+        self.assertIn('terminate_process "$worker_pid" 1 10', service)
+        self.assertIn('kill -KILL -- "-$pid"', service)
+        self.assertIn('health_payload = {**payload, "max_tokens": 16}', service)
+        self.assertIn('"port": int(sys.argv[5])', service)
+        self.assertIn('"server_pid": int(sys.argv[6])', service)
 
     @mock.patch.object(SESSION, "write_atomic")
     def test_service_record_envelope_cannot_be_overridden(

@@ -14,9 +14,8 @@ from pathlib import Path
 from typing import Any
 
 
-SCHEMA_VERSION = "chandra-service-session-1.0"
+SCHEMA_VERSION = "chandra-service-session-1.1"
 SLOTS = tuple(range(2))
-PORTS = (8000, 8001)
 HEALTH_MAX_AGE_SECONDS = 60
 
 
@@ -32,7 +31,11 @@ def service_is_current(
     generation = int(accepted.get("generation", 0))
     return (
         generation > 0
+        and accepted.get("status") == "accepted"
         and int(health.get("service_generation", -1)) == generation
+        and int(health.get("port", -1)) == int(accepted.get("port", -2))
+        and int(health.get("server_pid", -1))
+        == int(accepted.get("server_pid", -2))
         and 0 <= now_epoch - int(health.get("sampled_epoch", 0)) <= HEALTH_MAX_AGE_SECONDS
         and health.get("vllm_metrics_ok") is True
         and not exit_exists
@@ -115,7 +118,11 @@ def initialize(root: Path, model_id: str, project_commit: str) -> None:
         "model_id": model_id,
         "project_commit": project_commit,
         "slots": [
-            {"slot": slot, "port": PORTS[slot], "gpu_count": 1}
+            {
+                "slot": slot,
+                "port_assignment": "job_id_seeded_available_loopback_port",
+                "gpu_count": 1,
+            }
             for slot in SLOTS
         ],
     })

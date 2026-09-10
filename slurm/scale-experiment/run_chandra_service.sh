@@ -17,7 +17,7 @@
 set -euo pipefail
 umask 0077
 
-for name in PROJECT_ROOT SERVICE_SESSION_ROOT SERVICE_SLOT PROJECT_COMMIT
+for name in PROJECT_ROOT SERVICE_SESSION_ROOT SERVICE_SLOT PROJECT_COMMIT SLURM_JOB_ID
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
 done
@@ -30,7 +30,6 @@ model_python="${CHANDRA_PYTHON:-/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-
 model_cache="${HF_HUB_CACHE:-${HF_HOME:?HF_HOME is unavailable}/hub}"
 model_repo_cache="models--${model_id//\//--}"
 model_path="$model_cache/$model_repo_cache/snapshots/$model_revision"
-port=$((8000 + SERVICE_SLOT))
 session_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py"
 queue_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
 generation=0
@@ -48,12 +47,53 @@ host="${HOSTNAME:?HOSTNAME is unavailable}"
     exit 1
 }
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false
-export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000}"
+export PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1
+export HF_HUB_DISABLE_TELEMETRY=1
+# Concurrent services must not write the same torch.compile cache entries.
+export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/vllm/vib000/jobs/$SLURM_JOB_ID}"
 export OMP_NUM_THREADS=1 OMP_THREAD_LIMIT="${SLURM_CPUS_PER_TASK:-8}"
+export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
+export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
+export TMPDIR="${SLURM_TMPDIR:-/fs/vnas_Hssc/dsai/vib000/.tmp/chandra-service-$SLURM_JOB_ID}"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$host,127.0.0.1,localhost"
 export no_proxy="$NO_PROXY"
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
-mkdir -m 700 -p "$VLLM_CACHE_ROOT"
+mkdir -m 700 -p "$VLLM_CACHE_ROOT" "$TMPDIR"
+
+select_service_port() {
+    # Fixed ports collide when independent one-GPU jobs share an A100 node.
+    # Seed the search by the Slurm job ID and verify availability before launch.
+    "$model_python" - "$SLURM_JOB_ID" <<'PY'
+import socket
+import sys
+
+first = 10_000 + int(sys.argv[1]) % 20_000
+for offset in range(200):
+    port = 10_000 + (first - 10_000 + offset) % 20_000
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as candidate:
+        try:
+            candidate.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+    print(port)
+    raise SystemExit(0)
+raise SystemExit("No available Chandra service port in the bounded search range")
+PY
+}
+
+port="$(select_service_port)"
+[[ "$port" =~ ^[0-9]+$ ]] || {
+    echo "Could not select a Chandra service port" >&2
+    exit 1
+}
+echo "Chandra slot=$SERVICE_SLOT job=$SLURM_JOB_ID host=$host gpu=$gpu_uuid port=$port"
+
+response_has_model() {
+    local response="$1"
+    printf '%s' "$response" | "$model_python" -c \
+        'import json,sys; value=json.load(sys.stdin); expected=sys.argv[1]; ids={item.get("id") for item in value.get("data", [])}; raise SystemExit(0 if expected in ids else 1)' \
+        "$model_id"
+}
 
 write_record() {
     local path="$1" status="$2" detail="$3"
@@ -81,6 +121,45 @@ export CHANDRA_SERVICE_REVISION="$model_revision" CHANDRA_SERVICE_MODEL_PATH="$m
 export SERVICE_SLOT
 mkdir -m 700 -p "$SERVICE_SESSION_ROOT/slots/$SERVICE_SLOT"
 
+terminate_process() {
+    local pid="${1:-}" group="${2:-0}" grace_seconds="${3:-10}"
+    local deadline target
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
+    target="$pid"
+    [[ "$group" == "1" ]] && target="-$pid"
+    kill -0 -- "$target" 2>/dev/null || {
+        wait "$pid" 2>/dev/null || true
+        return 0
+    }
+    if [[ "$group" == "1" ]]; then
+        kill -TERM -- "-$pid" 2>/dev/null || \
+            kill -TERM "$pid" 2>/dev/null || true
+    else
+        kill -TERM "$pid" 2>/dev/null || true
+    fi
+    deadline=$(( $(date +%s) + grace_seconds ))
+    while kill -0 -- "$target" 2>/dev/null && (( $(date +%s) < deadline )); do
+        sleep 1
+    done
+    if kill -0 -- "$target" 2>/dev/null; then
+        if [[ "$group" == "1" ]]; then
+            kill -KILL -- "-$pid" 2>/dev/null || \
+                kill -KILL "$pid" 2>/dev/null || true
+        else
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+    fi
+    wait "$pid" 2>/dev/null || true
+}
+
+report_server_failure() {
+    local reason="$1"
+    echo "Chandra vLLM generation $generation failed: $reason" >&2
+    if [[ -f "$generation_root/server.log" ]]; then
+        tail -n 100 "$generation_root/server.log" >&2 || true
+    fi
+}
+
 cleanup() {
     status=$?
     trap - EXIT INT TERM
@@ -95,8 +174,9 @@ cleanup() {
             --slot "$SERVICE_SLOT" --generation "$accepted_generation" \
             --record "$record"
     fi
-    kill "${worker_pid:-}" "${metrics_pid:-}" "${server_pid:-}" 2>/dev/null
-    wait "${worker_pid:-}" "${metrics_pid:-}" "${server_pid:-}" 2>/dev/null
+    terminate_process "${worker_pid:-}" 1 10
+    terminate_process "${metrics_pid:-}" 0 5
+    terminate_process "${server_pid:-}" 1 20
     exit "$status"
 }
 handle_signal() {
@@ -132,36 +212,42 @@ start_server() {
     generation=$((generation + 1))
     generation_root="$SERVICE_SESSION_ROOT/slots/$SERVICE_SLOT/generations/$(printf '%04d' "$generation")"
     mkdir -m 700 -p "$generation_root"
-    "$model_python" -m vllm.entrypoints.openai.api_server \
-        --model "$model_path" --served-model-name "$model_id" --host 0.0.0.0 \
+    setsid "$model_python" -m vllm.entrypoints.openai.api_server \
+        --model "$model_path" --served-model-name "$model_id" --host 127.0.0.1 \
         --port "$port" --dtype bfloat16 --gpu-memory-utilization 0.85 \
-        --max-model-len 18000 --max-num-seqs 4 --enable-prefix-caching \
+        --max-model-len 18000 --max-num-seqs 2 --max-num-batched-tokens 4096 \
+        --enable-prefix-caching \
         --limit-mm-per-prompt '{"image": 1, "video": 0}' \
+        --mm-processor-kwargs '{"min_pixels": 3136, "max_pixels": 6291456}' \
         > "$generation_root/server.log" 2>&1 &
     server_pid=$!
     server_started_epoch="$(date +%s)"
     for _ in $(seq 1 360); do
-        models="$(curl --fail --silent --noproxy '*' --max-time 15 "http://127.0.0.1:$port/v1/models" || true)"
-        [[ "$models" == *"$model_id"* ]] && break
+        models="$(curl --fail --silent --noproxy '*' --max-time 15 \
+            "http://127.0.0.1:$port/v1/models" || true)"
+        response_has_model "$models" 2>/dev/null && break
         kill -0 "$server_pid" 2>/dev/null || {
-            wait "$server_pid" 2>/dev/null || true
+            report_server_failure "server exited before readiness"
+            terminate_process "$server_pid" 1 20
             return 1
         }
         sleep 5
     done
-    if [[ "${models:-}" != *"$model_id"* ]]; then
-        kill "$server_pid" 2>/dev/null || true
-        wait "$server_pid" 2>/dev/null || true
+    if ! response_has_model "${models:-}" 2>/dev/null; then
+        report_server_failure "readiness timed out"
+        terminate_process "$server_pid" 1 20
         return 1
     fi
     if ! "$model_python" - "$port" "$model_id" "$generation_root/smoke.json" \
         "$generation_root/health_request.json" <<'PY'
 import base64, io, json, sys, urllib.request
 from pathlib import Path
-from PIL import Image
-image = io.BytesIO(); Image.new("RGB", (64, 64), "white").save(image, "PNG")
-payload = {"model": sys.argv[2], "messages": [{"role": "system", "content": "Read only visible evidence."}, {"role": "user", "content": [{"type": "text", "text": "Describe this test image."}, {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(image.getvalue()).decode()}}]}], "temperature": 0, "max_tokens": 32}
-health_payload = {**payload, "max_tokens": 1}
+from PIL import Image, ImageDraw
+test_image = Image.new("RGB", (256, 128), "white")
+ImageDraw.Draw(test_image).text((32, 48), "HEALTH CHECK", fill="black")
+image = io.BytesIO(); test_image.save(image, "PNG")
+payload = {"model": sys.argv[2], "messages": [{"role": "system", "content": "Read only visible evidence."}, {"role": "user", "content": [{"type": "text", "text": "Read the visible text. If it is unclear, reply OK."}, {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(image.getvalue()).decode()}}]}], "temperature": 0, "max_tokens": 32}
+health_payload = {**payload, "max_tokens": 16}
 Path(sys.argv[4]).write_text(json.dumps(health_payload), encoding="utf-8")
 request = urllib.request.Request(f"http://127.0.0.1:{sys.argv[1]}/v1/chat/completions", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
 with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=300) as response: result = json.loads(response.read())
@@ -169,8 +255,13 @@ if not str(result["choices"][0]["message"]["content"]).strip(): raise RuntimeErr
 Path(sys.argv[3]).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 PY
     then
-        kill "$server_pid" 2>/dev/null || true
-        wait "$server_pid" 2>/dev/null || true
+        report_server_failure "multimodal smoke request failed"
+        terminate_process "$server_pid" 1 20
+        return 1
+    fi
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+        report_server_failure "server exited after the smoke request"
+        terminate_process "$server_pid" 1 20
         return 1
     fi
     export SERVER_PID="$server_pid" SERVER_STARTED_EPOCH="$server_started_epoch" ACTIVE_BINDING="$active_binding"
@@ -179,8 +270,8 @@ PY
     if ! python3 "$session_tool" accept --root "$SERVICE_SESSION_ROOT" \
         --slot "$SERVICE_SLOT" --generation "$generation" --record "$record"
     then
-        kill "$server_pid" 2>/dev/null || true
-        wait "$server_pid" 2>/dev/null || true
+        report_server_failure "acceptance record could not be published"
+        terminate_process "$server_pid" 1 20
         return 1
     fi
     accepted_generation="$generation"
@@ -193,28 +284,47 @@ start_health_sampler() {
         while kill -0 "$server_pid" 2>/dev/null
         do
             health_tmp="$SERVICE_SESSION_ROOT/health/.slot-$SERVICE_SLOT.json.tmp.$SLURM_JOB_ID"
-            gpu_sample="$(nvidia-smi --query-gpu=uuid,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits | sed -n '1p')"
+            gpu_sample="$(nvidia-smi --query-gpu=uuid,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>&1 | sed -n '1p' || true)"
             metrics_ok=false
             curl --fail --silent --noproxy '*' --max-time 10 \
                 "http://127.0.0.1:$port/metrics" > /dev/null && metrics_ok=true
-            python3 - "$health_tmp" "$gpu_sample" "$metrics_ok" "$generation" <<'PY'
+            if ! python3 - "$health_tmp" "$gpu_sample" "$metrics_ok" \
+                "$generation" "$port" "$server_pid" <<'PY'
 import json, os, sys, time
 from pathlib import Path
 Path(sys.argv[1]).write_text(json.dumps({
     "slot": int(os.environ["SERVICE_SLOT"]), "sampled_epoch": int(time.time()),
     "gpu": sys.argv[2], "vllm_metrics_ok": sys.argv[3] == "true",
     "service_generation": int(sys.argv[4]),
+    "port": int(sys.argv[5]), "server_pid": int(sys.argv[6]),
 }, indent=2) + "\n", encoding="utf-8")
 PY
-            mv -- "$health_tmp" "$SERVICE_SESSION_ROOT/health/slot-$SERVICE_SLOT.json"
+            then
+                echo "Could not write the Chandra health sample for slot $SERVICE_SLOT" >&2
+                sleep 5
+                continue
+            fi
+            if ! mv -- "$health_tmp" "$SERVICE_SESSION_ROOT/health/slot-$SERVICE_SLOT.json"; then
+                echo "Could not publish the Chandra health sample for slot $SERVICE_SLOT" >&2
+            fi
             sleep 15
         done
     ) & metrics_pid=$!
 }
 
+ensure_health_sampler() {
+    if [[ "${metrics_pid:-}" =~ ^[1-9][0-9]*$ ]] && \
+       kill -0 "$metrics_pid" 2>/dev/null; then
+        return 0
+    fi
+    wait "${metrics_pid:-}" 2>/dev/null || true
+    echo "Restarting the Chandra health sampler for slot $SERVICE_SLOT" >&2
+    start_health_sampler
+}
+
 restart_server() {
-    kill "${metrics_pid:-}" "${server_pid:-}" 2>/dev/null || true
-    wait "${metrics_pid:-}" "${server_pid:-}" 2>/dev/null || true
+    terminate_process "${metrics_pid:-}" 0 5
+    terminate_process "${server_pid:-}" 1 20
     (( server_restarts += 1 ))
     (( server_restarts <= 2 )) || return 1
     start_server || return 1
@@ -224,7 +334,7 @@ restart_server() {
 server_healthy() {
     response="$(curl --fail --silent --noproxy '*' --max-time 10 \
         "http://127.0.0.1:$port/v1/models" 2>/dev/null || true)"
-    [[ "$response" == *"$model_id"* ]]
+    response_has_model "$response" 2>/dev/null
 }
 
 inference_healthy() {
@@ -279,6 +389,7 @@ inference_probe_failures=0
 while [[ ! -f "$SERVICE_SESSION_ROOT/stop" && ! -f "$SERVICE_SESSION_ROOT/abort" ]]
 do
     ensure_healthy_server || exit 1
+    ensure_health_sampler
     if ! probe_inference_if_due; then
         while ! restart_server; do
             (( server_restarts < 2 )) || exit 1
@@ -320,7 +431,7 @@ PY
         if (( binding_generation > active_binding )); then
             active_binding="$binding_generation"
             deadline=$(( $(date +%s) + 604000 ))
-            "$model_python" "$queue_tool" worker --queue-root "$queue_root" --cluster gpsc7 \
+            setsid "$model_python" "$queue_tool" worker --queue-root "$queue_root" --cluster gpsc7 \
                 --gpu-target a100 --slurm-job-id "$SLURM_JOB_ID" \
                 --slurm-array-task-id "$SERVICE_SLOT" \
                 --worker-id "chandra-slot-$SERVICE_SLOT-binding-$active_binding" \
@@ -340,12 +451,11 @@ PY
                     failed_probes=0
                 fi
                 if (( failed_probes >= 3 )); then
-                    kill "$worker_pid" 2>/dev/null || true
-                    wait "$worker_pid" 2>/dev/null || true
+                    terminate_process "$worker_pid" 1 10
                     while ! restart_server; do
                         (( server_restarts < 2 )) || exit 1
                     done
-                    "$model_python" "$queue_tool" worker --queue-root "$queue_root" --cluster gpsc7 \
+                    setsid "$model_python" "$queue_tool" worker --queue-root "$queue_root" --cluster gpsc7 \
                         --gpu-target a100 --slurm-job-id "$SLURM_JOB_ID" \
                         --slurm-array-task-id "$SERVICE_SLOT" \
                         --worker-id "chandra-slot-$SERVICE_SLOT-binding-$active_binding-restart-$generation" \

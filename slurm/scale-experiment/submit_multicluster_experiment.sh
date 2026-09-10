@@ -451,9 +451,11 @@ configuration = {
         "rebalancing_min_dwell_seconds": int("$REBALANCE_MIN_DWELL_SECONDS"),
         "granite_model_id": "$GRANITE_MODEL_ID",
         "chandra_model_id": "$CHANDRA_MODEL_ID",
-        "max_num_seqs": 4,
+        "max_num_seqs": 2,
+        "max_num_batched_tokens": 4096,
         "gpu_memory_utilization": 0.85,
-        "ports": {"chandra": [8000, 8001]},
+        "multimodal_pixel_bounds": {"min": 3136, "max": 6291456},
+        "port_assignment": "job_id_seeded_available_loopback_port",
     },
     "finalization": {
         "max_command_attempts": $FINALIZATION_MAX_ATTEMPTS,
