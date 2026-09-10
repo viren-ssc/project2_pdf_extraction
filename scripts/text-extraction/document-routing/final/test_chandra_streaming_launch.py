@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import shutil
 import sys
 import unittest
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -25,9 +29,65 @@ def load(name: str, path: Path):
 SESSION = load("service_session", FINAL / "service_session.py")
 PIPELINE = load("pipeline", FINAL / "pipeline.py")
 CHANDRA = load("chandra_worker", FINAL / "chandra_worker.py")
+PREFLIGHT = load("preflight_gate", FINAL / "preflight_gate.py")
+
+
+@contextmanager
+def test_directory():
+    root = FINAL / f".chandra-streaming-test-{uuid.uuid4().hex}"
+    root.mkdir()
+    try:
+        yield root.resolve()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 class ChandraStreamingLaunchTests(unittest.TestCase):
+    def test_preflight_accepts_v2_picture_artifacts(self) -> None:
+        with test_directory() as root:
+            chart = root / "chart"
+            chart.mkdir()
+            (chart / "chart_data.csv").write_text(
+                "label,value\nA,1\n", encoding="utf-8"
+            )
+            (chart / "chart_summary.txt").write_text(
+                "Series A has value 1.\n", encoding="utf-8"
+            )
+            (chart / "granite_metadata.json").write_text(json.dumps({
+                "status": "success",
+                "model_id": "chandra",
+                "prompt_versions": [
+                    "chandra-chart-csv-2", "chandra-chart-summary-1"
+                ],
+            }), encoding="utf-8")
+            PREFLIGHT.validate_task_artifact(
+                {"task_type": "chart", "output_folder": str(chart)},
+                "chandra",
+            )
+
+            photo = root / "photo"
+            photo.mkdir()
+            (photo / "picture_summary.txt").write_text(
+                "A person stands beside a sign.\n", encoding="utf-8"
+            )
+            (photo / "granite_metadata.json").write_text(json.dumps({
+                "status": "success",
+                "model_id": "chandra",
+                "prompt_versions": ["chandra-photograph-2"],
+            }), encoding="utf-8")
+            record = {"task_type": "photograph", "output_folder": str(photo)}
+            PREFLIGHT.validate_task_artifact(record, "chandra")
+            (photo / "picture_summary.txt").write_text(
+                "<p>A person stands beside a sign.</p>\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "plain text"):
+                PREFLIGHT.validate_task_artifact(record, "chandra")
+            (photo / "picture_summary.txt").write_text(
+                "x" * 2_001, encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                PREFLIGHT.validate_task_artifact(record, "chandra")
+
     def test_two_scalar_services_and_no_parent_gpu_allocation(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
@@ -134,8 +194,9 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         photo_prompt = PIPELINE.chandra_picture_prompts("photograph", "en")[0]
         self.assertEqual(csv_prompt["max_tokens"], 4096)
         self.assertEqual(summary_prompt["max_tokens"], 300)
-        self.assertEqual(photo_prompt["max_tokens"], 300)
+        self.assertEqual(photo_prompt["max_tokens"], 1024)
         self.assertNotEqual(csv_prompt["max_tokens"], 300)
+        self.assertIn("nonempty CSV header", csv_prompt["system"])
         PIPELINE.validate_chart_csv("label,value\nA,1\nB,\n")
         PIPELINE.validate_chart_csv(",2025,2026\nSeries A,1,2\n")
         with self.assertRaises(ValueError):
@@ -159,6 +220,16 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertEqual(granite_csv["user"], "<chart2csv>")
         self.assertEqual(granite_summary["user"], "<chart2summary>")
         self.assertTrue(CHANDRA.form_structure_detected("Name:\nAddress:"))
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            PIPELINE.validate_service_generation(
+                "Incomplete photograph description",
+                {"finish_reason": "length", "raw_response": {"choices": []}},
+            )
+        PIPELINE.validate_photo_description("A person stands beside a sign.")
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            PIPELINE.validate_photo_description("x" * 2_001)
+        with self.assertRaisesRegex(ValueError, "plain text"):
+            PIPELINE.validate_photo_description("<p>A photograph.</p>")
 
     def test_service_supervisor_probes_inference_and_restarts_worker(self) -> None:
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
@@ -170,6 +241,21 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         post_restart = restart_block[restart_block.index("restart_server"):]
         self.assertIn("inference_probe_failures=0", post_restart)
         self.assertIn("last_inference_probe_epoch=0", post_restart)
+
+    def test_service_acceptance_exercises_task_side_chandra_imports(self) -> None:
+        service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
+        self.assertIn("from chandra.prompts import PROMPT_MAPPING", service)
+        self.assertIn("from chandra.model.util import scale_to_fit", service)
+        self.assertIn("from chandra.output import parse_markdown", service)
+        self.assertIn(
+            "readiness_task_imports_and_multimodal_smoke_passed", service
+        )
+        self.assertIn('"$model_python" "$queue_tool" worker', service)
+        self.assertNotIn('python3 "$queue_tool" worker', service)
+        self.assertLess(
+            service.index("from chandra.prompts import PROMPT_MAPPING"),
+            service.index('"$model_python" -m vllm.entrypoints.openai.api_server'),
+        )
 
     def test_service_uses_pinned_local_snapshot(self) -> None:
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()

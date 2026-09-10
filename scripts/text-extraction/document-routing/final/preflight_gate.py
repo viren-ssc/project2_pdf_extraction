@@ -38,6 +38,19 @@ def refusal_detected(text: str) -> bool:
     ))
 
 
+def validate_photo_description(description: str, output: Path) -> None:
+    """Independently enforce the photograph artifact output contract."""
+
+    if len(description) > 2_000:
+        raise ValueError(f"Photograph description exceeds 2000 characters: {output}")
+    if re.search(
+        r"```|</?[A-Za-z][^>]*>|^\s*(?:#|[-*]\s)",
+        description,
+        re.MULTILINE,
+    ):
+        raise ValueError(f"Photograph description is not plain text: {output}")
+
+
 def read_object(path: Path) -> dict[str, Any]:
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
@@ -76,9 +89,8 @@ def validate_task_artifact(record: dict[str, Any], model_id: str) -> None:
     if metadata.get("model_id") != model_id:
         raise ValueError(f"Unexpected model provenance for {task_type}: {output}")
     if task_type == "chart":
-        rows = list(csv.reader(
-            (output / "chart_data.csv").open(encoding="utf-8"), strict=True
-        ))
+        with (output / "chart_data.csv").open(encoding="utf-8") as csv_file:
+            rows = list(csv.reader(csv_file, strict=True))
         if len(rows) < 2 or len(rows[0]) < 2 or not any(
             cell.strip() for cell in rows[0]
         ):
@@ -93,7 +105,7 @@ def validate_task_artifact(record: dict[str, Any], model_id: str) -> None:
         if refusal_detected(summary):
             raise ValueError(f"Chart summary is a refusal: {output}")
         if set(metadata.get("prompt_versions", [])) != {
-            "chandra-chart-csv-1", "chandra-chart-summary-1"
+            "chandra-chart-csv-2", "chandra-chart-summary-1"
         }:
             raise ValueError(f"Chart prompt versions differ: {output}")
     elif task_type == "photograph":
@@ -102,7 +114,8 @@ def validate_task_artifact(record: dict[str, Any], model_id: str) -> None:
             raise ValueError(f"Photograph has no description: {output}")
         if refusal_detected(description):
             raise ValueError(f"Photograph description is a refusal: {output}")
-        if metadata.get("prompt_versions") != ["chandra-photograph-1"]:
+        validate_photo_description(description, output)
+        if metadata.get("prompt_versions") != ["chandra-photograph-2"]:
             raise ValueError(f"Photograph prompt version differs: {output}")
     elif task_type == "chandra_ocr":
         parsed_markdown = str(metadata.get("parsed_markdown") or "").strip()

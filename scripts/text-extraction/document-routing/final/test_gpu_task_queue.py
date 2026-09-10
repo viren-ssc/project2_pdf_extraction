@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -53,6 +54,62 @@ def claim_until_empty(
 
 class GpuTaskQueueTests(unittest.TestCase):
     """Verify publication, atomic claims, leases, and terminal states."""
+
+    def test_retryability_distinguishes_deterministic_failures(self) -> None:
+        self.assertFalse(
+            QUEUE.failure_is_retryable(
+                ModuleNotFoundError("No module named 'chandra'")
+            )
+        )
+        self.assertFalse(
+            QUEUE.failure_is_retryable(
+                ValueError("Chart CSV requires a nonempty header")
+            )
+        )
+        self.assertFalse(
+            QUEUE.failure_is_retryable(
+                ValueError("Chandra generation may be truncated: length")
+            )
+        )
+        self.assertTrue(
+            QUEUE.failure_is_retryable(TimeoutError("request timed out"))
+        )
+        self.assertTrue(
+            QUEUE.failure_is_retryable(RuntimeError("claim lease was lost"))
+        )
+        self.assertTrue(
+            QUEUE.failure_is_retryable(
+                QUEUE.TaskProcessingError("connection failed", retryable=True)
+            )
+        )
+        self.assertFalse(
+            QUEUE.failure_is_retryable(
+                QUEUE.TaskProcessingError("invalid output", retryable=False)
+            )
+        )
+        self.assertFalse(QUEUE.failure_is_retryable(
+            urllib.error.HTTPError("url", 400, "bad request", {}, None)
+        ))
+        self.assertTrue(QUEUE.failure_is_retryable(
+            urllib.error.HTTPError("url", 503, "unavailable", {}, None)
+        ))
+
+    def test_chandra_failure_metadata_preserves_queue_disposition(self) -> None:
+        transient = QUEUE.chandra_failure_from_metadata({
+            "retryable": True,
+            "attempts": [{
+                "error": "URLError: temporary connection failure",
+                "raw_response": {"request_id": "failed-request"},
+            }],
+        })
+        deterministic = QUEUE.chandra_failure_from_metadata({
+            "retryable": False,
+            "attempts": [{"error": "ValueError: truncated generation"}],
+        })
+
+        self.assertTrue(QUEUE.failure_is_retryable(transient))
+        self.assertFalse(QUEUE.failure_is_retryable(deterministic))
+        self.assertIn("temporary connection failure", str(transient))
 
     def make_queue(
         self,
@@ -699,6 +756,37 @@ class GpuTaskQueueTests(unittest.TestCase):
             )
             self.assertEqual(failure_metadata["status"], "failed")
             self.assertEqual(failure_metadata["attempt"], 2)
+
+    def test_nonretryable_failure_is_terminal_on_first_attempt(self) -> None:
+        """Configuration failures do not repeat under identical conditions."""
+
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            queue, _, tasks = self.make_queue(
+                Path(temporary_folder), max_attempts=3
+            )
+            claim = queue.claim_next_task(
+                "gpsc7", "a100", "job-1", "worker-1", now_epoch=100
+            )
+            assert claim
+            result = queue.complete_claim_failure(
+                claim,
+                ModuleNotFoundError("No module named 'chandra'"),
+                completed_epoch=101,
+                retryable=False,
+            )
+
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["attempt"], 1)
+            self.assertFalse(result["retryable"])
+            self.assertIsNone(
+                queue.claim_next_task(
+                    "gpsc7", "a100", "job-2", "worker-2", now_epoch=102
+                )
+            )
+            failure_metadata = QUEUE.read_json_object(
+                Path(tasks[0]["output_folder"]) / "granite_metadata.json"
+            )
+            self.assertFalse(failure_metadata["retryable"])
 
     def test_retry_prefers_another_healthy_worker(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_folder:

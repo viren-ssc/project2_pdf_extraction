@@ -20,6 +20,14 @@ CHANDRA_PROMPT_VERSION = "chandra-packaged-ocr-layout-1"
 MAX_ATTEMPTS = 3
 
 
+def request_failure_is_retryable(error: BaseException) -> bool:
+    """Retry transient HTTP and transport failures only."""
+
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in {408, 429} or error.code >= 500
+    return isinstance(error, (OSError, urllib.error.URLError))
+
+
 def load_packaged_ocr_layout_prompt() -> str:
     """Load Chandra's installed packaged prompt without copying or modifying it."""
 
@@ -224,7 +232,12 @@ def process_task(
                 "http_outcome": "failure",
                 "payload_bytes": len(json.dumps(payload).encode("utf-8")),
                 "error": f"{type(error).__name__}: {error}",
+                "retryable": request_failure_is_retryable(error),
             })
+    retryable = bool(attempts) and (
+        attempts[-1].get("retryable", False)
+        or attempts[-1].get("status") == "repetition"
+    )
     return {
         "status": status,
         "model_id": model_id,
@@ -251,6 +264,7 @@ def process_task(
             "nontruncated": status == "success",
         },
         "attempts": attempts,
+        "retryable": retryable if status == "failed" else False,
         "runtime_seconds": round(time.perf_counter() - started, 4),
     }
 

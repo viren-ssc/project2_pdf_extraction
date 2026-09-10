@@ -701,11 +701,17 @@ def chandra_picture_prompts(
                 "system": (
                     "Extract only visible chart evidence. Preserve exact labels, "
                     "series, categories, units, and values. Use an empty cell when "
-                    "a value is unreadable. Do not translate or invent values."
+                    "a value is unreadable. Do not translate or invent values. "
+                    "The first row must be a nonempty CSV header with at least "
+                    "two columns. Return plain RFC 4180 CSV without commentary, "
+                    "Markdown fences, HTML, or a title outside the CSV."
                 ),
-                "user": "Extract the visible chart data as CSV. Return CSV only.",
+                "user": (
+                    "Extract the visible chart data as CSV. Begin with the "
+                    "nonempty header row and return CSV only."
+                ),
                 "max_tokens": 4096,
-                "prompt_version": "chandra-chart-csv-1",
+                "prompt_version": "chandra-chart-csv-2",
             },
             {
                 "system": (
@@ -723,11 +729,13 @@ def chandra_picture_prompts(
             "system": (
                 f"Respond in {output_language}. Describe only visible facts. "
                 "Preserve labels and proper names. Do not infer identity, event, "
-                "location, or intent. State uncertainty where necessary."
+                "location, or intent. State uncertainty where necessary. Return "
+                "one to three complete plain-text sentences without Markdown, "
+                "HTML, lists, or preamble."
             ),
             "user": "Describe the photograph factually.",
-            "max_tokens": 300,
-            "prompt_version": "chandra-photograph-1",
+            "max_tokens": 1024,
+            "prompt_version": "chandra-photograph-2",
         },)
     raise ValueError(f"Unsupported Chandra picture task: {task_type}")
 
@@ -786,6 +794,17 @@ def validate_service_generation(response: str, request: dict[str, Any]) -> None:
         raise ValueError("Chandra response is a refusal")
     if len(normalized) >= 8 and max(Counter(normalized).values()) >= 6:
         raise ValueError("Chandra response contains pathological repetition")
+
+
+def validate_photo_description(response: str) -> None:
+    """Reject runaway or structured output from the photograph prompt."""
+
+    if len(response) > 2_000:
+        raise ValueError("Chandra photograph description exceeds 2000 characters")
+    if re.search(
+        r"```|</?[A-Za-z][^>]*>|^\s*(?:#|[-*]\s)", response, re.MULTILINE
+    ):
+        raise ValueError("Chandra photograph description is not plain text")
 
 
 def localize_generic_csv_headers(csv_text: str, language: str) -> str:

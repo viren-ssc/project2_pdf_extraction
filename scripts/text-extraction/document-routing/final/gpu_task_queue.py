@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -37,10 +38,42 @@ SAME_WORKER_RETRY_DELAY_SECONDS = 60
 SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
+class TaskProcessingError(RuntimeError):
+    """A task failure carrying an explicit queue retry decision."""
+
+    def __init__(self, message: str, *, retryable: bool) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
 def epoch_now() -> int:
     """Return the current whole-second Unix time."""
 
     return int(time.time())
+
+
+def failure_is_retryable(error: BaseException) -> bool:
+    """Retry transport/runtime failures, but not deterministic task defects."""
+
+    if isinstance(error, TaskProcessingError):
+        return error.retryable
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in {408, 429} or error.code >= 500
+    return not isinstance(error, (ImportError, ValueError))
+
+
+def chandra_failure_from_metadata(metadata: dict[str, Any]) -> TaskProcessingError:
+    """Preserve a Chandra worker's failure detail and retry decision."""
+
+    attempts = metadata.get("attempts") or []
+    detail = (
+        attempts[-1].get("error")
+        if attempts
+        else "Chandra OCR task failed without attempt metadata"
+    )
+    return TaskProcessingError(
+        str(detail), retryable=bool(metadata.get("retryable"))
+    )
 
 
 def read_json_object(path: Path) -> dict[str, Any]:
@@ -1928,6 +1961,7 @@ class GpuTaskQueue:
         error: BaseException | str,
         task_runtime: dict[str, Any] | None = None,
         completed_epoch: int | None = None,
+        retryable: bool = True,
     ) -> dict[str, Any]:
         """Record one failed attempt and requeue or terminalize the task."""
 
@@ -1995,10 +2029,11 @@ class GpuTaskQueue:
                 "error_type": error_type,
                 "error": error_text,
                 **task_runtime,
+                "retryable": retryable,
             }
             self._archive_claim(paths, claim_record, attempt_record)
 
-            if claim.attempt < self.configuration.max_attempts:
+            if retryable and claim.attempt < self.configuration.max_attempts:
                 create_marker_directory(paths.pending_marker)
                 return {
                     "status": "retry_pending",
@@ -2013,6 +2048,7 @@ class GpuTaskQueue:
                 "max_attempts": self.configuration.max_attempts,
                 "failed_epoch": completed_epoch,
                 **task_runtime,
+                "retryable": retryable,
             }
             self._publish_failure_output(
                 paths, task_manifest, failure, claim.owner_token
@@ -2841,6 +2877,10 @@ def worker_process(args: argparse.Namespace) -> int:
                             # keeps the document-wide ceiling at three.
                             max_attempts=1,
                         )
+                        if metadata.get("status") != "success":
+                            attempts = metadata.get("attempts") or []
+                            task_runtime["model_requests"] = attempts
+                            raise chandra_failure_from_metadata(metadata)
                         temporary_output.mkdir(mode=0o700)
                         pipeline.write_json(
                             temporary_output / "result.json", metadata
@@ -2903,6 +2943,9 @@ def worker_process(args: argparse.Namespace) -> int:
                                     )
                                 )
                                 model_requests.append(chart_request)
+                                # Retain raw failed responses in terminal metadata
+                                # so prompt and parser failures can be diagnosed.
+                                task_runtime["model_requests"] = model_requests
                                 chart_data = pipeline.strip_markdown_code_fence(
                                     chart_response
                                 ) or ""
@@ -2917,6 +2960,7 @@ def worker_process(args: argparse.Namespace) -> int:
                                     summary_prompt,
                                 )
                                 model_requests.append(summary_request)
+                                task_runtime["model_requests"] = model_requests
                                 pipeline.validate_service_generation(
                                     summary, summary_request
                                 )
@@ -2943,9 +2987,11 @@ def worker_process(args: argparse.Namespace) -> int:
                                     photo_prompt,
                                 )
                                 model_requests.append(photo_request)
+                                task_runtime["model_requests"] = model_requests
                                 pipeline.validate_service_generation(
                                     summary, photo_request
                                 )
+                                pipeline.validate_photo_description(summary)
                                 pipeline.write_text_secure(
                                     temporary_output / "picture_summary.txt",
                                     summary + "\n",
@@ -3045,7 +3091,10 @@ def worker_process(args: argparse.Namespace) -> int:
 
                 try:
                     outcome = queue.complete_claim_failure(
-                        claim, error, task_runtime
+                        claim,
+                        error,
+                        task_runtime,
+                        retryable=failure_is_retryable(error),
                     )
 
                     if outcome.get("status") == "retry_pending":

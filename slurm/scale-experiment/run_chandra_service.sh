@@ -97,6 +97,27 @@ trap cleanup EXIT
 trap 'handle_signal 2' INT
 trap 'handle_signal 15' TERM
 
+validate_task_dependencies() {
+    # The queue worker uses this same interpreter. Check task-side imports and
+    # transformations before paying the cost of initializing vLLM on the GPU.
+    if ! "$model_python" - <<'PY'
+from PIL import Image
+from chandra.model.util import scale_to_fit
+from chandra.output import parse_markdown
+from chandra.prompts import PROMPT_MAPPING
+
+prompt = str(PROMPT_MAPPING["ocr_layout"])
+prepared = scale_to_fit(Image.new("RGB", (64, 64), "white"))
+parsed = str(parse_markdown("<p>Chandra task import smoke test</p>") or "").strip()
+if not prompt.strip() or prepared.width < 1 or prepared.height < 1 or not parsed:
+    raise RuntimeError("Chandra task-side import smoke test failed")
+PY
+    then
+        echo "Chandra task-side dependencies are unavailable in $model_python" >&2
+        return 1
+    fi
+}
+
 start_server() {
     generation=$((generation + 1))
     generation_root="$SERVICE_SESSION_ROOT/slots/$SERVICE_SLOT/generations/$(printf '%04d' "$generation")"
@@ -144,7 +165,7 @@ PY
     fi
     export SERVER_PID="$server_pid" SERVER_STARTED_EPOCH="$server_started_epoch" ACTIVE_BINDING="$active_binding"
     record="$generation_root/accepted.json"
-    write_record "$record" accepted "readiness_and_multimodal_smoke_passed"
+    write_record "$record" accepted "readiness_task_imports_and_multimodal_smoke_passed"
     python3 "$session_tool" accept --root "$SERVICE_SESSION_ROOT" --slot "$SERVICE_SLOT" --generation "$generation" --record "$record"
 }
 
@@ -227,6 +248,7 @@ probe_inference_if_due() {
     (( inference_probe_failures < 3 ))
 }
 
+validate_task_dependencies || exit 1
 while ! start_server; do
     (( server_restarts += 1 ))
     (( server_restarts <= 2 )) || exit 1
@@ -279,7 +301,7 @@ PY
         if (( binding_generation > active_binding )); then
             active_binding="$binding_generation"
             deadline=$(( $(date +%s) + 604000 ))
-            python3 "$queue_tool" worker --queue-root "$queue_root" --cluster gpsc7 \
+            "$model_python" "$queue_tool" worker --queue-root "$queue_root" --cluster gpsc7 \
                 --gpu-target a100 --slurm-job-id "$SLURM_JOB_ID" \
                 --slurm-array-task-id "$SERVICE_SLOT" \
                 --worker-id "chandra-slot-$SERVICE_SLOT-binding-$active_binding" \
@@ -304,7 +326,7 @@ PY
                     while ! restart_server; do
                         (( server_restarts < 2 )) || exit 1
                     done
-                    python3 "$queue_tool" worker --queue-root "$queue_root" --cluster gpsc7 \
+                    "$model_python" "$queue_tool" worker --queue-root "$queue_root" --cluster gpsc7 \
                         --gpu-target a100 --slurm-job-id "$SLURM_JOB_ID" \
                         --slurm-array-task-id "$SERVICE_SLOT" \
                         --worker-id "chandra-slot-$SERVICE_SLOT-binding-$active_binding-restart-$generation" \

@@ -6,6 +6,7 @@ import sys
 import shutil
 import types
 import unittest
+import urllib.error
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -31,6 +32,16 @@ def test_directory():
 
 
 class ChandraWorkerTests(unittest.TestCase):
+    def test_http_retryability_distinguishes_client_and_server_errors(self) -> None:
+        client_error = urllib.error.HTTPError(
+            "http://localhost", 400, "bad request", {}, None
+        )
+        server_error = urllib.error.HTTPError(
+            "http://localhost", 503, "unavailable", {}, None
+        )
+        self.assertFalse(WORKER.request_failure_is_retryable(client_error))
+        self.assertTrue(WORKER.request_failure_is_retryable(server_error))
+
     def make_task(self, run: Path) -> dict[str, object]:
         (run / "source.pdf").write_bytes(b"pdf")
         image = run / "page.png"
@@ -90,6 +101,25 @@ class ChandraWorkerTests(unittest.TestCase):
             self.assertEqual(captured[0]["temperature"], 0)
             self.assertEqual(captured[0]["top_p"], 0.1)
             self.assertEqual(captured[0]["max_tokens"], 12_384)
+
+    def test_missing_chandra_package_fails_before_request(self) -> None:
+        with test_directory() as run:
+            task = self.make_task(run)
+            sender = mock.Mock()
+            with mock.patch.object(
+                WORKER,
+                "load_packaged_ocr_layout_prompt",
+                side_effect=ModuleNotFoundError("No module named 'chandra'"),
+            ):
+                with self.assertRaisesRegex(ModuleNotFoundError, "chandra"):
+                    WORKER.process_task(
+                        task,
+                        {run},
+                        endpoint="http://localhost/v1/chat/completions",
+                        model_id="chandra",
+                        sender=sender,
+                    )
+            sender.assert_not_called()
 
     def test_repetition_uses_two_bounded_retries(self) -> None:
         with test_directory() as run:
@@ -181,7 +211,35 @@ class ChandraWorkerTests(unittest.TestCase):
                     max_attempts=1,
                 )
             self.assertEqual(result["status"], "failed")
+            self.assertFalse(result["retryable"])
             self.assertFalse(result["output_validation"]["nontruncated"])
+
+    def test_transport_failure_remains_retryable_for_queue_owner(self) -> None:
+        with test_directory() as run:
+            task = self.make_task(run)
+            with mock.patch.object(
+                WORKER, "load_packaged_ocr_layout_prompt", return_value="prompt"
+            ), mock.patch.object(
+                WORKER,
+                "prepare_image",
+                return_value=(b"png", {"input_width": 1, "input_height": 1}),
+            ), mock.patch.dict(
+                sys.modules,
+                {"chandra.output": types.SimpleNamespace(parse_markdown=lambda value: value)},
+            ):
+                result = WORKER.process_task(
+                    task,
+                    {run},
+                    endpoint="http://localhost/v1/chat/completions",
+                    model_id="chandra",
+                    sender=lambda *args: (_ for _ in ()).throw(
+                        urllib.error.URLError("temporary connection failure")
+                    ),
+                    max_attempts=1,
+                )
+            self.assertEqual(result["status"], "failed")
+            self.assertTrue(result["retryable"])
+            self.assertTrue(result["attempts"][0]["retryable"])
 
 
 if __name__ == "__main__":
