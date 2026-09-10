@@ -250,11 +250,47 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn(
             "readiness_task_imports_and_multimodal_smoke_passed", service
         )
+        self.assertIn(
+            "smoke_html = '<div data-bbox=\"0 0 1000 1000\" "
+            "data-label=\"Text\">smoke</div>'",
+            service,
+        )
+        self.assertIn("parse_markdown(smoke_html)", service)
+        self.assertIn("or not parsed:", service)
+        self.assertNotIn(
+            'parse_markdown("<p>Chandra task import smoke test</p>")', service
+        )
         self.assertIn('"$model_python" "$queue_tool" worker', service)
         self.assertNotIn('python3 "$queue_tool" worker', service)
         self.assertLess(
             service.index("from chandra.prompts import PROMPT_MAPPING"),
             service.index('"$model_python" -m vllm.entrypoints.openai.api_server'),
+        )
+
+    def test_cleanup_skips_unregistered_service_generation(self) -> None:
+        service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
+        cleanup = service[service.index("cleanup() {") : service.index("handle_signal()")]
+        guarded_exit = cleanup[
+            cleanup.index("if (( accepted_generation > 0 )); then") :
+            cleanup.index("    fi", cleanup.index("if (( accepted_generation > 0 )); then"))
+        ]
+        self.assertIn('python3 "$session_tool" exit', guarded_exit)
+        self.assertIn('--generation "$accepted_generation"', guarded_exit)
+        self.assertNotIn('--generation "$generation"', cleanup)
+        self.assertIn('export SERVER_PID="$accepted_server_pid"', cleanup)
+        self.assertIn(
+            'export SERVER_STARTED_EPOCH="$accepted_server_started_epoch"',
+            cleanup,
+        )
+        accept = service[service.index('if ! python3 "$session_tool" accept') :]
+        guarded_accept = accept[:accept.index('accepted_generation="$generation"')]
+        self.assertIn('if ! python3 "$session_tool" accept', guarded_accept)
+        self.assertIn('kill "$server_pid"', guarded_accept)
+        self.assertIn('wait "$server_pid"', guarded_accept)
+        self.assertIn("return 1", guarded_accept)
+        self.assertIn('accepted_server_pid="$server_pid"', accept)
+        self.assertIn(
+            'accepted_server_started_epoch="$server_started_epoch"', accept
         )
 
     def test_service_uses_pinned_local_snapshot(self) -> None:

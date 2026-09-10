@@ -34,6 +34,9 @@ port=$((8000 + SERVICE_SLOT))
 session_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py"
 queue_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
 generation=0
+accepted_generation=0
+accepted_server_pid=0
+accepted_server_started_epoch=0
 server_restarts=0
 active_binding=0
 server_started_epoch=0
@@ -82,10 +85,16 @@ cleanup() {
     status=$?
     trap - EXIT INT TERM
     set +e
-    export SERVER_PID="${server_pid:-0}" SERVER_STARTED_EPOCH="$server_started_epoch" ACTIVE_BINDING="$active_binding"
+    export SERVER_PID="$accepted_server_pid"
+    export SERVER_STARTED_EPOCH="$accepted_server_started_epoch"
+    export ACTIVE_BINDING="$active_binding"
     record="${SLURM_TMPDIR:-/tmp}/chandra-exit-$SLURM_JOB_ID.json"
     write_record "$record" "$([[ $status -eq 0 ]] && echo stopped || echo failed)" "service_exit_$status"
-    python3 "$session_tool" exit --root "$SERVICE_SESSION_ROOT" --slot "$SERVICE_SLOT" --generation "$generation" --record "$record"
+    if (( accepted_generation > 0 )); then
+        python3 "$session_tool" exit --root "$SERVICE_SESSION_ROOT" \
+            --slot "$SERVICE_SLOT" --generation "$accepted_generation" \
+            --record "$record"
+    fi
     kill "${worker_pid:-}" "${metrics_pid:-}" "${server_pid:-}" 2>/dev/null
     wait "${worker_pid:-}" "${metrics_pid:-}" "${server_pid:-}" 2>/dev/null
     exit "$status"
@@ -108,7 +117,8 @@ from chandra.prompts import PROMPT_MAPPING
 
 prompt = str(PROMPT_MAPPING["ocr_layout"])
 prepared = scale_to_fit(Image.new("RGB", (64, 64), "white"))
-parsed = str(parse_markdown("<p>Chandra task import smoke test</p>") or "").strip()
+smoke_html = '<div data-bbox="0 0 1000 1000" data-label="Text">smoke</div>'
+parsed = str(parse_markdown(smoke_html) or "").strip()
 if not prompt.strip() or prepared.width < 1 or prepared.height < 1 or not parsed:
     raise RuntimeError("Chandra task-side import smoke test failed")
 PY
@@ -166,7 +176,16 @@ PY
     export SERVER_PID="$server_pid" SERVER_STARTED_EPOCH="$server_started_epoch" ACTIVE_BINDING="$active_binding"
     record="$generation_root/accepted.json"
     write_record "$record" accepted "readiness_task_imports_and_multimodal_smoke_passed"
-    python3 "$session_tool" accept --root "$SERVICE_SESSION_ROOT" --slot "$SERVICE_SLOT" --generation "$generation" --record "$record"
+    if ! python3 "$session_tool" accept --root "$SERVICE_SESSION_ROOT" \
+        --slot "$SERVICE_SLOT" --generation "$generation" --record "$record"
+    then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+        return 1
+    fi
+    accepted_generation="$generation"
+    accepted_server_pid="$server_pid"
+    accepted_server_started_epoch="$server_started_epoch"
 }
 
 start_health_sampler() {
