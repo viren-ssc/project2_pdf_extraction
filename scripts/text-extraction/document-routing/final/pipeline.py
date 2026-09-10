@@ -562,12 +562,13 @@ def normalize_granite_photo_description(text: str) -> str:
     """Remove Granite's optional photograph protocol wrapper lines."""
 
     lines = text.strip().splitlines()
-    if (
-        len(lines) >= 2
-        and lines[0].strip() == "<start of description>"
-        and lines[-1].strip() == "<end of description>"
-    ):
-        lines = lines[1:-1]
+    if lines and lines[0].strip() == "<start of description>":
+        lines = lines[1:]
+        if lines and lines[-1].strip() in {
+            "<end of description>",
+            "<end of description",
+        }:
+            lines = lines[:-1]
     return "\n".join(lines).strip()
 
 
@@ -663,13 +664,15 @@ def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
     csv_system = (
         "Extract only information grounded in the chart. Preserve exact "
         "labels, units, and values. Do not translate, infer missing values, "
-        "or provide aesthetic commentary. Return valid CSV only."
+        "or provide aesthetic commentary. Return valid RFC 4180 CSV only, "
+        "quoting every label that contains a comma."
     )
     summary_system = (
-        f"Respond in {output_language} with no more than three factual "
-        "sentences covering the subject, principal trend or comparison, and "
-        "only important values. Mention colour only when it encodes a named "
-        "series, category, status, or threshold. Do not translate source "
+        f"Respond only in {output_language} with no more than three short, "
+        "complete factual sentences covering the subject, principal trend or "
+        "comparison, and only important values. Return plain text without "
+        "headings, lists, or Markdown. Mention colour only when it encodes a "
+        "named series, category, status, or threshold. Do not translate source "
         "labels or infer missing information."
     )
     return (
@@ -682,8 +685,8 @@ def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
         {
             "system": summary_system,
             "user": "<chart2summary>",
-            "max_tokens": 256,
-            "prompt_version": "granite-chart-summary-1",
+            "max_tokens": 384,
+            "prompt_version": "granite-chart-summary-2",
         },
     )
 
@@ -701,11 +704,12 @@ def photograph_prompt(language: str) -> dict[str, Any]:
             "covering the main subject, action, setting, and useful visible "
             "text. Omit colour and decorative detail unless they change the "
             "meaning. Never guess identity, location, date, relationships, "
-            "intent, or demographics. Preserve source text and proper names."
+            "intent, or demographics. Preserve source text and proper names. "
+            "Return plain text only, without tags, wrappers, headings, or lists."
         ),
         "user": "Describe the photograph.",
         "max_tokens": 192,
-        "prompt_version": "granite-photograph-1",
+        "prompt_version": "granite-photograph-2",
     }
 
 
@@ -772,11 +776,26 @@ def validate_chart_csv(csv_text: str) -> list[list[str]]:
     ):
         raise ValueError("Chart CSV requires a nonempty header")
     width = len(rows[0])
+    if width == 2:
+        rows = [
+            [",".join(row[:-1]), row[-1]]
+            if len(row) == 3 and row[1].startswith(" ") and row[-1].strip()
+            else row
+            for row in rows
+        ]
     if any(len(row) != width for row in rows):
         raise ValueError("Chart CSV rows have inconsistent column counts")
     if not any(cell.strip() for row in rows[1:] for cell in row[1:]):
         raise ValueError("Chart CSV has no extracted data values")
     return rows
+
+
+def normalize_chart_csv(csv_text: str) -> str:
+    """Validate chart CSV and serialize any narrowly repaired fields."""
+
+    output = io.StringIO()
+    csv.writer(output, lineterminator="\n").writerows(validate_chart_csv(csv_text))
+    return output.getvalue().rstrip("\n")
 
 
 def refusal_detected(text: str) -> bool:
@@ -2638,6 +2657,7 @@ def process_granite_picture_task(
             raw_chart_data = timed_granite_request(data_prompt)
             picture_summary = timed_granite_request(summary_prompt)
             chart_data = strip_markdown_code_fence(raw_chart_data) or ""
+            chart_data = normalize_chart_csv(chart_data)
             chart_data = localize_generic_csv_headers(
                 chart_data,
                 output_language,

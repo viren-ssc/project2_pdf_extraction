@@ -46,7 +46,8 @@ def repetition_detected(text: str) -> bool:
     counts: dict[str, int] = {}
     for line in lines:
         counts[line] = counts.get(line, 0) + 1
-    return max(counts.values(), default=0) >= 6
+    repeated_count = max(counts.values(), default=0)
+    return repeated_count >= 6 and repeated_count * 2 >= len(lines)
 
 
 def form_structure_detected(text: str) -> bool:

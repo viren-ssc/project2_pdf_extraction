@@ -39,6 +39,7 @@ DEFAULT_WALLTIME_TIERS_SECONDS = (3600, 7200, 14400)
 DEFAULT_BACKOFF_SECONDS = (120, 600, 1800)
 DOCUMENT_LOCK_LEASE_SECONDS = 3600
 SUBMISSION_LEASE_SECONDS = 300
+SUCCESS_CALLBACK_STABILIZATION_SECONDS = 1200
 
 
 def parse_array_job_id(job_id: object) -> tuple[str, int] | None:
@@ -508,6 +509,7 @@ class CpuAttemptLedger:
             )
             write_json_atomically(active_path, attempt)
             document.pop("active_attempt", None)
+            document.pop("successful_terminal_observed_epoch", None)
             document.update(
                 last_slurm_job_id=str(attempt["slurm_job_id"]),
                 last_array_index=str(attempt["array_index"]),
@@ -724,11 +726,42 @@ class CpuAttemptLedger:
             if document["status"] == "running" and document.get("active_attempt"):
                 active_attempt = read_json(Path(document["active_attempt"]))
                 exit_code = str(record.get("ExitCode", ""))
+                successful_allocation = (
+                    state == "COMPLETED" and exit_code in {"", "0", "0:0"}
+                )
+                if (
+                    successful_allocation
+                    and not valid_cpu_outputs(Path(document["run_folder"]))
+                ):
+                    observed_epoch = int(
+                        document.get("successful_terminal_observed_epoch", 0) or 0
+                    )
+                    if not observed_epoch:
+                        with document_lock(self.root, document["document_id"]):
+                            current = read_json(
+                                self.document_path(document["document_id"])
+                            )
+                            if (
+                                current.get("status") == "running"
+                                and current.get("active_attempt")
+                            ):
+                                current["successful_terminal_observed_epoch"] = now_epoch
+                                current["updated_epoch"] = now_epoch
+                                write_json_atomically(
+                                    self.document_path(document["document_id"]),
+                                    current,
+                                )
+                        skipped += 1
+                        continue
+                    if now_epoch < (
+                        observed_epoch + SUCCESS_CALLBACK_STABILIZATION_SECONDS
+                    ):
+                        skipped += 1
+                        continue
                 fallback_prepared = bool(
                     active_attempt.get("attempt_kind")
                     == "chandra_failure_fallback"
-                    and state == "COMPLETED"
-                    and exit_code in {"", "0", "0:0"}
+                    and successful_allocation
                     and valid_cpu_outputs(Path(document["run_folder"]))
                 )
                 if fallback_prepared:

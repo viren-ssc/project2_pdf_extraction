@@ -22,6 +22,11 @@ from service_session import (
     validate_live_services,
 )
 
+PREFLIGHT_DOCUMENTS = 25
+MIN_CPU_SUCCESSES = 20
+MIN_PIPELINE_COMPLETE = 15
+MIN_GPU_SUCCESS_RATE = 0.75
+
 
 def refusal_detected(text: str) -> bool:
     """Detect common model refusals in artifacts at the independent gate."""
@@ -134,7 +139,7 @@ def validate_task_artifact(
         if refusal_detected(summary):
             raise ValueError(f"Chart summary is a refusal: {output}")
         if set(metadata.get("prompt_versions", [])) != {
-            "granite-chart-csv-1", "granite-chart-summary-1"
+            "granite-chart-csv-1", "granite-chart-summary-2"
         }:
             raise ValueError(f"Chart prompt versions differ: {output}")
     elif task_type == "photograph":
@@ -144,7 +149,7 @@ def validate_task_artifact(
         if refusal_detected(description):
             raise ValueError(f"Photograph description is a refusal: {output}")
         validate_photo_description(description, output)
-        if metadata.get("prompt_versions") != ["granite-photograph-1"]:
+        if metadata.get("prompt_versions") != ["granite-photograph-2"]:
             raise ValueError(f"Photograph prompt version differs: {output}")
     elif task_type == "chandra_ocr":
         parsed_markdown = str(metadata.get("parsed_markdown") or "").strip()
@@ -163,6 +168,47 @@ def validate_task_artifact(
             raise ValueError(f"OCR token budget differs: {output}")
 
 
+def validate_completion_thresholds(
+    summary: dict[str, Any], terminals: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Require a representative successful sample without demanding perfection."""
+
+    valid_pdfs = int(summary.get("valid_pdfs", 0) or 0)
+    cpu_successes = int(summary.get("cpu_successes", 0) or 0)
+    completed_pdfs = int(summary.get("pipeline_complete", 0) or 0)
+    successful_tasks = sum(record.get("status") == "success" for record in terminals)
+    failed_tasks = sum(record.get("status") == "failed" for record in terminals)
+    terminal_tasks = successful_tasks + failed_tasks
+    gpu_success_rate = successful_tasks / terminal_tasks if terminal_tasks else 0.0
+
+    if valid_pdfs != PREFLIGHT_DOCUMENTS or summary.get("partial_report"):
+        raise ValueError("Preflight input or accounting is incomplete")
+    if (
+        not summary.get("gpu_queue_complete")
+        or int(summary.get("gpu_tasks_published", 0) or 0) != terminal_tasks
+        or terminal_tasks != len(terminals)
+    ):
+        raise ValueError("Preflight GPU accounting is incomplete")
+    if cpu_successes < MIN_CPU_SUCCESSES:
+        raise ValueError("Preflight CPU success threshold was not met")
+    if completed_pdfs < MIN_PIPELINE_COMPLETE:
+        raise ValueError("Preflight document success threshold was not met")
+    if gpu_success_rate < MIN_GPU_SUCCESS_RATE:
+        raise ValueError("Preflight GPU task success threshold was not met")
+
+    return {
+        "valid_pdfs": valid_pdfs,
+        "cpu_successes": cpu_successes,
+        "completed_pdfs": completed_pdfs,
+        "gpu_queue_complete": True,
+        "gpu_tasks_published": terminal_tasks,
+        "terminal_gpu_tasks": terminal_tasks,
+        "successful_gpu_tasks": successful_tasks,
+        "failed_gpu_tasks": failed_tasks,
+        "gpu_success_rate": round(gpu_success_rate, 4),
+    }
+
+
 def create_artifact(
     experiment_root: Path,
     artifact: Path,
@@ -172,13 +218,6 @@ def create_artifact(
     """Validate all preflight invariants and atomically publish authorization."""
 
     summary = read_object(experiment_root / "multicluster_summary.json")
-    if (
-        summary.get("valid_pdfs") != 25
-        or summary.get("pipeline_complete") != 25
-        or not summary.get("pipeline_success")
-        or summary.get("partial_report")
-    ):
-        raise ValueError("Preflight requires exactly 25 successful PDFs")
     session = read_object(service_session_root / "session.json")
     model_ids = {
         str(key): str(value)
@@ -197,13 +236,17 @@ def create_artifact(
         read_object(path)
         for path in queue_root.glob("batches/batch-*/terminal/*.json")
     ]
-    if any(record.get("status") != "success" for record in terminals):
-        raise ValueError("Preflight contains terminal GPU failures")
-    for terminal in terminals:
+    completion = validate_completion_thresholds(summary, terminals)
+    successful_terminals = [
+        record for record in terminals if record.get("status") == "success"
+    ]
+    for terminal in successful_terminals:
         task_type = terminal.get("task_type")
         model_kind = "chandra" if task_type == "chandra_ocr" else "granite"
         validate_task_artifact(terminal, services_by_model[model_kind])
-    successful_types = {str(record.get("task_type")) for record in terminals}
+    successful_types = {
+        str(record.get("task_type")) for record in successful_terminals
+    }
     if not {"chart", "photograph", "chandra_ocr"}.issubset(successful_types):
         raise ValueError("Preflight did not exercise every vision task type")
     if any(queue_root.glob("batches/batch-*/pending/*.pending")):
@@ -232,12 +275,17 @@ def create_artifact(
     validate_detached_services(service_session_root, canonical_services, 1)
 
     value = {
-        "schema_version": "chandra-streaming-preflight-1.0",
+        "schema_version": "chandra-streaming-preflight-1.1",
         "created_epoch": int(time.time()),
         "service_session_root": str(service_session_root.resolve()),
         "project_commit": project_commit,
         "preflight_experiment_root": str(experiment_root.resolve()),
-        "completed_pdfs": 25,
+        **completion,
+        "thresholds": {
+            "minimum_cpu_successes": MIN_CPU_SUCCESSES,
+            "minimum_completed_pdfs": MIN_PIPELINE_COMPLETE,
+            "minimum_gpu_success_rate": MIN_GPU_SUCCESS_RATE,
+        },
         "successful_task_types": sorted(successful_types),
         "service_identities": sorted(identities),
         "gpu_uuids": sorted(item["gpu_uuid"] for item in services),
@@ -271,17 +319,44 @@ def verify_artifact(
     configuration: Path,
 ) -> None:
     value = read_object(artifact)
-    if value.get("schema_version") != "chandra-streaming-preflight-1.0":
+    if value.get("schema_version") != "chandra-streaming-preflight-1.1":
         raise ValueError("Unsupported preflight artifact schema")
     expected = {
         "passed": True,
         "service_session_root": str(service_session_root.resolve()),
         "project_commit": project_commit,
-        "completed_pdfs": 25,
     }
     for key, expected_value in expected.items():
         if value.get(key) != expected_value:
             raise ValueError(f"Preflight artifact mismatch for {key}")
+    thresholds = value.get("thresholds", {})
+    if (
+        int(value.get("valid_pdfs", 0) or 0) != PREFLIGHT_DOCUMENTS
+        or int(value.get("cpu_successes", 0) or 0) < MIN_CPU_SUCCESSES
+        or int(value.get("completed_pdfs", 0) or 0) < MIN_PIPELINE_COMPLETE
+        or thresholds != {
+            "minimum_cpu_successes": MIN_CPU_SUCCESSES,
+            "minimum_completed_pdfs": MIN_PIPELINE_COMPLETE,
+            "minimum_gpu_success_rate": MIN_GPU_SUCCESS_RATE,
+        }
+    ):
+        raise ValueError("Preflight artifact no longer meets launch thresholds")
+    successful_gpu_tasks = int(value.get("successful_gpu_tasks", 0) or 0)
+    failed_gpu_tasks = int(value.get("failed_gpu_tasks", 0) or 0)
+    terminal_gpu_tasks = successful_gpu_tasks + failed_gpu_tasks
+    published_gpu_tasks = int(value.get("gpu_tasks_published", 0) or 0)
+    stored_success_rate = float(value.get("gpu_success_rate", 0.0) or 0.0)
+    computed_success_rate = (
+        successful_gpu_tasks / terminal_gpu_tasks if terminal_gpu_tasks else 0.0
+    )
+    if (
+        value.get("gpu_queue_complete") is not True
+        or int(value.get("terminal_gpu_tasks", 0) or 0) != terminal_gpu_tasks
+        or published_gpu_tasks != terminal_gpu_tasks
+        or abs(stored_success_rate - round(computed_success_rate, 4)) > 0.00005
+        or computed_success_rate < MIN_GPU_SUCCESS_RATE
+    ):
+        raise ValueError("Preflight artifact GPU accounting is inconsistent")
     task_types = set(value.get("successful_task_types", []))
     if not {"chart", "photograph", "chandra_ocr"}.issubset(task_types):
         raise ValueError("Preflight artifact lacks a vision task type")

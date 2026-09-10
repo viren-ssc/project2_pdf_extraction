@@ -405,6 +405,60 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             self.assertEqual(document["status"], "running")
             self.assertEqual(Path(document["active_attempt"]).name, "attempt-0001.json")
 
+    def test_completed_allocation_waits_for_worker_callback(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            ledger.begin_attempt(
+                "doc-1", "gpsc5", "8515066", "0", started_epoch=100
+            )
+            records = [{
+                "JobID": "8515066_0",
+                "JobIDRaw": "8515703",
+                "State": "COMPLETED",
+                "Reason": "None",
+                "ExitCode": "0:0",
+                "MaxRSS": "",
+            }]
+
+            result = ledger.reconcile_allocation_records(
+                records, [0], "gpsc5", "8515066", now_epoch=127
+            )
+            document = ledger.documents()[0]
+
+            self.assertEqual(result, {"reconciled": 0, "skipped": 1})
+            self.assertEqual(document["status"], "running")
+            self.assertFalse(document["terminal"])
+
+    def test_completed_allocation_reconciles_after_callback_deadline(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            ledger.begin_attempt(
+                "doc-1", "gpsc5", "8515066", "0", started_epoch=100
+            )
+            records = [{
+                "JobID": "8515066_0",
+                "JobIDRaw": "8515703",
+                "State": "COMPLETED",
+                "Reason": "None",
+                "ExitCode": "0:0",
+                "MaxRSS": "",
+            }]
+
+            first = ledger.reconcile_allocation_records(
+                records, [0], "gpsc5", "8515066", now_epoch=5000
+            )
+            result = ledger.reconcile_allocation_records(
+                records,
+                [0],
+                "gpsc5",
+                "8515066",
+                now_epoch=5000 + LEDGER.SUCCESS_CALLBACK_STABILIZATION_SECONDS,
+            )
+
+            self.assertEqual(first, {"reconciled": 0, "skipped": 1})
+            self.assertEqual(result, {"reconciled": 1, "skipped": 0})
+            self.assertEqual(ledger.documents()[0]["status"], "retry_pending")
+
     def test_reconciliation_defers_when_active_job_query_fails(self) -> None:
         with test_directory() as root:
             ledger = self.make_ledger(root)

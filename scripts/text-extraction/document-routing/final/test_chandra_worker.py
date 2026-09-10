@@ -155,6 +155,14 @@ class ChandraWorkerTests(unittest.TestCase):
             self.assertEqual(result["status"], "success")
             self.assertEqual(len(result["attempts"]), 3)
 
+    def test_repetition_allows_repeated_cells_in_large_html_table(self) -> None:
+        table = "\n".join(
+            ["| Condition | Value |", *("| --- | --- |" for _ in range(6))]
+            + [f"| Condition {index} | {index} |" for index in range(12)]
+        )
+
+        self.assertFalse(WORKER.repetition_detected(table))
+
     def test_empty_response_is_never_successful(self) -> None:
         with test_directory() as run:
             task = self.make_task(run)

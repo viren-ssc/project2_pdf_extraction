@@ -2955,7 +2955,7 @@ def worker_process(args: argparse.Namespace) -> int:
                                 pipeline.validate_service_generation(
                                     chart_data, chart_request
                                 )
-                                pipeline.validate_chart_csv(chart_data)
+                                chart_data = pipeline.normalize_chart_csv(chart_data)
                                 summary, summary_request = pipeline.granite_service_request_record(
                                     model_endpoint,
                                     args.model_id,

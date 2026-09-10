@@ -90,7 +90,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                 "status": "success",
                 **provenance("chart"),
                 "prompt_versions": [
-                    "granite-chart-csv-1", "granite-chart-summary-1"
+                    "granite-chart-csv-1", "granite-chart-summary-2"
                 ],
             }), encoding="utf-8")
             PREFLIGHT.validate_task_artifact(
@@ -109,7 +109,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             (photo / "granite_metadata.json").write_text(json.dumps({
                 "status": "success",
                 **provenance("photograph"),
-                "prompt_versions": ["granite-photograph-1"],
+                "prompt_versions": ["granite-photograph-2"],
             }), encoding="utf-8")
             record = {
                 **provenance("photograph"),
@@ -129,6 +129,31 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "exceeds"):
                 PREFLIGHT.validate_task_artifact(record, service)
+
+    def test_preflight_allows_bounded_model_and_document_failures(self) -> None:
+        summary = {
+            "valid_pdfs": 25,
+            "cpu_successes": 24,
+            "pipeline_complete": 16,
+            "partial_report": False,
+            "gpu_queue_complete": True,
+            "gpu_tasks_published": 75,
+        }
+        terminals = [
+            {"status": "success"} for _ in range(65)
+        ] + [{"status": "failed"} for _ in range(10)]
+
+        result = PREFLIGHT.validate_completion_thresholds(summary, terminals)
+
+        self.assertEqual(result["completed_pdfs"], 16)
+        self.assertEqual(result["failed_gpu_tasks"], 10)
+        self.assertGreater(result["gpu_success_rate"], 0.8)
+        with self.assertRaisesRegex(ValueError, "GPU task success"):
+            PREFLIGHT.validate_completion_thresholds(
+                {**summary, "gpu_tasks_published": 10},
+                [{"status": "success"} for _ in range(5)]
+                + [{"status": "failed"} for _ in range(5)],
+            )
 
     def test_two_scalar_services_and_no_parent_gpu_allocation(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
@@ -278,6 +303,16 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn("nonempty CSV header", csv_prompt["system"])
         PIPELINE.validate_chart_csv("label,value\nA,1\nB,\n")
         PIPELINE.validate_chart_csv(",2025,2026\nSeries A,1,2\n")
+        repaired = PIPELINE.validate_chart_csv(
+            "Category,Percentage\nPlastics, Rubber Prod.,5\n"
+        )
+        self.assertEqual(repaired[1], ["Plastics, Rubber Prod.", "5"])
+        self.assertEqual(
+            PIPELINE.normalize_chart_csv(
+                "Category,Percentage\nPlastics, Rubber Prod.,5\n"
+            ),
+            'Category,Percentage\n"Plastics, Rubber Prod.",5',
+        )
         with self.assertRaises(ValueError):
             PIPELINE.validate_chart_csv("label,value\nA,1,extra\n")
         with self.assertRaises(ValueError):
@@ -302,11 +337,12 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             granite_csv["prompt_version"], "granite-chart-csv-1"
         )
         self.assertEqual(
-            granite_summary["prompt_version"], "granite-chart-summary-1"
+            granite_summary["prompt_version"], "granite-chart-summary-2"
         )
+        self.assertEqual(granite_summary["max_tokens"], 384)
         self.assertEqual(
             PIPELINE.photograph_prompt("en")["prompt_version"],
-            "granite-photograph-1",
+            "granite-photograph-2",
         )
         self.assertTrue(CHANDRA.form_structure_detected("Name:\nAddress:"))
         with self.assertRaisesRegex(ValueError, "truncated"):
@@ -331,10 +367,17 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
 
         self.assertEqual(normalized, "A person stands beside a sign.")
         PIPELINE.validate_photo_description(normalized)
+        for observed_wrapper in (
+            "<start of description>\nA photograph.",
+            "<start of description>\nA photograph.\n<end of description",
+        ):
+            self.assertEqual(
+                PIPELINE.normalize_granite_photo_description(observed_wrapper),
+                "A photograph.",
+            )
         invalid_descriptions = (
             "<p>A photograph.</p>",
             "<START OF DESCRIPTION>\nA photograph.\n<END OF DESCRIPTION>",
-            "<start of description>\nA photograph.",
             "A photograph.\n<end of description>",
         )
         for description in invalid_descriptions:

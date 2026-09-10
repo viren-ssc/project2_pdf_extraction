@@ -143,7 +143,7 @@ class OcrRoutingTests(unittest.TestCase):
         photograph = PIPELINE.photograph_prompt("fr")
         self.assertEqual(csv_prompt["user"], "<chart2csv>")
         self.assertEqual(csv_prompt["max_tokens"], 1024)
-        self.assertEqual(summary_prompt["max_tokens"], 256)
+        self.assertEqual(summary_prompt["max_tokens"], 384)
         self.assertEqual(photograph["max_tokens"], 192)
         self.assertIn("Never guess identity", photograph["system"])
 
