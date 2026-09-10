@@ -679,7 +679,7 @@ class GpuTaskQueueTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary_folder:
             root = Path(temporary_folder)
-            queue, run_folder, _ = self.make_queue(root, task_count=2)
+            queue, run_folder, tasks = self.make_queue(root, task_count=2)
             run_list = root / "experiment" / "run_folders.txt"
             second = queue.publish_document(
                 1,
@@ -698,6 +698,42 @@ class GpuTaskQueueTests(unittest.TestCase):
             first_task = queue.paths_for_task_id(second["task_ids"][0])
             manifest = QUEUE.read_json_object(first_task.task_manifest)
             self.assertEqual(manifest["published_epoch"], 90)
+
+            queue.mark_production_complete(completed_epoch=121)
+            after_close = queue.publish_document(
+                1,
+                run_folder,
+                run_list,
+                {
+                    "cluster": "local",
+                    "slurm_job_id": "cpu-3",
+                    "worker_id": "cpu-3",
+                },
+                published_epoch=122,
+            )
+            self.assertEqual(after_close, second)
+
+            task_path = run_folder / "picture_tasks.jsonl"
+            changed_tasks = [dict(task) for task in tasks]
+            changed_tasks[0]["output_language"] = "fr"
+            task_path.write_text(
+                "".join(json.dumps(task) + "\n" for task in changed_tasks),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(
+                ValueError, "Committed document publication changed"
+            ):
+                queue.publish_document(
+                    1,
+                    run_folder,
+                    run_list,
+                    {
+                        "cluster": "local",
+                        "slurm_job_id": "cpu-4",
+                        "worker_id": "cpu-4",
+                    },
+                    published_epoch=123,
+                )
 
     def test_completed_task_is_never_claimed_again(self) -> None:
         """A published success takes precedence over queue state."""

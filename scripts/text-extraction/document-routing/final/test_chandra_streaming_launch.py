@@ -320,6 +320,39 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "plain text"):
             PIPELINE.validate_photo_description("<p>A photograph.</p>")
 
+    def test_granite_photo_protocol_wrapper_is_removed_narrowly(self) -> None:
+        wrapped = (
+            "<start of description>\n"
+            "A person stands beside a sign.\n"
+            "<end of description>"
+        )
+
+        normalized = PIPELINE.normalize_granite_photo_description(wrapped)
+
+        self.assertEqual(normalized, "A person stands beside a sign.")
+        PIPELINE.validate_photo_description(normalized)
+        invalid_descriptions = (
+            "<p>A photograph.</p>",
+            "<START OF DESCRIPTION>\nA photograph.\n<END OF DESCRIPTION>",
+            "<start of description>\nA photograph.",
+            "A photograph.\n<end of description>",
+        )
+        for description in invalid_descriptions:
+            with self.subTest(description=description):
+                with self.assertRaisesRegex(ValueError, "plain text"):
+                    PIPELINE.validate_photo_description(
+                        PIPELINE.normalize_granite_photo_description(description)
+                    )
+        for description in (
+            "   ",
+            "<start of description>\n<end of description>",
+        ):
+            with self.subTest(description=description):
+                with self.assertRaisesRegex(ValueError, "empty"):
+                    PIPELINE.validate_photo_description(
+                        PIPELINE.normalize_granite_photo_description(description)
+                    )
+
     def test_service_supervisor_probes_inference_and_restarts_worker(self) -> None:
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
         self.assertIn("/v1/chat/completions", service)

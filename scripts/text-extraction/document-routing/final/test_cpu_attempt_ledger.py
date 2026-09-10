@@ -477,6 +477,46 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             self.assertEqual(result["attempt"]["outcome"], "recovered_success")
             self.assertTrue(result["document"]["terminal"])
 
+    def test_recovered_success_accepts_late_worker_completion(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            run = root / "run-1"
+            run.mkdir()
+            (run / "routing_manifest.json").write_text(
+                json.dumps({
+                    "page_count": 1,
+                    "source_pdf": str(root / "doc-1.pdf"),
+                    "pages": [{"page_number": 1}],
+                }),
+                encoding="utf-8",
+            )
+            (run / "document.json").write_text(
+                json.dumps({"pages": {"1": {}}}), encoding="utf-8"
+            )
+            (run / "document.md").write_text("content", encoding="utf-8")
+            (run / "picture_tasks.jsonl").write_text("", encoding="utf-8")
+            (run / "chandra_tasks.jsonl").write_text("", encoding="utf-8")
+            ledger.begin_attempt("doc-1", "gpsc5", "1", "0", started_epoch=100)
+            recovered = ledger.complete_attempt(
+                "doc-1",
+                success=False,
+                state="COMPLETED",
+                exit_code="0:0",
+                ended_epoch=101,
+                allocation_terminal_confirmed=True,
+            )
+
+            late = ledger.complete_attempt(
+                "doc-1",
+                success=True,
+                state="COMPLETED",
+                exit_code="0:0",
+                ended_epoch=102,
+            )
+
+            self.assertEqual(recovered["attempt"]["outcome"], "recovered_success")
+            self.assertEqual(late, recovered)
+
     def test_incomplete_partial_output_is_archived_not_deleted(self) -> None:
         with test_directory() as root:
             ledger = self.make_ledger(root)

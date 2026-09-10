@@ -469,6 +469,17 @@ class CpuAttemptLedger:
             document = read_json(self.document_path(document_id))
             active_path = Path(str(document.get("active_attempt", "")))
             if not active_path.is_file():
+                if success and document.get("terminal") and document.get("status") == "success":
+                    attempt_number = int(document.get("attempt_count", 0))
+                    completed_path = (
+                        self.root / "attempts" / document_id /
+                        f"attempt-{attempt_number:04d}.json"
+                    )
+                    if completed_path.is_file():
+                        return {
+                            "attempt": read_json(completed_path),
+                            "document": document,
+                        }
                 raise RuntimeError(f"No active attempt for document: {document_id}")
             attempt = read_json(active_path)
             cause = None if success else (

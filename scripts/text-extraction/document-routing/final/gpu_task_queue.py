@@ -950,9 +950,6 @@ class GpuTaskQueue:
     ) -> dict[str, Any]:
         """Atomically commit, then expose one document's picture tasks."""
 
-        if self.production_complete_path.exists():
-            raise RuntimeError("CPU production is already marked complete")
-
         run_folder = self._validate_run_folder(
             run_folder, document_index, run_folder_list
         )
@@ -1065,6 +1062,8 @@ class GpuTaskQueue:
                 committed_publication = committed[1]
                 result_record = existing
             else:
+                if self.production_complete_path.exists():
+                    raise RuntimeError("CPU production is already marked complete")
                 # The complete task definition is durable before the producer
                 # record atomically commits it. Workers ignore publication files
                 # without that document-level success marker.
@@ -2990,6 +2989,11 @@ def worker_process(args: argparse.Namespace) -> int:
                                 )
                                 model_requests.append(photo_request)
                                 task_runtime["model_requests"] = model_requests
+                                summary = (
+                                    pipeline.normalize_granite_photo_description(
+                                        summary
+                                    )
+                                )
                                 pipeline.validate_service_generation(
                                     summary, photo_request
                                 )

@@ -558,6 +558,19 @@ def strip_markdown_code_fence(text: str | None) -> str | None:
     return "\n".join(lines).strip()
 
 
+def normalize_granite_photo_description(text: str) -> str:
+    """Remove Granite's optional photograph protocol wrapper lines."""
+
+    lines = text.strip().splitlines()
+    if (
+        len(lines) >= 2
+        and lines[0].strip() == "<start of description>"
+        and lines[-1].strip() == "<end of description>"
+    ):
+        lines = lines[1:-1]
+    return "\n".join(lines).strip()
+
+
 def normalize_text(value: Any) -> str:
     """Normalize text before comparing OCR labels and visible form content."""
 
@@ -806,6 +819,8 @@ def validate_service_generation(response: str, request: dict[str, Any]) -> None:
 def validate_photo_description(response: str) -> None:
     """Reject runaway or structured output from the photograph prompt."""
 
+    if not response.strip():
+        raise ValueError("Photograph description is empty")
     if len(response) > 2_000:
         raise ValueError("Photograph description exceeds 2000 characters")
     if re.search(
@@ -2631,6 +2646,10 @@ def process_granite_picture_task(
             picture_summary = timed_granite_request(
                 photograph_prompt(output_language)
             )
+            picture_summary = normalize_granite_photo_description(
+                picture_summary
+            )
+            validate_photo_description(picture_summary)
             chart_data = ""
 
     inference_seconds = time.perf_counter() - start_time
