@@ -55,6 +55,17 @@ def claim_until_empty(
 class GpuTaskQueueTests(unittest.TestCase):
     """Verify publication, atomic claims, leases, and terminal states."""
 
+    def test_model_workers_have_exclusive_task_ownership(self) -> None:
+        self.assertEqual(
+            QUEUE.allowed_task_types_for_model("chandra"), {"chandra_ocr"}
+        )
+        self.assertEqual(
+            QUEUE.allowed_task_types_for_model("granite"),
+            {"chart", "photograph"},
+        )
+        with self.assertRaises(ValueError):
+            QUEUE.allowed_task_types_for_model("unknown")
+
     def test_retryability_distinguishes_deterministic_failures(self) -> None:
         self.assertFalse(
             QUEUE.failure_is_retryable(

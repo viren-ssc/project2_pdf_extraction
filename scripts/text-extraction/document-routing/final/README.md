@@ -29,8 +29,9 @@ Validate the actual payload type
 PyMuPDF inspection
         ↓
 Docling layout, OCR, table, picture, and form processing
-        ↓
-Chandra for chart and photograph crops, page OCR, handwriting, and forms
+  ↓
+Chandra for page OCR, handwriting, and forms
+Granite Vision for chart and photograph crops
         ↓
 Deterministic finalization
         ↓
@@ -45,8 +46,9 @@ scripts/text-extraction/document-routing/final/pipeline.py
 
 The maintained scale entry point is
 `slurm/scale-experiment/submit_chandra_streaming_pipeline.sh`. It submits a
-CPU-only controller plus two independent one-A100 Chandra service jobs on
-gpsc7. Each allocated service loads the model once, attaches to the 25-PDF
+CPU-only controller plus one Chandra A100 service and one Granite A100 service
+on gpsc7. Chandra handles page OCR, while Granite handles chart and photograph
+crops. Each allocated service loads its model once, attaches to the 25-PDF
 preflight queue, waits while retaining its allocation, and then attaches to
 the 1,000-PDF queue only after the strict preflight gate passes. Historical
 Granite and reserved-allocation scripts remain in the repository for result
@@ -105,9 +107,9 @@ table
 
 chart
   → Docling detection and crop
-  → Chandra chart CSV and summary requests at scale
+  → Granite Vision chart CSV and summary requests at scale
 
-Chandra picture input boundary
+Granite Vision picture input boundary
   → chart and informative-photograph crops only
   → never the whole flattened form page merely because it is a form
 
@@ -1410,7 +1412,7 @@ compatibility.
 
 ### `picture_tasks.jsonl`
 
-The active typed picture queue. Persistent Chandra workers produce canonical
+The active typed picture queue. The persistent Granite worker produces canonical
 chart CSV, factual chart summaries, and grounded photograph descriptions.
 Logos and icons are recorded in the routing manifest but are not queued.
 
@@ -1845,7 +1847,7 @@ CSV → deterministic embedded HTML for Markdown
 ### Charts
 
 ```text
-Docling detection/crop → two persistent Chandra replicas at scale
+Docling detection/crop → one persistent Granite Vision service at scale
 ```
 
 ### Large batches
@@ -2070,10 +2072,9 @@ missing Chandra result preserves the Docling page, records
 Interactive PyMuPDF widget values remain authoritative, and Docling CSV remains
 authoritative for tables.
 
-Historical Granite comparison prompts use exact `<chart2csv>` and
-`<chart2summary>` user tags. Active Chandra picture prompts have separate
-versions and token ceilings. Prompt metadata is stored with each result. Chandra
-loads `PROMPT_MAPPING["ocr_layout"]` from the installed package unchanged and
+Active Granite picture prompts use exact `<chart2csv>` and `<chart2summary>`
+user tags with explicit versions and token ceilings. Prompt metadata is stored
+with each result. Chandra loads `PROMPT_MAPPING["ocr_layout"]` from the installed package unchanged and
 uses 200 DPI, native scale-to-fit metadata, temperature 0, top-p 0.1, a 12,384
 token ceiling, and no more than two retries.
 

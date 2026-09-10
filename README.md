@@ -156,34 +156,33 @@ Never use ground-truth text as extraction input. Preserve raw outputs before cle
 
 ## Large-scale active workflow
 
-The active multicluster workflow avoids scheduling one GPU job per PDF. It
-first seals and validates the requested inputs, including bounded recovery of
-PDF members from ZIP files. CPU extraction is distributed across GPSC5 through
-GPSC8. Each completed document publishes its Granite picture work, and its
-Chandra work only when enabled, into a shared durable queue. Persistent workers
-load a model once and process many tasks while later PDFs are still being
-extracted. Finalization is document-local, so a PDF with no GPU work does not
-wait for the global queue.
+The active workflow runs a strict 25-PDF preflight followed by the 1,000-PDF
+scale phase. It keeps exactly two persistent A100 jobs: slot 0 runs Chandra for
+page OCR and slot 1 runs Granite Vision for chart and photograph crops. Both
+services must pass model-specific artifact and provenance checks before scale
+work can start.
 
 ```bash
-PDF_ROOT=/path/to/pdfs \
-SOURCE_PDF_LIST=/path/to/pdf_list.txt \
-RUN_PREFIX=multicluster_run_name \
-REQUESTED_SAMPLE_SIZE=1000 \
-V100_WORKERS=2 \
-A100_WORKERS=4 \
-CHANDRA_ROUTING_MODE=shadow \
-bash slurm/scale-experiment/submit_multicluster_experiment.sh
+PREFLIGHT_PDF_LIST=/path/to/preflight-list.txt \
+PREFLIGHT_PDF_ROOT=/path/to/preflight-pdfs \
+SCALE_PDF_LIST=/path/to/scale-list.txt \
+SCALE_PDF_ROOT=/path/to/scale-pdfs \
+RUN_FAMILY=split_vision_run_name \
+bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```
 
-Use a new `RUN_PREFIX` for every experiment because sealed manifests, queues,
-and run folders are intentionally not overwritten. CPU attempts, GPU claims,
+Use a new `RUN_FAMILY` for every experiment because service sessions, sealed
+manifests, queues, and run folders are intentionally not overwritten. CPU attempts, GPU claims,
 and finalization claims have bounded retries and durable status records. Node
 failures rotate to another cluster, memory failures advance through configured
 memory tiers, and timeouts advance through configured walltime tiers. One
 terminal document failure does not block successful documents, but aggregate
 success remains false unless every recoverable document completes its required
 work.
+
+`submit_multicluster_experiment.sh` remains an internal phase submitter and a
+historical direct worker-pool entry point. Do not use it directly for the active
+split-service scale run.
 
 ## Current limitations
 

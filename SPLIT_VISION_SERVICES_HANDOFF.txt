@@ -1,0 +1,79 @@
+Split Vision Services Handoff
+Date: 2026-09-10
+Branch: split-chandra-granite-services
+
+Goal
+Use exactly two persistent A100 GPU jobs:
+1. Slot 0 runs Chandra vLLM and exclusively processes chandra_ocr tasks.
+2. Slot 1 runs Granite Vision vLLM and exclusively processes chart and photograph tasks.
+Also prevent the coordinator from hanging when completed finalization jobs disappear from squeue.
+
+Work completed
+- Updated gpu_task_queue.py so Chandra can claim only chandra_ocr and Granite can claim only chart and photograph.
+- Restored Granite chart and photograph prompts and added explicit prompt versions.
+- Updated the persistent service script to launch either Chandra or Granite according to its fixed slot.
+- Chandra uses the pinned local snapshot and canai-chandra-ocr2 environment.
+- Granite resolves its local cached snapshot offline and uses the canai-qwen3-vl environment.
+- Both services retain the existing dynamic loopback port, health sampling, inference probing, restart, and process cleanup hardening.
+- Updated service session records to require one Chandra model and one Granite model on two distinct GPUs.
+- Updated the strict preflight gate to validate Granite provenance for chart and photograph results and Chandra provenance for OCR results.
+- Updated controller submission so it creates one Chandra GPU job and one Granite GPU job.
+- Updated resource metadata and README documentation for the split service layout.
+- Fixed finalization accounting: an squeue "Invalid job id specified" response now falls through to sacct instead of being retried forever.
+- Added and updated tests for exclusive task ownership, model provenance, model IDs, service health, split launch configuration, and completed-job accounting.
+
+Files changed
+- scripts/text-extraction/document-routing/final/README.md
+- scripts/text-extraction/document-routing/final/gpu_task_queue.py
+- scripts/text-extraction/document-routing/final/pipeline.py
+- scripts/text-extraction/document-routing/final/preflight_gate.py
+- scripts/text-extraction/document-routing/final/service_session.py
+- scripts/text-extraction/document-routing/final/test_chandra_streaming_launch.py
+- scripts/text-extraction/document-routing/final/test_gpu_task_queue.py
+- scripts/text-extraction/document-routing/final/test_reserved_launch.py
+- slurm/scale-experiment/run_chandra_service.sh
+- slurm/scale-experiment/run_chandra_streaming_controller.sh
+- slurm/scale-experiment/run_multicluster_coordinator.sh
+- slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
+- slurm/scale-experiment/submit_multicluster_experiment.sh
+
+Validation completed
+- 31 focused tests passed, covering service launch, health, preflight, Chandra worker behavior, exclusive model routing, reserved-launch compatibility, and finalization accounting.
+- python -m compileall -q scripts experiments/tesseract-hybrid/scripts passed.
+- All quoted embedded Python heredocs in the changed SLURM scripts compiled successfully.
+- git diff --check passed.
+- No newly added em dash or en dash was found.
+
+Local environment limitations
+- bash -n could not run because the managed Windows sandbox returns E_ACCESSDENIED when starting Bash. Run the commands below on HPC before committing or submitting.
+- Broad queue tests that use tempfile failed only because this Windows sandbox removes access after mkdir(mode=0o700). The focused tests themselves pass.
+- That broad test attempt left ignored directories named tmp* in the repository root. They are test artifacts. Deletion requires explicit user approval under repository instructions. Do not stage them.
+
+Next work after limits restore
+1. Fix one cosmetic indentation issue in run_chandra_streaming_controller.sh: the string on the line after abort_phase near line 556 should be indented one additional level. It is syntactically valid but should be cleaned up.
+2. Review the complete git diff one final time for stale Chandra-only wording and shell consistency.
+3. Re-run the focused 31-test command from the prior session.
+4. Re-run compileall and git diff --check.
+5. Obtain explicit approval, then remove only the ignored tmp* test directories created in the repository root.
+6. Show the exact staging list and proposed commit message to the user. Suggested commit message: Split persistent vision services by model
+7. Commit only after explicit user approval. Do not push.
+8. Before any later push, run the mandatory code_quality_reviewer subagent, resolve all critical or high findings, show its report, and obtain separate push approval.
+
+HPC checks after the commit is pulled
+Run from the repository root:
+
+source "$HOME/shared_cache_env.sh"
+bash -n slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
+bash -n slurm/scale-experiment/run_chandra_streaming_controller.sh
+bash -n slurm/scale-experiment/run_chandra_service.sh
+bash -n slurm/scale-experiment/submit_multicluster_experiment.sh
+bash -n slurm/scale-experiment/run_multicluster_coordinator.sh
+python3 -m compileall -q scripts/text-extraction/document-routing/final
+
+Before submitting, verify the Granite environment and cached model:
+
+test -x /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl/bin/python
+/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl/bin/python -c 'from huggingface_hub import snapshot_download; print(snapshot_download("ibm-granite/granite-vision-4.1-4b", local_files_only=True))'
+
+Important operational note
+The strict 25-PDF preflight will reject any terminal GPU failure, so the 1,000-PDF scale phase cannot start unless Chandra OCR, Granite charts, and Granite photographs all produce valid artifacts. This is intentional protection against another expensive failed scale submission.

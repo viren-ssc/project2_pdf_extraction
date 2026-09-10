@@ -90,27 +90,28 @@ printf '%s\n' "$INVALID_PDF_NAME" \
   >> "$MANIFEST_ROOT/picture_scale_100_v2_records.txt"
 ```
 
-Submit with a new prefix. The submitter audits every source by content, safely
-recovers all valid PDF members from ZIP containers, distributes the unique
-recoverable PDFs round-robin across GPSC5 through GPSC8, and starts a GPSC5
-coordinator:
+The active submission path requires separate preflight and scale manifests and
+source roots. It starts one persistent Chandra A100 service and one persistent
+Granite Vision A100 service, runs the strict 25-PDF preflight, and submits scale
+work only after both services pass the gate:
 
 ```bash
-PROJECT2_STORAGE_ROOT="/gpfs/fs7/ssc/ssc_dsai/.cache" \
-SOURCE_PDF_LIST="$MANIFEST_ROOT/picture_scale_100_v2_records.txt" \
-RUN_PREFIX="multicluster_100_v1_20260820" \
-bash slurm/scale-experiment/submit_multicluster_experiment.sh
+PREFLIGHT_PDF_LIST=/path/to/preflight-list.txt \
+PREFLIGHT_PDF_ROOT=/path/to/preflight-pdfs \
+SCALE_PDF_LIST=/path/to/scale-list.txt \
+SCALE_PDF_ROOT=/path/to/scale-pdfs \
+RUN_FAMILY=split_vision_run_name \
+bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```
 
 Cross-cluster SLURM dependencies are not assumed. CPU, GPU, and finalization
-workers coordinate through atomic files under the experiment root. The
-coordinator submits persistent Granite worker pools to GPSC5 V100 and GPSC7
-A100 as soon as it starts. Each CPU task publishes its Docling picture tasks
-into one shared queue immediately after that document finishes extraction.
-GPU workers claim available tasks while later CPU tasks continue running, so
-the CPU stage is no longer a barrier before Granite processing.
+workers coordinate through atomic files under the experiment root. Each CPU
+task publishes its model-routed work into one shared queue immediately after
+that document finishes extraction. GPU services claim only their owned task
+types while later CPU tasks continue running.
 
-The default pool and queue settings can be changed for a new experiment:
+The direct `submit_multicluster_experiment.sh` worker-pool interface below is
+historical and should not be used for the active split-service run:
 
 ```bash
 V100_WORKERS=2 \

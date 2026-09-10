@@ -281,12 +281,39 @@ settle_recorded_jobs() {
         do
             assert_coordinator_ownership
             heartbeat_coordinator_lease
-            if ! queue_output="$(squeue -h -M "$cluster" -j "$job_id")"; then
-                echo "Could not confirm job state: $job_id on $cluster" >&2
-                return 1
+            if ! queue_output="$(squeue -h -M "$cluster" -j "$job_id" 2>&1)"; then
+                if [[ "$queue_output" == *"Invalid job id specified"* ]]; then
+                    queue_output=""
+                else
+                    echo "Could not confirm job state: $job_id on $cluster: $queue_output" >&2
+                    return 1
+                fi
             fi
 
-            [[ -n "$queue_output" ]] || break
+            if [[ -z "$queue_output" ]]; then
+                if ! accounting="$(sacct -M "$cluster" -X -j "$job_id" \
+                    -n -P -o State 2>&1)"; then
+                    echo "Could not confirm job accounting: $job_id on $cluster: $accounting" >&2
+                    return 1
+                fi
+                if python3 - "$accounting" <<'PY'
+import sys
+
+terminal = {
+    "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY",
+    "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE", "REVOKED",
+}
+states = [
+    line.split("|", 1)[0].split("+", 1)[0].split()[0]
+    for line in sys.argv[1].splitlines()
+    if line.split("|", 1)[0].split()
+]
+raise SystemExit(0 if states and all(state in terminal for state in states) else 1)
+PY
+                then
+                    break
+                fi
+            fi
 
             if (( $(date +%s) >= settle_deadline )); then
                 echo "Job did not settle before the coordinator buffer ended: " \
@@ -440,7 +467,7 @@ fi
 if (( EXTERNAL_CHANDRA_SERVICES == 1 )); then
     SERVICE_SESSION_ROOT="${SERVICE_SESSION_ROOT:?SERVICE_SESSION_ROOT was not supplied}"
     GPU_POOL_SUBMISSIONS=1
-    printf 'chandra_services\tgpsc7\ta100\texternal\t2\t%s\tsuccess\t\n' \
+    printf 'vision_services\tgpsc7\ta100\texternal\t2\t%s\tsuccess\t\n' \
         "$(date +%s)" >> "$GPU_SUBMISSION_REPORT"
 fi
 chmod 0600 "$GPU_SUBMISSION_REPORT"
@@ -534,9 +561,15 @@ release_finished_finalization_submissions() {
             continue
         fi
 
-        if ! queue_output="$(squeue -h -r -M "$cluster" -j "$job_id")"; then
-            echo "Could not inspect finalization job $job_id on $cluster." >&2
-            continue
+        if ! queue_output="$(squeue -h -r -M "$cluster" -j "$job_id" 2>&1)"; then
+            if [[ "$queue_output" == *"Invalid job id specified"* ]]; then
+                # A completed job can disappear from squeue before sacct has
+                # settled. Treat that response as absent and consult accounting.
+                queue_output=""
+            else
+                echo "Could not inspect finalization job $job_id on $cluster: $queue_output" >&2
+                continue
+            fi
         fi
 
         [[ -z "$queue_output" ]] || continue
@@ -552,7 +585,7 @@ for line in text.splitlines():
     if len(fields) < 2 or "." in fields[0] or "_" not in fields[0]:
         continue
     raw_parent, index = fields[0].rsplit("_", 1)
-    state = fields[1].split("+", 1)[0]
+    state = fields[1].split("+", 1)[0].split()[0]
     if raw_parent == parent and index.isdigit() and state in terminal:
         seen.add(int(index))
 raise SystemExit(0 if seen == set(range(expected_count)) else 1)
@@ -1209,7 +1242,16 @@ do
             --queue-root "$GPU_QUEUE_ROOT" --reason queue_complete > /dev/null
 
         if (( EXTERNAL_CHANDRA_SERVICES == 1 )); then
-            GPU_WORKERS_STOPPED=1
+            if (( NUM_PDFS == 25 )); then
+                touch "$SERVICE_SESSION_ROOT/scale-fence"
+                if python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py" \
+                    verify-preflight-detached --root "$SERVICE_SESSION_ROOT" \
+                    2>/dev/null; then
+                    GPU_WORKERS_STOPPED=1
+                fi
+            else
+                GPU_WORKERS_STOPPED=1
+            fi
         elif (( RESERVED_MODE == 1 )); then
             if [[ -f "$SERVICE_SESSION_ROOT/supervisor.success" ]]; then
                 if wait "$RESERVED_SUPERVISOR_PID"; then
@@ -1282,11 +1324,6 @@ chmod 0400 "$FINAL_FAILURE_REPORT"
 write_summary
 
 if (( EXTERNAL_CHANDRA_SERVICES == 1 && NUM_PDFS == 25 )); then
-    for slot in 0 1; do
-        [[ -f "$SERVICE_SESSION_ROOT/detached/slot-$slot-generation-0001.json" ]] || {
-            echo "Chandra slot $slot did not detach from preflight." >&2; exit 1;
-        }
-    done
     python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" create \
         --experiment-root "$EXPERIMENT_ROOT" \
         --artifact "$EXPERIMENT_ROOT/preflight_success.json" \

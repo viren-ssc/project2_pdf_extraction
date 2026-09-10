@@ -660,11 +660,17 @@ def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
         "labels or infer missing information."
     )
     return (
-        {"system": csv_system, "user": "<chart2csv>", "max_tokens": 1024},
+        {
+            "system": csv_system,
+            "user": "<chart2csv>",
+            "max_tokens": 1024,
+            "prompt_version": "granite-chart-csv-1",
+        },
         {
             "system": summary_system,
             "user": "<chart2summary>",
             "max_tokens": 256,
+            "prompt_version": "granite-chart-summary-1",
         },
     )
 
@@ -686,6 +692,7 @@ def photograph_prompt(language: str) -> dict[str, Any]:
         ),
         "user": "Describe the photograph.",
         "max_tokens": 192,
+        "prompt_version": "granite-photograph-1",
     }
 
 
@@ -784,27 +791,27 @@ def validate_service_generation(response: str, request: dict[str, Any]) -> None:
 
     if request.get("finish_reason") not in {"stop", "eos_token"}:
         raise ValueError(
-            "Chandra generation may be truncated: "
+            "Vision service generation may be truncated: "
             f"{request.get('finish_reason') or 'unknown'}"
         )
     normalized = [line.strip() for line in response.splitlines() if line.strip()]
     if not normalized:
-        raise ValueError("Chandra response is empty")
+        raise ValueError("Vision service response is empty")
     if refusal_detected(response):
-        raise ValueError("Chandra response is a refusal")
+        raise ValueError("Vision service response is a refusal")
     if len(normalized) >= 8 and max(Counter(normalized).values()) >= 6:
-        raise ValueError("Chandra response contains pathological repetition")
+        raise ValueError("Vision service response contains pathological repetition")
 
 
 def validate_photo_description(response: str) -> None:
     """Reject runaway or structured output from the photograph prompt."""
 
     if len(response) > 2_000:
-        raise ValueError("Chandra photograph description exceeds 2000 characters")
+        raise ValueError("Photograph description exceeds 2000 characters")
     if re.search(
         r"```|</?[A-Za-z][^>]*>|^\s*(?:#|[-*]\s)", response, re.MULTILINE
     ):
-        raise ValueError("Chandra photograph description is not plain text")
+        raise ValueError("Photograph description is not plain text")
 
 
 def localize_generic_csv_headers(csv_text: str, language: str) -> str:

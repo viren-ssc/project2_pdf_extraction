@@ -2667,6 +2667,16 @@ class LeaseHeartbeat:
         self.thread.join(timeout=max(2, self.interval + 1))
 
 
+def allowed_task_types_for_model(model_kind: str) -> set[str]:
+    """Return the task types exclusively owned by one vision model."""
+
+    if model_kind == "chandra":
+        return {"chandra_ocr"}
+    if model_kind == "granite":
+        return {"chart", "photograph"}
+    raise ValueError(f"Unsupported model kind: {model_kind}")
+
+
 def worker_process(args: argparse.Namespace) -> int:
     """Run one persistent GPU allocation until its queue work is done."""
 
@@ -2781,11 +2791,7 @@ def worker_process(args: argparse.Namespace) -> int:
                 args.worker_id,
                 now_epoch,
                 recover_before_claim=False,
-                allowed_task_types=(
-                    {"chart", "photograph", "chandra_ocr"}
-                    if model_kind == "chandra"
-                    else {"chart", "photograph"}
-                ),
+                allowed_task_types=allowed_task_types_for_model(model_kind),
                 model_kind=model_kind,
                 model_id=args.model_id,
             )
@@ -2894,9 +2900,9 @@ def worker_process(args: argparse.Namespace) -> int:
                             str(metadata.get("parsed_markdown") or ""),
                         )
                     else:
-                        if model_kind != "chandra":
+                        if model_kind != "granite":
                             raise ValueError(
-                                "Active picture tasks require a Chandra service"
+                                "Active picture tasks require a Granite service"
                             )
                         validated = pipeline.validate_granite_task(
                             task, {source_run}
@@ -2930,9 +2936,7 @@ def worker_process(args: argparse.Namespace) -> int:
                             model_requests: list[dict[str, Any]] = []
                             if worker_task["task_type"] == "chart":
                                 csv_prompt, summary_prompt = (
-                                    pipeline.chandra_picture_prompts(
-                                        "chart", language
-                                    )
+                                    pipeline.chart_prompts(language)
                                 )
                                 chart_response, chart_request = (
                                     pipeline.granite_service_request_record(
@@ -2977,9 +2981,7 @@ def worker_process(args: argparse.Namespace) -> int:
                                     "chart_summary": summary_prompt,
                                 }
                             else:
-                                photo_prompt = pipeline.chandra_picture_prompts(
-                                    "photograph", language
-                                )[0]
+                                photo_prompt = pipeline.photograph_prompt(language)
                                 summary, photo_request = pipeline.granite_service_request_record(
                                     model_endpoint,
                                     args.model_id,
@@ -3039,11 +3041,17 @@ def worker_process(args: argparse.Namespace) -> int:
                             "docling_picture_provenance": task_manifest.get(
                                 "docling_picture_provenance", {}
                             ),
+                            "task_type": task["task_type"],
                             "cluster": args.cluster,
                             "gpu_target": args.gpu_target,
                             "slurm_job_id": args.slurm_job_id,
                             "slurm_array_task_id": args.slurm_array_task_id,
                             "worker_id": args.worker_id,
+                            "model_kind": model_kind,
+                            "model_id": args.model_id,
+                            "service_identity": getattr(
+                                args, "service_identity", None
+                            ),
                             "attempt": claim.attempt,
                             "claimed_epoch": claim.claimed_epoch,
                             "completed_epoch": epoch_now(),

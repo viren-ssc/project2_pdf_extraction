@@ -10,6 +10,8 @@ PREFLIGHT_PDF_ROOT="${PREFLIGHT_PDF_ROOT:?Set PREFLIGHT_PDF_ROOT to the prefligh
 SCALE_PDF_ROOT="${SCALE_PDF_ROOT:?Set SCALE_PDF_ROOT to the scale PDF directory}"
 RUN_FAMILY="${RUN_FAMILY:-chandra_streaming_$(date +%Y%m%d_%H%M%S)}"
 PROJECT2_STATE_ROOT="${PROJECT2_STATE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/project2-scale-manifests}"
+CHANDRA_MODEL_ID="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
+GRANITE_MODEL_ID="${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}"
 
 [[ "$RUN_FAMILY" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || {
     echo "RUN_FAMILY contains unsafe characters" >&2; exit 2;
@@ -29,7 +31,8 @@ session_root="$PROJECT2_STATE_ROOT/service-sessions/$RUN_FAMILY"
 for export_value in "$PROJECT_ROOT" "$PROJECT2_STATE_ROOT" \
     "$PREFLIGHT_PDF_LIST" "$SCALE_PDF_LIST" \
     "$PREFLIGHT_PDF_ROOT" "$SCALE_PDF_ROOT" "$RUN_FAMILY" \
-    "$session_root" "$project_commit" "$HOME" "$PATH"
+    "$session_root" "$project_commit" "$CHANDRA_MODEL_ID" \
+    "$GRANITE_MODEL_ID" "$HOME" "$PATH"
 do
     if [[ "$export_value" == *','* || "$export_value" == *$'\n'* ]]; then
         echo "SLURM export values cannot contain commas or newlines." >&2
@@ -39,7 +42,7 @@ done
 mkdir -m 700 -p "$PROJECT_ROOT/logs/scale-experiment"
 
 submission="$(sbatch --parsable --clusters=gpsc5 \
-    --export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_STATE_ROOT=$PROJECT2_STATE_ROOT,PREFLIGHT_PDF_LIST=$PREFLIGHT_PDF_LIST,SCALE_PDF_LIST=$SCALE_PDF_LIST,PREFLIGHT_PDF_ROOT=$PREFLIGHT_PDF_ROOT,SCALE_PDF_ROOT=$SCALE_PDF_ROOT,RUN_FAMILY=$RUN_FAMILY,SERVICE_SESSION_ROOT=$session_root,EXPECTED_PROJECT_COMMIT=$project_commit,HOME=$HOME,PATH=$PATH" \
+    --export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_STATE_ROOT=$PROJECT2_STATE_ROOT,PREFLIGHT_PDF_LIST=$PREFLIGHT_PDF_LIST,SCALE_PDF_LIST=$SCALE_PDF_LIST,PREFLIGHT_PDF_ROOT=$PREFLIGHT_PDF_ROOT,SCALE_PDF_ROOT=$SCALE_PDF_ROOT,RUN_FAMILY=$RUN_FAMILY,SERVICE_SESSION_ROOT=$session_root,EXPECTED_PROJECT_COMMIT=$project_commit,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,HOME=$HOME,PATH=$PATH" \
     "$PROJECT_ROOT/slurm/scale-experiment/run_chandra_streaming_controller.sh")"
-echo "Chandra streaming controller: ${submission%%;*} on gpsc5"
+echo "Vision streaming controller: ${submission%%;*} on gpsc5"
 echo "Service session: $session_root"

@@ -176,6 +176,13 @@ def format_walltime(seconds: int) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
+def normalize_slurm_state(state: str | None) -> str:
+    """Return Slurm's stable leading state without suffixes or cancellation IDs."""
+
+    normalized = str(state or "").upper().split("+", 1)[0].split()
+    return normalized[0] if normalized else ""
+
+
 def classify_failure(
     state: str | None,
     exit_code: str | int | None,
@@ -183,7 +190,7 @@ def classify_failure(
 ) -> str:
     """Classify one allocation using scheduler state before error text."""
 
-    normalized_state = str(state or "").upper().split("+")[0]
+    normalized_state = normalize_slurm_state(state)
     text = error_text.casefold()
     exit_text = str(exit_code or "")
 
@@ -655,7 +662,9 @@ class CpuAttemptLedger:
             if str(record.get("JobID") or "") in active_job_ids:
                 skipped += 1
                 continue
-            state = str(record.get("State") or record.get("state") or "").split("+")[0]
+            state = normalize_slurm_state(
+                record.get("State") or record.get("state")
+            )
             if state not in terminal_states:
                 skipped += 1
                 continue

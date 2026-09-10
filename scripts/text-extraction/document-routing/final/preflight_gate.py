@@ -15,7 +15,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from service_session import SLOTS, validate_live_services
+from service_session import (
+    SLOTS,
+    canonical_service,
+    validate_detached_services,
+    validate_live_services,
+)
 
 
 def refusal_detected(text: str) -> bool:
@@ -77,17 +82,41 @@ def launch_profile_fingerprint(configuration: dict[str, Any]) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
-def validate_task_artifact(record: dict[str, Any], model_id: str) -> None:
-    """Recheck each published Chandra result at the launch gate."""
+def validate_task_artifact(
+    record: dict[str, Any], service: dict[str, Any]
+) -> None:
+    """Recheck each published vision-model result at the launch gate."""
 
     output = Path(str(record.get("output_folder", "")))
     task_type = record.get("task_type")
+    model_kind = "chandra" if task_type == "chandra_ocr" else "granite"
+    expected_identity = (
+        f"{service.get('job_id')}:{service.get('slot')}:"
+        f"{service.get('generation')}:{model_kind}:{service.get('gpu_uuid')}"
+    )
+    expected_provenance = {
+        "task_type": task_type,
+        "model_kind": model_kind,
+        "model_id": service.get("model_id"),
+        "slurm_job_id": str(service.get("job_id")),
+        "service_identity": expected_identity,
+    }
+    if service.get("model_kind") != model_kind:
+        raise ValueError(f"Unexpected service ownership for {task_type}: {output}")
+    for key, expected_value in expected_provenance.items():
+        if record.get(key) != expected_value:
+            raise ValueError(
+                f"Unexpected terminal {key} provenance for {task_type}: {output}"
+            )
     metadata_name = "result.json" if task_type == "chandra_ocr" else "granite_metadata.json"
     metadata = read_object(output / metadata_name)
     if metadata.get("status") != "success":
         raise ValueError(f"Unsuccessful {task_type} metadata: {output}")
-    if metadata.get("model_id") != model_id:
-        raise ValueError(f"Unexpected model provenance for {task_type}: {output}")
+    for key, expected_value in expected_provenance.items():
+        if metadata.get(key) != expected_value:
+            raise ValueError(
+                f"Unexpected metadata {key} provenance for {task_type}: {output}"
+            )
     if task_type == "chart":
         with (output / "chart_data.csv").open(encoding="utf-8") as csv_file:
             rows = list(csv.reader(csv_file, strict=True))
@@ -105,7 +134,7 @@ def validate_task_artifact(record: dict[str, Any], model_id: str) -> None:
         if refusal_detected(summary):
             raise ValueError(f"Chart summary is a refusal: {output}")
         if set(metadata.get("prompt_versions", [])) != {
-            "chandra-chart-csv-2", "chandra-chart-summary-1"
+            "granite-chart-csv-1", "granite-chart-summary-1"
         }:
             raise ValueError(f"Chart prompt versions differ: {output}")
     elif task_type == "photograph":
@@ -115,7 +144,7 @@ def validate_task_artifact(record: dict[str, Any], model_id: str) -> None:
         if refusal_detected(description):
             raise ValueError(f"Photograph description is a refusal: {output}")
         validate_photo_description(description, output)
-        if metadata.get("prompt_versions") != ["chandra-photograph-2"]:
+        if metadata.get("prompt_versions") != ["granite-photograph-1"]:
             raise ValueError(f"Photograph prompt version differs: {output}")
     elif task_type == "chandra_ocr":
         parsed_markdown = str(metadata.get("parsed_markdown") or "").strip()
@@ -151,7 +180,18 @@ def create_artifact(
     ):
         raise ValueError("Preflight requires exactly 25 successful PDFs")
     session = read_object(service_session_root / "session.json")
-    model_id = str(session.get("model_id") or "")
+    model_ids = {
+        str(key): str(value)
+        for key, value in dict(session.get("models", {})).items()
+    }
+    if set(model_ids) != {"chandra", "granite"} or not all(model_ids.values()):
+        raise ValueError("Service session does not define both vision models")
+    services = validate_live_services(service_session_root)
+    if session.get("project_commit") != project_commit:
+        raise ValueError("Service session uses a different project commit")
+    services_by_model = {
+        str(item.get("model_kind")): item for item in services
+    }
     queue_root = experiment_root / "gpu-queue"
     terminals = [
         read_object(path)
@@ -160,18 +200,17 @@ def create_artifact(
     if any(record.get("status") != "success" for record in terminals):
         raise ValueError("Preflight contains terminal GPU failures")
     for terminal in terminals:
-        validate_task_artifact(terminal, model_id)
+        task_type = terminal.get("task_type")
+        model_kind = "chandra" if task_type == "chandra_ocr" else "granite"
+        validate_task_artifact(terminal, services_by_model[model_kind])
     successful_types = {str(record.get("task_type")) for record in terminals}
     if not {"chart", "photograph", "chandra_ocr"}.issubset(successful_types):
-        raise ValueError("Preflight did not exercise every Chandra task type")
+        raise ValueError("Preflight did not exercise every vision task type")
     if any(queue_root.glob("batches/batch-*/pending/*.pending")):
         raise ValueError("Preflight has pending GPU tasks")
     if any(queue_root.glob("batches/batch-*/claims/*.claim")):
         raise ValueError("Preflight has active GPU claims")
 
-    services = validate_live_services(service_session_root)
-    if session.get("project_commit") != project_commit:
-        raise ValueError("Service session uses a different project commit")
     identities = {
         f"{item.get('job_id')}:{item.get('slot')}:{item.get('generation')}"
         for item in services
@@ -180,8 +219,17 @@ def create_artifact(
         raise ValueError("Preflight requires two distinct validated services")
     if len({item.get("gpu_uuid") for item in services}) != len(SLOTS):
         raise ValueError("Preflight requires two distinct GPU UUIDs")
-    if {item.get("model_id") for item in services} != {session.get("model_id")}:
-        raise ValueError("Accepted services use an unexpected model")
+    accepted_models = {
+        str(item.get("model_kind")): str(item.get("model_id"))
+        for item in services
+    }
+    if accepted_models != model_ids:
+        raise ValueError("Accepted services use unexpected vision models")
+    canonical_services = [
+        canonical_service(item)
+        for item in sorted(services, key=lambda item: int(item["slot"]))
+    ]
+    validate_detached_services(service_session_root, canonical_services, 1)
 
     value = {
         "schema_version": "chandra-streaming-preflight-1.0",
@@ -193,17 +241,7 @@ def create_artifact(
         "successful_task_types": sorted(successful_types),
         "service_identities": sorted(identities),
         "gpu_uuids": sorted(item["gpu_uuid"] for item in services),
-        "services": [
-            {
-                "slot": int(item["slot"]),
-                "identity": (
-                    f"{item.get('job_id')}:{item.get('slot')}:"
-                    f"{item.get('generation')}"
-                ),
-                "gpu_uuid": item["gpu_uuid"],
-            }
-            for item in sorted(services, key=lambda item: int(item["slot"]))
-        ],
+        "services": canonical_services,
         "launch_profile_sha256": launch_profile_fingerprint(
             summary.get("requested_resources", {})
         ),
@@ -246,7 +284,7 @@ def verify_artifact(
             raise ValueError(f"Preflight artifact mismatch for {key}")
     task_types = set(value.get("successful_task_types", []))
     if not {"chart", "photograph", "chandra_ocr"}.issubset(task_types):
-        raise ValueError("Preflight artifact lacks a Chandra task type")
+        raise ValueError("Preflight artifact lacks a vision task type")
     if len(set(value.get("service_identities", []))) != len(SLOTS):
         raise ValueError("Preflight artifact lacks two service identities")
     services = validate_live_services(service_session_root)
@@ -254,17 +292,7 @@ def verify_artifact(
         f"{item.get('job_id')}:{item.get('slot')}:{item.get('generation')}"
         for item in services
     }
-    canonical_services = [
-        {
-            "slot": int(item["slot"]),
-            "identity": (
-                f"{item.get('job_id')}:{item.get('slot')}:"
-                f"{item.get('generation')}"
-            ),
-            "gpu_uuid": item["gpu_uuid"],
-        }
-        for item in services
-    ]
+    canonical_services = [canonical_service(item) for item in services]
     if value.get("services") != canonical_services:
         raise ValueError("Preflight canonical service records are inconsistent")
     if current_identities != set(value.get("service_identities", [])):

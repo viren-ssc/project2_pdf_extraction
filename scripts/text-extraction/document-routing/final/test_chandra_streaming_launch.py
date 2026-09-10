@@ -1,10 +1,11 @@
-"""Static checks for the independently scheduled Chandra service pool."""
+"""Checks for the independently scheduled split vision service pool."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import shutil
+import subprocess
 import sys
 import unittest
 import uuid
@@ -43,8 +44,40 @@ def test_directory():
 
 
 class ChandraStreamingLaunchTests(unittest.TestCase):
-    def test_preflight_accepts_v2_picture_artifacts(self) -> None:
+    def test_session_records_one_service_for_each_model(self) -> None:
         with test_directory() as root:
+            SESSION.initialize(root, "chandra-id", "granite-id", "commit")
+            session = json.loads((root / "session.json").read_text())
+            self.assertEqual(
+                session["models"],
+                {"chandra": "chandra-id", "granite": "granite-id"},
+            )
+            self.assertEqual(
+                [item["model_kind"] for item in session["slots"]],
+                ["chandra", "granite"],
+            )
+
+    def test_preflight_accepts_granite_picture_artifacts(self) -> None:
+        with test_directory() as root:
+            service = {
+                "job_id": "101",
+                "slot": 1,
+                "generation": 1,
+                "gpu_uuid": "gpu-granite",
+                "model_kind": "granite",
+                "model_id": "granite",
+            }
+            service_identity = "101:1:1:granite:gpu-granite"
+
+            def provenance(task_type: str) -> dict[str, str]:
+                return {
+                    "task_type": task_type,
+                    "model_kind": "granite",
+                    "model_id": "granite",
+                    "slurm_job_id": "101",
+                    "service_identity": service_identity,
+                }
+
             chart = root / "chart"
             chart.mkdir()
             (chart / "chart_data.csv").write_text(
@@ -55,14 +88,17 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             )
             (chart / "granite_metadata.json").write_text(json.dumps({
                 "status": "success",
-                "model_id": "chandra",
+                **provenance("chart"),
                 "prompt_versions": [
-                    "chandra-chart-csv-2", "chandra-chart-summary-1"
+                    "granite-chart-csv-1", "granite-chart-summary-1"
                 ],
             }), encoding="utf-8")
             PREFLIGHT.validate_task_artifact(
-                {"task_type": "chart", "output_folder": str(chart)},
-                "chandra",
+                {
+                    **provenance("chart"),
+                    "output_folder": str(chart),
+                },
+                service,
             )
 
             photo = root / "photo"
@@ -72,21 +108,27 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             )
             (photo / "granite_metadata.json").write_text(json.dumps({
                 "status": "success",
-                "model_id": "chandra",
-                "prompt_versions": ["chandra-photograph-2"],
+                **provenance("photograph"),
+                "prompt_versions": ["granite-photograph-1"],
             }), encoding="utf-8")
-            record = {"task_type": "photograph", "output_folder": str(photo)}
-            PREFLIGHT.validate_task_artifact(record, "chandra")
+            record = {
+                **provenance("photograph"),
+                "output_folder": str(photo),
+            }
+            PREFLIGHT.validate_task_artifact(record, service)
+            forged = {**record, "service_identity": "forged"}
+            with self.assertRaisesRegex(ValueError, "terminal service_identity"):
+                PREFLIGHT.validate_task_artifact(forged, service)
             (photo / "picture_summary.txt").write_text(
                 "<p>A person stands beside a sign.</p>\n", encoding="utf-8"
             )
             with self.assertRaisesRegex(ValueError, "plain text"):
-                PREFLIGHT.validate_task_artifact(record, "chandra")
+                PREFLIGHT.validate_task_artifact(record, service)
             (photo / "picture_summary.txt").write_text(
                 "x" * 2_001, encoding="utf-8"
             )
             with self.assertRaisesRegex(ValueError, "exceeds"):
-                PREFLIGHT.validate_task_artifact(record, "chandra")
+                PREFLIGHT.validate_task_artifact(record, service)
 
     def test_two_scalar_services_and_no_parent_gpu_allocation(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
@@ -99,6 +141,11 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn("#SBATCH --cpus-per-task=8", service)
         self.assertIn("#SBATCH --mem=64G", service)
         self.assertEqual(SESSION.SLOTS, (0, 1))
+        self.assertEqual(
+            SESSION.SLOT_MODEL_KINDS, {0: "chandra", 1: "granite"}
+        )
+        self.assertIn("service_model_kinds=(chandra granite)", controller)
+        self.assertIn("SERVICE_MODEL_KIND=$service_model_kind", controller)
         self.assertIn('port="$(select_service_port)"', service)
         self.assertNotIn("port=$((8000 + SERVICE_SLOT))", service)
         self.assertIn('"SLURM_JOB_ID"', service)
@@ -122,11 +169,13 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             "\"max_pixels\": 6291456}'",
             service,
         )
-        self.assertIn('"max_num_seqs": 2', submitter)
-        self.assertIn('"max_num_batched_tokens": 4096', submitter)
-        self.assertIn('"multimodal_pixel_bounds"', submitter)
         self.assertIn(
-            "chandra_services\\tgpsc7\\ta100\\texternal\\t2", coordinator
+            '"max_num_seqs": {"chandra": 2, "granite": 2}', submitter
+        )
+        self.assertIn('"chandra_max_num_batched_tokens": 4096', submitter)
+        self.assertIn('"chandra_multimodal_pixel_bounds"', submitter)
+        self.assertIn(
+            "vision_services\\tgpsc7\\ta100\\texternal\\t2", coordinator
         )
         self.assertNotIn(
             "chandra_services\\tgpsc7\\ta100\\texternal\\t4", coordinator
@@ -187,7 +236,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('python3 "$session_tool" init', controller)
         self.assertIn('sbatch --parsable --clusters=gpsc7', controller)
         self.assertIn("service_submission_reservations.tsv", controller)
-        service_reservation = "printf 'chandra_service\\tgpsc7\\t%s\\tsubmitting\\t-\\n'"
+        service_reservation = "printf 'vision_service\\tgpsc7\\t%s\\tsubmitting\\t-\\n'"
         self.assertLess(
             controller.index(service_reservation),
             controller.index('sbatch --parsable --clusters=gpsc7'),
@@ -249,6 +298,16 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         granite_csv, granite_summary = PIPELINE.chart_prompts("en")
         self.assertEqual(granite_csv["user"], "<chart2csv>")
         self.assertEqual(granite_summary["user"], "<chart2summary>")
+        self.assertEqual(
+            granite_csv["prompt_version"], "granite-chart-csv-1"
+        )
+        self.assertEqual(
+            granite_summary["prompt_version"], "granite-chart-summary-1"
+        )
+        self.assertEqual(
+            PIPELINE.photograph_prompt("en")["prompt_version"],
+            "granite-photograph-1",
+        )
         self.assertTrue(CHANDRA.form_structure_detected("Name:\nAddress:"))
         with self.assertRaisesRegex(ValueError, "truncated"):
             PIPELINE.validate_service_generation(
@@ -271,9 +330,94 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             restart_block.index('terminate_process "$worker_pid" 1 10'),
             restart_block.index("restart_server"),
         )
+        restart_function = service[
+            service.index("restart_server()") : service.index("server_healthy()")
+        ]
+        fence_condition = (
+            'if (( active_binding == 2 )) || '
+            '[[ -f "$SERVICE_SESSION_ROOT/scale-fence" ]]; then'
+        )
+        self.assertIn(fence_condition, restart_function)
+        self.assertLess(
+            restart_function.index(fence_condition),
+            restart_function.index('terminate_process "${server_pid:-}" 1 20'),
+        )
+        self.assertIn(
+            "outside the preflight generation fence", restart_function
+        )
         post_restart = restart_block[restart_block.index("restart_server"):]
         self.assertIn("inference_probe_failures=0", post_restart)
         self.assertIn("last_inference_probe_epoch=0", post_restart)
+        self.assertGreaterEqual(
+            service.count('[[ -f "$SERVICE_SESSION_ROOT/scale-fence" ]]'), 3
+        )
+
+    def test_preflight_detachment_matches_model_generation(self) -> None:
+        with test_directory() as root:
+            SESSION.initialize(root, "chandra-id", "granite-id", "commit")
+            expected = {
+                "slot": 0,
+                "identity": "101:0:3",
+                "gpu_uuid": "gpu-0",
+                "model_kind": "chandra",
+                "model_id": "chandra-id",
+            }
+            SESSION.record(root, "detached", 0, 3, {
+                "status": "detached",
+                "job_id": "101",
+                "gpu_uuid": "gpu-0",
+                "model_kind": "chandra",
+                "model_id": "chandra-id",
+                "binding_generation": 1,
+            })
+            SESSION.validate_detached_services(root, [expected], 1)
+            with self.assertRaisesRegex(ValueError, "queue binding"):
+                SESSION.validate_detached_services(root, [expected], 2)
+
+    def test_scale_fence_requires_current_service_acknowledgements(self) -> None:
+        with test_directory() as root:
+            SESSION.initialize(root, "chandra-id", "granite-id", "commit")
+            (root / "scale-fence").touch()
+            for slot, model_kind, model_id in (
+                (0, "chandra", "chandra-id"),
+                (1, "granite", "granite-id"),
+            ):
+                accepted = {
+                    "status": "accepted",
+                    "job_id": str(100 + slot),
+                    "gpu_uuid": f"gpu-{slot}",
+                    "port": 20_000 + slot,
+                    "server_pid": 200 + slot,
+                    "model_kind": model_kind,
+                    "model_id": model_id,
+                }
+                SESSION.record(root, "accepted", slot, 3, accepted)
+                SESSION.write_atomic(
+                    root / "health" / f"slot-{slot}.json",
+                    {
+                        "service_generation": 3,
+                        "sampled_epoch": 100,
+                        "vllm_metrics_ok": True,
+                        "port": 20_000 + slot,
+                        "server_pid": 200 + slot,
+                        "model_kind": model_kind,
+                    },
+                )
+                SESSION.record(root, "scale-fence-acks", slot, 3, {
+                    **accepted,
+                    "status": "fenced",
+                })
+
+            SESSION.validate_scale_fence(root, now_epoch=120)
+            acknowledgement = (
+                root / "scale-fence-acks" /
+                "slot-1-generation-0003.json"
+            )
+            value = SESSION.read_object(acknowledgement)
+            value["model_id"] = "stale-model"
+            SESSION.write_atomic(acknowledgement, value)
+            with self.assertRaisesRegex(ValueError, "stale provenance"):
+                SESSION.validate_scale_fence(root, now_epoch=120)
 
     def test_service_acceptance_exercises_task_side_chandra_imports(self) -> None:
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
@@ -298,6 +442,88 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertLess(
             service.index("from chandra.prompts import PROMPT_MAPPING"),
             service.index('setsid "$model_python" -m vllm.entrypoints.openai.api_server'),
+        )
+
+    def test_split_services_claim_only_their_owned_task_types(self) -> None:
+        service = (
+            ROOT / "slurm/scale-experiment/run_chandra_service.sh"
+        ).read_text()
+        queue = (FINAL / "gpu_task_queue.py").read_text()
+        controller = (
+            ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh"
+        ).read_text()
+        self.assertIn('expected_model_kind="chandra"', service)
+        self.assertIn(
+            '[[ "$SERVICE_SLOT" == "1" ]] && expected_model_kind="granite"',
+            service,
+        )
+        self.assertIn('GRANITE_PYTHON', service)
+        self.assertIn('ibm-granite/granite-vision-4.1-4b', service)
+        self.assertIn('--model-kind "$SERVICE_MODEL_KIND"', service)
+        self.assertIn('{"chandra_ocr"}', queue)
+        self.assertIn('return {"chart", "photograph"}', queue)
+        self.assertIn('if model_kind != "granite":', queue)
+        self.assertIn('pipeline.chart_prompts(language)', queue)
+        self.assertIn('pipeline.photograph_prompt(language)', queue)
+        self.assertIn('--chandra-model-id "$CHANDRA_MODEL_ID"', controller)
+        self.assertIn('--granite-model-id "$GRANITE_MODEL_ID"', controller)
+
+    def test_completed_finalization_jobs_fall_through_to_accounting(self) -> None:
+        coordinator = (
+            ROOT / "slurm/scale-experiment/run_multicluster_coordinator.sh"
+        ).read_text()
+        block = coordinator[
+            coordinator.index("release_finished_finalization_submissions()") :
+            coordinator.index("submit_chandra_pool()")
+        ]
+        self.assertIn('squeue -h -r -M "$cluster" -j "$job_id" 2>&1', block)
+        self.assertIn('"Invalid job id specified"', block)
+        self.assertIn('queue_output=""', block)
+        self.assertLess(block.index('queue_output=""'), block.index('sacct -M "$cluster"'))
+        settlement = coordinator[
+            coordinator.index("settle_recorded_jobs()") :
+            coordinator.index("write_summary()")
+        ]
+        self.assertIn('"Invalid job id specified"', settlement)
+        self.assertIn('sacct -M "$cluster" -X -j "$job_id"', settlement)
+        self.assertIn("all(state in terminal for state in states)", settlement)
+        parser_start = settlement.index("import sys")
+        parser_end = settlement.index("\nPY", parser_start)
+        parser = settlement[parser_start:parser_end]
+        for accounting in (
+            "CANCELLED by 1234|\n",
+            "OUT_OF_MEMORY|\nCOMPLETED+|\n",
+        ):
+            result = subprocess.run(
+                [sys.executable, "-c", parser, accounting], check=False
+            )
+            self.assertEqual(result.returncode, 0)
+        for accounting in ("", "COMPLETED|\nRUNNING|\n"):
+            result = subprocess.run(
+                [sys.executable, "-c", parser, accounting], check=False
+            )
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_preflight_coordinator_waits_for_exact_service_detachment(self) -> None:
+        coordinator = (
+            ROOT / "slurm/scale-experiment/run_multicluster_coordinator.sh"
+        ).read_text()
+        queue_complete = coordinator.index("--reason queue_complete")
+        completion = coordinator[
+            coordinator.rindex(
+                "if (( CPU_CLOSED == 1 && GPU_WORKERS_STOPPED == 0 ))",
+                0,
+                queue_complete,
+            ) : coordinator.index(
+                "python3 \"$FINALIZATION_QUEUE_SCRIPT\" reconcile",
+                queue_complete,
+            )
+        ]
+        self.assertIn('touch "$SERVICE_SESSION_ROOT/scale-fence"', completion)
+        self.assertIn("verify-preflight-detached", completion)
+        self.assertLess(
+            completion.index("verify-preflight-detached"),
+            completion.index("GPU_WORKERS_STOPPED=1"),
         )
 
     def test_cleanup_skips_unregistered_service_generation(self) -> None:
@@ -332,8 +558,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('[[ -f "$model_path/config.json" ]]', service)
         self.assertIn('--model "$model_path"', service)
         self.assertIn("VLLM_CACHE_ROOT", service)
-        self.assertIn('"model_revision": os.environ["CHANDRA_SERVICE_REVISION"]', service)
-        self.assertIn('"model_path": os.environ["CHANDRA_SERVICE_MODEL_PATH"]', service)
+        self.assertIn('"model_revision": os.environ["SERVICE_MODEL_REVISION"]', service)
+        self.assertIn('"model_path": os.environ["SERVICE_MODEL_PATH"]', service)
 
     def test_controller_fails_fast_when_external_service_dies(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
@@ -348,7 +574,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('if [[ -z "$state" ]]', service_failure_block)
         self.assertIn("service_status=$?", controller)
         self.assertIn("service_status == 2", controller)
-        self.assertIn("Chandra service accounting query failed", controller)
+        self.assertIn("Vision service accounting query failed", controller)
         submit_phase_block = controller[controller.index("submit_phase()"):]
         self.assertNotIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" env', submit_phase_block)
         self.assertIn('setsid bash "$submitter" &', submit_phase_block)
@@ -383,7 +609,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('reservation_status" == "accepted"', controller)
         self.assertIn('-M "$cluster" "$job" || query_failed=1', controller)
         self.assertIn("service queue binding failed", controller)
-        self.assertIn("a Chandra service stopped before scale binding", controller)
+        self.assertIn("a vision service stopped before scale binding", controller)
         self.assertNotIn("cancel_phase_jobs \"$experiment_root/job_ids.tsv\" \"$phase\" || true", controller)
 
     def test_scale_binding_has_strict_preflight_checks(self) -> None:
@@ -399,6 +625,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             "status": "accepted",
             "port": 20_001,
             "server_pid": 123,
+            "model_kind": "chandra",
         }
         healthy = {
             "service_generation": 2,
@@ -406,6 +633,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             "vllm_metrics_ok": True,
             "port": 20_001,
             "server_pid": 123,
+            "model_kind": "chandra",
         }
         self.assertTrue(SESSION.service_is_current(accepted, healthy, 150, False))
         self.assertFalse(SESSION.service_is_current(accepted, healthy, 161, False))
@@ -414,8 +642,53 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertFalse(SESSION.service_is_current(accepted, {**healthy, "port": 20_002}, 150, False))
         self.assertFalse(SESSION.service_is_current(accepted, {**healthy, "server_pid": 124}, 150, False))
         self.assertFalse(SESSION.service_is_current(
+            accepted, {**healthy, "model_kind": "granite"}, 150, False
+        ))
+        self.assertFalse(SESSION.service_is_current(
             {**accepted, "status": "failed"}, healthy, 150, False
         ))
+
+    def test_live_services_match_session_model_ids(self) -> None:
+        with test_directory() as root:
+            SESSION.initialize(root, "chandra-id", "granite-id", "commit")
+            for slot, model_kind, model_id in (
+                (0, "chandra", "chandra-id"),
+                (1, "granite", "granite-id"),
+            ):
+                accepted = {
+                    "generation": 1,
+                    "status": "accepted",
+                    "slot": slot,
+                    "job_id": str(100 + slot),
+                    "gpu_uuid": f"gpu-{slot}",
+                    "port": 20_000 + slot,
+                    "server_pid": 200 + slot,
+                    "model_kind": model_kind,
+                    "model_id": model_id,
+                }
+                health = {
+                    "service_generation": 1,
+                    "sampled_epoch": 100,
+                    "vllm_metrics_ok": True,
+                    "port": 20_000 + slot,
+                    "server_pid": 200 + slot,
+                    "model_kind": model_kind,
+                }
+                SESSION.write_atomic(
+                    root / "accepted" / f"slot-{slot}-generation-0001.json",
+                    accepted,
+                )
+                SESSION.write_atomic(
+                    root / "health" / f"slot-{slot}.json", health
+                )
+
+            self.assertEqual(len(SESSION.validate_live_services(root, 120)), 2)
+            granite_path = root / "accepted" / "slot-1-generation-0001.json"
+            granite = SESSION.read_object(granite_path)
+            granite["model_id"] = "wrong-granite-id"
+            SESSION.write_atomic(granite_path, granite)
+            with self.assertRaisesRegex(ValueError, "session model IDs"):
+                SESSION.validate_live_services(root, 120)
 
     def test_health_sampler_and_shutdown_are_recoverable(self) -> None:
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
@@ -426,6 +699,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('health_payload = {**payload, "max_tokens": 16}', service)
         self.assertIn('"port": int(sys.argv[5])', service)
         self.assertIn('"server_pid": int(sys.argv[6])', service)
+        self.assertIn('"model_kind": sys.argv[7]', service)
 
     @mock.patch.object(SESSION, "write_atomic")
     def test_service_record_envelope_cannot_be_overridden(

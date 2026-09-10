@@ -60,8 +60,18 @@ class ReservedLaunchTests(unittest.TestCase):
         }
         read.side_effect = [artifact, configuration, artifact]
         services.return_value = [
-            {"job_id": value, "slot": index, "generation": 1, "gpu_uuid": f"GPU-{index}"}
-            for index, value in enumerate(("a", "b"))
+            {
+                "job_id": value,
+                "slot": index,
+                "generation": 1,
+                "gpu_uuid": f"GPU-{index}",
+                "model_kind": model_kind,
+                "model_id": model_id,
+            }
+            for index, (value, model_kind, model_id) in enumerate((
+                ("a", "chandra", "datalab-to/chandra-ocr-2"),
+                ("b", "granite", "ibm-granite/granite-vision-4.1-4b"),
+            ))
         ]
         artifact["service_identities"] = [f"{value}:{index}:1" for index, value in enumerate(("a", "b"))]
         artifact["gpu_uuids"] = [f"GPU-{index}" for index in range(2)]
@@ -70,8 +80,13 @@ class ReservedLaunchTests(unittest.TestCase):
                 "slot": index,
                 "identity": f"{value}:{index}:1",
                 "gpu_uuid": f"GPU-{index}",
+                "model_kind": model_kind,
+                "model_id": model_id,
             }
-            for index, value in enumerate(("a", "b"))
+            for index, (value, model_kind, model_id) in enumerate((
+                ("a", "chandra", "datalab-to/chandra-ocr-2"),
+                ("b", "granite", "ibm-granite/granite-vision-4.1-4b"),
+            ))
         ]
         PREFLIGHT.verify_artifact(Path("artifact.json"), Path("session"), "abc123", Path("configuration.json"))
         with self.assertRaises(ValueError):

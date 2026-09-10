@@ -19,7 +19,8 @@ umask 0077
 
 for name in PROJECT_ROOT PROJECT2_STATE_ROOT PREFLIGHT_PDF_LIST SCALE_PDF_LIST \
     PREFLIGHT_PDF_ROOT SCALE_PDF_ROOT RUN_FAMILY \
-    SERVICE_SESSION_ROOT EXPECTED_PROJECT_COMMIT
+    SERVICE_SESSION_ROOT EXPECTED_PROJECT_COMMIT CHANDRA_MODEL_ID \
+    GRANITE_MODEL_ID
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
 done
@@ -98,7 +99,7 @@ cleanup() {
         fi
         if declare -F cancel_reserved_jobs > /dev/null; then
             cancel_reserved_jobs "$SERVICE_RESERVATIONS" || \
-                echo "Could not cancel every reserved Chandra service" >&2
+                echo "Could not cancel every reserved vision service" >&2
         fi
     fi
     exit "$status"
@@ -130,16 +131,16 @@ service_failure() {
         if ! state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
             sacct -M gpsc7 -X -j "$job" -n -P -o State 2>/dev/null |
             awk -F '|' 'NF {print $1; exit}')"; then
-            echo "Could not query Chandra service slot $slot job $job" >&2
+            echo "Could not query vision service slot $slot job $job" >&2
             return 2
         fi
         if [[ -z "$state" ]]; then
-            echo "No accounting state for Chandra service slot $slot job $job" >&2
+            echo "No accounting state for vision service slot $slot job $job" >&2
             return 2
         fi
         case "$state" in
             COMPLETED*|FAILED*|CANCELLED*|TIMEOUT*|OUT_OF_MEMORY*|NODE_FAIL*|BOOT_FAIL*|PREEMPTED*|DEADLINE*|REVOKED*)
-                echo "Chandra service slot $slot job $job terminated: $state" >&2
+                echo "Vision service slot $slot job $job terminated: $state" >&2
                 return 0
                 ;;
         esac
@@ -448,7 +449,9 @@ preflight_sha="$(manifest_sha "$PREFLIGHT_PDF_LIST")"
 scale_sha="$(manifest_sha "$SCALE_PDF_LIST")"
 timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
     python3 "$session_tool" init --root "$SERVICE_SESSION_ROOT" \
-    --model-id datalab-to/chandra-ocr-2 --project-commit "$project_commit"
+    --chandra-model-id "$CHANDRA_MODEL_ID" \
+    --granite-model-id "$GRANITE_MODEL_ID" \
+    --project-commit "$project_commit"
 timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
     python3 - "$SERVICE_SESSION_ROOT/manifests.json" \
     "$PREFLIGHT_PDF_LIST" "$preflight_sha" "$SCALE_PDF_LIST" "$scale_sha" <<'PY'
@@ -463,11 +466,13 @@ PY
 service_tag="$(printf '%s' "$RUN_FAMILY" | sha256sum | cut -c1-12)"
 printf 'stage\tcluster\tjob_name\tstatus\tjob_id\n' > "$SERVICE_RESERVATIONS"
 
+service_model_kinds=(chandra granite)
 for slot in 0 1
 do
-    service_export="PROJECT_ROOT=$PROJECT_ROOT,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,SERVICE_SLOT=$slot,PROJECT_COMMIT=$project_commit,HOME=$HOME,PATH=$PATH"
-    service_job_name="p2-${service_tag}-chandra-${slot}"
-    printf 'chandra_service\tgpsc7\t%s\tsubmitting\t-\n' \
+    service_model_kind="${service_model_kinds[$slot]}"
+    service_export="PROJECT_ROOT=$PROJECT_ROOT,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,SERVICE_SLOT=$slot,SERVICE_MODEL_KIND=$service_model_kind,PROJECT_COMMIT=$project_commit,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,HOME=$HOME,PATH=$PATH"
+    service_job_name="p2-${service_tag}-${service_model_kind}"
+    printf 'vision_service\tgpsc7\t%s\tsubmitting\t-\n' \
         "$service_job_name" >> "$SERVICE_RESERVATIONS"
     job="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
         sbatch --parsable --clusters=gpsc7 --job-name="$service_job_name" \
@@ -475,13 +480,13 @@ do
         "$PROJECT_ROOT/slurm/scale-experiment/run_chandra_service.sh")"
     job="${job%%;*}"
     if [[ ! "$job" =~ ^[0-9]+$ ]]; then
-        printf 'chandra_service\tgpsc7\t%s\tfailed\t-\n' \
+        printf 'vision_service\tgpsc7\t%s\tfailed\t-\n' \
             "$service_job_name" >> "$SERVICE_RESERVATIONS"
-        echo "Unexpected Chandra service job ID: $job" >&2
+        echo "Unexpected vision service job ID: $job" >&2
         exit 1
     fi
     printf '%s\t%s\n' "$slot" "$job" >> "$SERVICE_SESSION_ROOT/service_jobs.tsv"
-    printf 'chandra_service\tgpsc7\t%s\taccepted\t%s\n' \
+    printf 'vision_service\tgpsc7\t%s\taccepted\t%s\n' \
         "$service_job_name" "$job" >> "$SERVICE_RESERVATIONS"
 done
 
@@ -490,7 +495,7 @@ submit_phase() {
     local prefix="${RUN_FAMILY}_${phase}"
     local experiment_root="$PROJECT2_STATE_ROOT/$prefix" coordinator live_jobs state
     if [[ "$phase" == "scale" ]]; then
-        validate_service_jobs || { echo "Two Chandra services must be running before scale submission" >&2; return 1; }
+        validate_service_jobs || { echo "Both vision services must be running before scale submission" >&2; return 1; }
     fi
     ACTIVE_EXPERIMENT_ROOT="$experiment_root"
     ACTIVE_PHASE="$phase"
@@ -517,7 +522,7 @@ submit_phase() {
     if [[ "$phase" == "scale" ]]; then
         if ! validate_service_jobs; then
             abort_phase "$experiment_root" "$phase" \
-                "a Chandra service stopped before scale binding" || return 2
+                "a vision service stopped before scale binding" || return 2
             return 1
         fi
     fi
@@ -543,13 +548,13 @@ submit_phase() {
         grep -Fqx "$coordinator" <<< "$live_jobs" || break
         if service_failure; then
             abort_phase "$experiment_root" "$phase" \
-                "a Chandra service terminated" || return 2
+                "a vision service terminated" || return 2
             return 1
         else
             service_status=$?
             if (( service_status == 2 )); then
                 abort_phase "$experiment_root" "$phase" \
-                    "Chandra service accounting query failed" || return 2
+                    "Vision service accounting query failed" || return 2
                 return 1
             fi
         fi
@@ -572,6 +577,26 @@ submit_phase() {
 }
 
 submit_phase preflight "$PREFLIGHT_PDF_LIST" "$PREFLIGHT_PDF_ROOT" 25 1
+touch "$SERVICE_SESSION_ROOT/scale-fence"
+scale_fence_ready=0
+for _ in $(seq 1 24)
+do
+    if timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+        python3 "$session_tool" verify-scale-fence \
+        --root "$SERVICE_SESSION_ROOT" 2>/dev/null; then
+        scale_fence_ready=1
+        break
+    fi
+    if service_failure; then
+        echo "A vision service terminated before acknowledging the scale fence." >&2
+        exit 1
+    fi
+    sleep 5
+done
+(( scale_fence_ready == 1 )) || {
+    echo "Vision services did not acknowledge the scale fence." >&2
+    exit 1
+}
 timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
     python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" verify \
     --artifact "$SERVICE_SESSION_ROOT/preflight_success.json" \

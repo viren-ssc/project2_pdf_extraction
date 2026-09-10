@@ -93,6 +93,7 @@ class CpuAttemptLedgerTests(unittest.TestCase):
     def test_scheduler_failure_classification(self) -> None:
         cases = {
             ("NODE_FAIL", "1:0", ""): "node_failure",
+            ("CANCELLED by 1234", "0:15", ""): "node_failure",
             ("OUT_OF_MEMORY", "0:125", ""): "out_of_memory",
             ("TIMEOUT", "0:0", ""): "timeout",
             ("FAILED", "1:0", "Docling timed out with missing page images"): "docling_timeout_with_missing_page_images",
@@ -103,6 +104,13 @@ class CpuAttemptLedgerTests(unittest.TestCase):
         for values, expected in cases.items():
             with self.subTest(values=values):
                 self.assertEqual(LEDGER.classify_failure(*values), expected)
+
+    def test_slurm_state_normalization(self) -> None:
+        self.assertEqual(LEDGER.normalize_slurm_state("COMPLETED+"), "COMPLETED")
+        self.assertEqual(
+            LEDGER.normalize_slurm_state("CANCELLED by 1234"), "CANCELLED"
+        )
+        self.assertEqual(LEDGER.normalize_slurm_state(None), "")
 
     def test_node_failure_rotates_cluster_without_escalating_resources(self) -> None:
         with test_directory() as root:
@@ -345,6 +353,27 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             self.assertEqual(second, {"reconciled": 0, "skipped": 2})
             self.assertEqual(
                 ledger.status()["failure_categories"], {"node_failure": 2}
+            )
+
+    def test_cancelled_by_user_allocation_is_reconciled(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            records = [{
+                "JobID": "8515066_0",
+                "JobIDRaw": "8515703",
+                "State": "CANCELLED by 1234",
+                "Reason": "None",
+                "ExitCode": "0:15",
+                "MaxRSS": "",
+            }]
+
+            result = ledger.reconcile_allocation_records(
+                records, [0], "gpsc7", "8515066", now_epoch=100
+            )
+
+            self.assertEqual(result, {"reconciled": 1, "skipped": 0})
+            self.assertEqual(
+                ledger.status()["failure_categories"], {"node_failure": 1}
             )
 
     def test_terminal_accounting_row_is_ignored_while_child_is_active(self) -> None:
