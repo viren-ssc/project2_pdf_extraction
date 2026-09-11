@@ -1142,6 +1142,10 @@ class GpuTaskQueueTests(unittest.TestCase):
         self.assertLess(queue_publication, cpu_status_publication)
         self.assertIn("GPU_POOL_SUBMISSIONS == 0", coordinator)
         self.assertIn(
+            "EXTERNAL_CHANDRA_SERVICES == 0 && \\",
+            coordinator,
+        )
+        self.assertIn(
             "cancel_and_settle_jobs '^(gpu_worker_|chandra_worker$)'",
             coordinator,
         )

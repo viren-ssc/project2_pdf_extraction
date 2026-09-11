@@ -1209,7 +1209,8 @@ do
         checkpoint_and_requeue
     fi
 
-    if (( CPU_CLOSED == 1 && GPU_POOL_SUBMISSIONS == 0 && GPU_WORKERS_STOPPED == 0 )); then
+    if (( CPU_CLOSED == 1 && EXTERNAL_CHANDRA_SERVICES == 0 && \
+          GPU_POOL_SUBMISSIONS == 0 && GPU_WORKERS_STOPPED == 0 )); then
         PARTIAL_REPORT=1
         python3 "$QUEUE_SCRIPT" stop \
             --queue-root "$GPU_QUEUE_ROOT" \
