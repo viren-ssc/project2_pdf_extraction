@@ -165,6 +165,10 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn("generic-job:ubuntu24.04", service)
         self.assertIn("#SBATCH --cpus-per-task=8", service)
         self.assertIn("#SBATCH --mem=64G", service)
+        self.assertIn("#SBATCH --requeue", service)
+        self.assertNotIn("#SBATCH --no-requeue", service)
+        self.assertIn('root = Path(sys.argv[1]) / "accepted"', service)
+        self.assertIn("print(max(generations, default=0))", service)
         self.assertEqual(SESSION.SLOTS, (0, 1))
         self.assertEqual(
             SESSION.SLOT_MODEL_KINDS, {0: "chandra", 1: "granite"}
@@ -644,6 +648,14 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             controller.index("service_failure()") :
             controller.index("recover_initial_submissions()")
         ]
+        self.assertIn("squeue -h -M gpsc7", service_failure_block)
+        self.assertLess(
+            service_failure_block.index("squeue -h -M gpsc7"),
+            service_failure_block.index("sacct -M gpsc7"),
+        )
+        self.assertEqual(service_failure_block.count("squeue -h -M gpsc7"), 2)
+        self.assertIn("Could not confirm vision service slot", service_failure_block)
+        self.assertIn('if [[ -n "$live_state" ]]', service_failure_block)
         self.assertIn('if ! state="$(timeout --signal=KILL', service_failure_block)
         self.assertIn('sacct -M gpsc7', service_failure_block)
         self.assertIn("return 2", service_failure_block)

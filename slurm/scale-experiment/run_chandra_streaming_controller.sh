@@ -125,9 +125,18 @@ validate_service_jobs() {
     (( running == 2 ))
 }
 service_failure() {
-    local slot job state
+    local slot job live_state state
     while IFS=$'\t' read -r slot job
     do
+        if ! live_state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+            squeue -h -M gpsc7 -j "$job" -o '%T' 2>/dev/null |
+            awk 'NF {print; exit}')"; then
+            echo "Could not query live vision service slot $slot job $job" >&2
+            return 2
+        fi
+        if [[ -n "$live_state" ]]; then
+            continue
+        fi
         if ! state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
             sacct -M gpsc7 -X -j "$job" -n -P -o State 2>/dev/null |
             awk -F '|' 'NF {print $1; exit}')"; then
@@ -140,6 +149,13 @@ service_failure() {
         fi
         case "$state" in
             COMPLETED*|FAILED*|CANCELLED*|TIMEOUT*|OUT_OF_MEMORY*|NODE_FAIL*|BOOT_FAIL*|PREEMPTED*|DEADLINE*|REVOKED*)
+                if ! live_state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+                    squeue -h -M gpsc7 -j "$job" -o '%T' 2>/dev/null |
+                    awk 'NF {print; exit}')"; then
+                    echo "Could not confirm vision service slot $slot job $job termination" >&2
+                    return 2
+                fi
+                [[ -z "$live_state" ]] || continue
                 echo "Vision service slot $slot job $job terminated: $state" >&2
                 return 0
                 ;;

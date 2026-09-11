@@ -11,7 +11,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --gres=gpu:1
-#SBATCH --no-requeue
+#SBATCH --requeue
 #SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
 
 set -euo pipefail
@@ -57,7 +57,22 @@ PY
 fi
 session_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py"
 queue_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
-generation=0
+generation="$(python3 - "$SERVICE_SESSION_ROOT" "$SERVICE_SLOT" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]) / "accepted"
+slot = int(sys.argv[2])
+pattern = re.compile(rf"slot-{slot}-generation-(\d{{4}})\.json")
+generations = [
+    int(match.group(1))
+    for path in root.glob(f"slot-{slot}-generation-*.json")
+    if (match := pattern.fullmatch(path.name))
+]
+print(max(generations, default=0))
+PY
+)"
 accepted_generation=0
 accepted_server_pid=0
 accepted_server_started_epoch=0
