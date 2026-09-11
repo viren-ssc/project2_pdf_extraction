@@ -13,6 +13,7 @@ from typing import Any
 MAX_TASK_FILE_BYTES = 100_000_000
 MAX_TASKS = 100_000
 MAX_AGGREGATE_TASK_BYTES = 500_000_000
+PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.0"
 
 
 def parse_args() -> argparse.Namespace:
@@ -71,7 +72,20 @@ def read_tasks(
 
             task.setdefault("task_type", "chart")
             task.setdefault("source_run_folder", str(run_folder.resolve()))
+            task.setdefault("schema_version", PICTURE_TASK_SCHEMA_VERSION)
+            task.setdefault(
+                "expected_output_language",
+                task.get("output_language")
+                if task.get("output_language") in {"en", "fr"}
+                else "unknown",
+            )
+            task.setdefault("language_detection", {
+                "language": task["expected_output_language"],
+                "confidence": 0.0,
+                "source": "legacy_task",
+            })
             required = {
+                "schema_version",
                 "task_type",
                 "source_run_folder",
                 "page_number",
@@ -79,11 +93,12 @@ def read_tasks(
                 "classification",
                 "image",
                 "output_folder",
+                "expected_output_language",
+                "language_detection",
             }
             optional = {
                 "classification_confidence",
                 "output_language",
-                "language_detection",
             }
 
             if set(task) - required - optional or required - set(task):
@@ -115,10 +130,15 @@ def read_tasks(
             ):
                 raise ValueError("classification_confidence must be numeric")
 
-            output_language = task.get("output_language")
+            if task["schema_version"] != PICTURE_TASK_SCHEMA_VERSION:
+                raise ValueError("Unsupported picture task schema")
 
-            if output_language is not None and output_language not in {"en", "fr"}:
-                raise ValueError("output_language must be en or fr")
+            output_language = task.get("expected_output_language")
+
+            if output_language not in {"en", "fr", "unknown"}:
+                raise ValueError(
+                    "expected_output_language must be en, fr, or unknown"
+                )
 
             language_detection = task.get("language_detection")
 

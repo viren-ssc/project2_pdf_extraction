@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
-import tempfile
 import unittest
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 
 SCRIPT_FOLDER = Path(__file__).resolve().parent
@@ -15,6 +18,18 @@ if str(SCRIPT_FOLDER) not in sys.path:
 
 import ocr_routing as ROUTING  # noqa: E402
 import pipeline as PIPELINE  # noqa: E402
+
+
+@contextmanager
+def test_directory():
+    """Provide a run-local directory for path-containment tests."""
+
+    root = SCRIPT_FOLDER / f".ocr-routing-test-{uuid.uuid4().hex}"
+    root.mkdir()
+    try:
+        yield root.resolve()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 class OcrRoutingTests(unittest.TestCase):
@@ -86,7 +101,7 @@ class OcrRoutingTests(unittest.TestCase):
             is_scan_candidate=True,
         )
         self.assertTrue(decision["is_scan_candidate"])
-        self.assertEqual(decision["schema_version"], "chandra-routing-1.1")
+        self.assertEqual(decision["schema_version"], "ocr-routing-2.0")
 
     def test_clipped_coverage_is_page_local(self) -> None:
         first_page_boxes = [
@@ -112,8 +127,7 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertEqual(coverage, 0.25)
 
     def test_task_validation_rejects_path_escape(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder).resolve()
+        with test_directory() as root:
             run = root / "run"
             run.mkdir()
             (run / "source.pdf").write_bytes(b"pdf")
@@ -134,6 +148,9 @@ class OcrRoutingTests(unittest.TestCase):
                 "temperature": 0,
                 "top_p": 0.1,
                 "priority": "quality_fallback",
+                "route_class": "printed_scan",
+                "expected_language": "unknown",
+                "formula_region_hints": [],
             }
             with self.assertRaisesRegex(ValueError, "escapes source run"):
                 ROUTING.validate_chandra_task(task, {run})
@@ -145,7 +162,185 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertEqual(csv_prompt["max_tokens"], 1024)
         self.assertEqual(summary_prompt["max_tokens"], 384)
         self.assertEqual(photograph["max_tokens"], 192)
-        self.assertIn("Never guess identity", photograph["system"])
+        self.assertIn("Ne devinez jamais", photograph["system"])
+
+    def test_tesseract_tsv_confidence_and_quality_gate(self) -> None:
+        header = (
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\t"
+            "left\ttop\twidth\theight\tconf\ttext\n"
+        )
+        rows = [f"1\t1\t0\t0\t0\t0\t0\t0\t1000\t1000\t-1\t\n"] + [
+            f"5\t1\t1\t1\t1\t{index}\t10\t10\t80\t20\t95\t{word}\n"
+            for index, word in enumerate(
+                ["The", "Government", "of", "Canada", "report", "is", "clear", "today"],
+                start=1,
+            )
+        ]
+        quality = ROUTING.parse_tesseract_tsv(header + "".join(rows))
+        features = ROUTING.compute_quality_features(
+            quality["text"], "", tesseract_quality=quality
+        )
+        decision = ROUTING.route_page(
+            features,
+            mode="enabled",
+            page_class="printed_scan",
+            is_scan_candidate=True,
+        )
+        self.assertEqual(quality["median_confidence"], 95.0)
+        self.assertEqual(decision["selected_text_source"], "tesseract")
+        self.assertFalse(decision["submit"])
+
+    def test_formula_precedence_and_common_symbol_guard(self) -> None:
+        no_formula = ROUTING.math_span_evidence([
+            {"text": "Total = 5", "font": "Arial", "bbox": [0, 0, 1, 1]}
+        ])
+        formula = ROUTING.math_span_evidence([
+            {"text": "∫ f(x) dx", "font": "STIXMath", "bbox": [0, 0, 1, 1]}
+        ])
+        fraction = ROUTING.math_span_evidence([
+            {"text": "E = a/b", "font": "Arial", "bbox": [0, 0, 1, 1]}
+        ])
+        self.assertFalse(no_formula["is_formula_page"])
+        self.assertTrue(formula["is_formula_page"])
+        self.assertTrue(fraction["is_formula_page"])
+        page_class, _ = ROUTING.classify_page(
+            native_text="clean text",
+            is_scan_candidate=False,
+            is_blank=False,
+            is_photograph_only=False,
+            has_formula=True,
+            is_flattened_form=False,
+        )
+        decision = ROUTING.route_page(
+            ROUTING.compute_quality_features("clean text", "clean text"),
+            mode="enabled",
+            page_class=page_class,
+            has_formula=True,
+        )
+        self.assertEqual(page_class, "formula_page")
+        self.assertTrue(decision["submit"])
+
+    def test_raster_dominated_native_layer_is_probed(self) -> None:
+        page_class, reasons = ROUTING.classify_page(
+            native_text="Plausible but unverified hidden text layer",
+            is_scan_candidate=False,
+            is_blank=False,
+            is_photograph_only=False,
+            has_formula=False,
+            is_flattened_form=False,
+            raster_coverage=0.95,
+        )
+        self.assertEqual(page_class, "degraded_text_layer")
+        self.assertIn("raster_dominated_native_text_layer", reasons)
+
+    def test_unknown_language_does_not_default_to_english(self) -> None:
+        resolved = PIPELINE.preferred_language(
+            PIPELINE.detect_english_french_language("123"),
+            PIPELINE.detect_english_french_language("456"),
+        )
+        self.assertEqual(resolved["language"], "unknown")
+
+    def test_confident_language_mismatch_is_not_publishable(self) -> None:
+        validation = PIPELINE.response_language_validation(
+            "The chart shows the total amount for the year.", "fr"
+        )
+        short = PIPELINE.response_language_validation("12 %", "fr")
+        self.assertTrue(validation["confident_mismatch"])
+        self.assertFalse(validation["publishable"])
+        self.assertTrue(short["publishable"])
+
+    def test_evaluation_normalization_preserves_latex(self) -> None:
+        latex = r"\[ \frac{énergie_1}{\alpha + 2} \]"
+        normalized = PIPELINE.normalize_evaluation_markdown(
+            "Heading   text\n\n\n" + latex
+        )
+        self.assertIn(latex, normalized)
+
+    def test_training_cleanup_does_not_change_math_content(self) -> None:
+        latex = "\\[ a  +  b\n\n\n= c \\]"
+        cleaned, _ = PIPELINE.build_training_markdown(
+            "Text   here\n\n\n" + latex
+        )
+        self.assertIn(latex, cleaned)
+
+    def test_block_reconciliation_retains_picture_anchor_and_chandra_text(self) -> None:
+        page = {
+            "routing_provenance": {"page_width": 100, "page_height": 100},
+            "tables": [],
+            "pictures": [{
+                "granite_task_type": "chart",
+                "bounding_box": {"left": 10, "top": 20, "right": 90, "bottom": 60},
+                "image_file": "chart.png",
+            }],
+        }
+        result = {
+            "parsed_markdown": "Chandra prose remains.",
+            "layout_blocks": [{
+                "block_number": 1,
+                "label": "Picture",
+                "bounding_box": [0.1, 0.2, 0.9, 0.6],
+            }],
+        }
+        markdown, metadata = PIPELINE.reconcile_chandra_page_blocks(
+            page, result
+        )
+        self.assertIn("Chandra prose remains.", markdown)
+        self.assertIn("<!-- image -->", markdown)
+        self.assertEqual(metadata["status"], "merged")
+        self.assertEqual(metadata["matched_chandra_block_count"], 1)
+
+    def test_block_reconciliation_embeds_csv_table_once(self) -> None:
+        csv_html = "<table><tr><td>Authoritative CSV</td></tr></table>"
+        page = {
+            "routing_provenance": {"page_width": 100, "page_height": 100},
+            "tables": [{
+                "csv_file": "table.csv",
+                "bounding_box": {
+                    "left": 10,
+                    "top": 20,
+                    "right": 90,
+                    "bottom": 60,
+                },
+            }],
+            "pictures": [],
+        }
+        result = {
+            "parsed_markdown": (
+                "Chandra prose.\n\n"
+                "| Model | Table |\n"
+                "| --- | --- |\n"
+                "| Wrong | value |"
+            ),
+            "layout_blocks": [{
+                "block_number": 2,
+                "label": "Table",
+                "bounding_box": [0.1, 0.2, 0.9, 0.6],
+            }],
+        }
+
+        with mock.patch.object(
+            PIPELINE,
+            "csv_to_embedded_html_table",
+            return_value=csv_html,
+        ):
+            markdown, merge_metadata = PIPELINE.reconcile_chandra_page_blocks(
+                page, result
+            )
+            with mock.patch.object(PIPELINE, "write_text_secure"):
+                rendered, table_metadata = (
+                    PIPELINE.replace_markdown_tables_with_html(
+                        markdown,
+                        [Path("table.csv")],
+                        "en",
+                    )
+                )
+
+        self.assertIn("Chandra prose.", rendered)
+        self.assertNotIn("Wrong", rendered)
+        self.assertEqual(rendered.count(csv_html), 1)
+        self.assertEqual(merge_metadata["status"], "merged")
+        self.assertEqual(table_metadata["html_tables_already_embedded"], 1)
+        self.assertEqual(table_metadata["html_tables_appended_as_fallback"], 0)
 
     def test_page_replacement_preserves_unaffected_structure(self) -> None:
         original = (

@@ -61,7 +61,31 @@ class ChandraWorkerTests(unittest.TestCase):
             "temperature": 0,
             "top_p": 0.1,
             "priority": "hard_failure",
+            "route_class": "printed_scan",
+            "expected_language": "unknown",
+            "formula_region_hints": [],
         }
+
+    def test_math_and_layout_records_preserve_latex(self) -> None:
+        raw = (
+            '<div data-label="Equation-Block" data-bbox="10,20,90,60">'
+            '<span>Energy</span><br>'
+            '<math display="block">\\frac{é}{\\alpha_1}</math></div>'
+        )
+        dimensions = {"source_width": 100, "source_height": 100}
+        blocks = WORKER.parse_layout_blocks(
+            raw, dimensions
+        )
+        equations = WORKER.extract_equations(raw, 2, "chandra-2", "raw.html")
+        WORKER.attach_equation_bounding_boxes(equations, blocks, dimensions)
+        markdown = WORKER.ensure_equations_in_markdown("Text", equations)
+        self.assertIn(
+            [0.1, 0.2, 0.9, 0.6],
+            [block["bounding_box"] for block in blocks],
+        )
+        self.assertEqual(equations[0]["latex"], r"\frac{é}{\alpha_1}")
+        self.assertEqual(equations[0]["bounding_box"], [0.1, 0.2, 0.9, 0.6])
+        self.assertIn(r"\[ \frac{é}{\alpha_1} \]", markdown)
 
     def test_generation_contract_and_success_metadata(self) -> None:
         with test_directory() as run:

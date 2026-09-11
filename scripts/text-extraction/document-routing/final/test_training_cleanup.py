@@ -667,6 +667,7 @@ class TrainingCleanupTests(unittest.TestCase):
             outside_image = root / "outside.png"
             outside_image.write_bytes(b"image")
             task = {
+                "schema_version": PIPELINE.PICTURE_TASK_SCHEMA_VERSION,
                 "task_type": "photograph",
                 "source_run_folder": str(run),
                 "page_number": 1,
@@ -674,6 +675,8 @@ class TrainingCleanupTests(unittest.TestCase):
                 "classification": "photograph",
                 "image": str(outside_image),
                 "output_folder": str(run / "charts" / "photo"),
+                "expected_output_language": "unknown",
+                "language_detection": {"language": "unknown"},
             }
 
             with self.assertRaises(ValueError):
@@ -701,6 +704,7 @@ class TrainingCleanupTests(unittest.TestCase):
             (run / "charts").mkdir()
             missing = run / "assets" / "missing.png"
             task = {
+                "schema_version": PIPELINE.PICTURE_TASK_SCHEMA_VERSION,
                 "task_type": "photograph",
                 "source_run_folder": str(run),
                 "page_number": 1,
@@ -708,6 +712,8 @@ class TrainingCleanupTests(unittest.TestCase):
                 "classification": "photograph",
                 "image": str(missing),
                 "output_folder": str(run / "charts" / "photo"),
+                "expected_output_language": "unknown",
+                "language_detection": {"language": "unknown"},
             }
             validated = PIPELINE.validate_granite_task(task, {run.resolve()})
             results = list(
@@ -727,6 +733,7 @@ class TrainingCleanupTests(unittest.TestCase):
             image = run / "assets" / "picture.png"
             image.write_bytes(b"image")
             generated_task = {
+                "schema_version": PIPELINE.PICTURE_TASK_SCHEMA_VERSION,
                 "task_type": "photograph",
                 "source_run_folder": str(run),
                 "page_number": 2,
@@ -735,7 +742,7 @@ class TrainingCleanupTests(unittest.TestCase):
                 "classification_confidence": 0.91,
                 "image": str(image),
                 "output_folder": str(run / "charts" / "photo"),
-                "output_language": "fr",
+                "expected_output_language": "fr",
                 "language_detection": {
                     "language": "fr",
                     "source": "page_text",
@@ -746,7 +753,7 @@ class TrainingCleanupTests(unittest.TestCase):
                 generated_task, {run.resolve()}
             )
 
-            self.assertEqual(validated["output_language"], "fr")
+            self.assertEqual(validated["expected_output_language"], "fr")
             self.assertIsInstance(validated["language_detection"], dict)
 
     def test_legacy_chart_task_receives_safe_defaults(self) -> None:
@@ -757,6 +764,7 @@ class TrainingCleanupTests(unittest.TestCase):
 
         self.assertEqual(normalized["task_type"], "chart")
         self.assertEqual(normalized["source_run_folder"], str(run))
+        self.assertEqual(normalized["expected_output_language"], "unknown")
 
     def test_unavailable_informative_crop_is_a_failure(self) -> None:
         picture = {

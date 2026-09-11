@@ -13,7 +13,11 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from ocr_routing import CHANDRA_TASK_SCHEMA_VERSION, ROUTING_POLICY_VERSION
+from ocr_routing import (
+    CHANDRA_TASK_SCHEMA_VERSION,
+    ROUTING_POLICY_VERSION,
+    ROUTING_SCHEMA_VERSION,
+)
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -90,9 +94,13 @@ def prepare_fallback(pdf_path: Path, run_folder: Path, document_id: str) -> dict
                 f"<!-- page-boundary:end:{page_number} -->"
             )
             decision = {
-                "schema_version": "chandra-routing-1.1",
+                "schema_version": ROUTING_SCHEMA_VERSION,
                 "policy_version": ROUTING_POLICY_VERSION,
                 "page_number": page_number,
+                "page_class": (
+                    "blank_or_photograph_only" if is_blank else "printed_scan"
+                ),
+                "selected_text_source": "none" if is_blank else "chandra",
                 "selected": not is_blank,
                 "execute": not is_blank,
                 "route": "chandra_failure_fallback" if not is_blank else "blank",
@@ -112,6 +120,16 @@ def prepare_fallback(pdf_path: Path, run_folder: Path, document_id: str) -> dict
             decisions.append(decision)
             pages.append({
                 "page_number": page_number,
+                "page_class": (
+                    "blank_or_photograph_only" if is_blank else "printed_scan"
+                ),
+                "selected_text_source": "none" if is_blank else "chandra",
+                "tesseract_quality": {},
+                "image_quality": {},
+                "routing_policy_version": ROUTING_POLICY_VERSION,
+                "route_reason_codes": decision["reasons"],
+                "formula_regions": [],
+                "merge_status": "not_required" if is_blank else "pending",
                 "is_scanned_candidate": True,
                 "native_text_characters": len(text),
                 "detected_language": {"language": "unknown", "confidence": 0.0},
@@ -147,6 +165,9 @@ def prepare_fallback(pdf_path: Path, run_folder: Path, document_id: str) -> dict
                 "temperature": 0,
                 "top_p": 0.1,
                 "priority": "hard_failure",
+                "route_class": "printed_scan",
+                "expected_language": "unknown",
+                "formula_region_hints": [],
             }
             tasks.append(task)
             asset_records.append({
@@ -166,7 +187,8 @@ def prepare_fallback(pdf_path: Path, run_folder: Path, document_id: str) -> dict
             })
 
     manifest = {
-        "pipeline_version": "final-1.5",
+        "schema_version": "routing-manifest-2.0",
+        "pipeline_version": "final-2.1",
         "source_pdf": str(run_folder / "source.pdf"),
         "source_pdf_copy": "source.pdf",
         "output_folder": str(run_folder),
@@ -194,7 +216,7 @@ def prepare_fallback(pdf_path: Path, run_folder: Path, document_id: str) -> dict
     write_json(run_folder / "document.json", {"document_id": document_id, "pages": pages})
     write_json(assets / "manifest.json", {
         "schema_version": "asset-manifest-1.0",
-        "pipeline_version": "final-1.5",
+        "pipeline_version": "final-2.1",
         "assets": asset_records,
     })
     (run_folder / "document.md").write_text(placeholder_markdown, encoding="utf-8")

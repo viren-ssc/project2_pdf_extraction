@@ -10,6 +10,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
 
@@ -17,7 +18,231 @@ from ocr_routing import validate_chandra_task
 
 
 CHANDRA_PROMPT_VERSION = "chandra-packaged-ocr-layout-1"
+CHANDRA_RESULT_SCHEMA_VERSION = "chandra-result-2.0"
 MAX_ATTEMPTS = 3
+HTML_VOID_ELEMENTS = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+}
+
+
+class _LayoutParser(HTMLParser):
+    """Collect Chandra layout elements without changing their text."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.stack: list[dict[str, Any]] = []
+        self.blocks: list[dict[str, Any]] = []
+
+    def handle_starttag(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> None:
+        tag = tag.casefold()
+        if tag in HTML_VOID_ELEMENTS:
+            if self.stack and tag in {"br", "hr"}:
+                self.stack[-1]["parts"].append("\n")
+            return
+        attributes = {key: value for key, value in attrs}
+        label = attributes.get("data-label") or attributes.get("label")
+        bbox = attributes.get("data-bbox") or attributes.get("bbox")
+        record = {
+            "tag": tag,
+            "label": label or ("Equation-Block" if tag == "math" else tag),
+            "bbox_raw": bbox,
+            "attributes": attributes,
+            "parts": [],
+        }
+        self.stack.append(record)
+
+    def handle_startendtag(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> None:
+        """Record a self-closing labeled block without leaving it open."""
+
+        self.handle_starttag(tag, attrs)
+        if tag.casefold() not in HTML_VOID_ELEMENTS:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self.stack:
+            return
+        record = self.stack.pop()
+        record["text"] = "".join(record.pop("parts")).strip()
+        if record.get("bbox_raw") or tag == "math" or record.get("label") in {
+            "Equation-Block", "Table", "Picture", "Text", "Heading"
+        }:
+            self.blocks.append(record)
+        if self.stack:
+            self.stack[-1]["parts"].append(record["text"])
+
+    def handle_data(self, data: str) -> None:
+        if self.stack:
+            self.stack[-1]["parts"].append(data)
+
+
+def normalized_bbox(value: Any, width: int, height: int) -> list[float] | None:
+    """Normalize a model bounding box to page-relative coordinates."""
+
+    if isinstance(value, str):
+        numbers = re.findall(r"-?\d+(?:\.\d+)?", value)
+        value = [float(number) for number in numbers]
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    coordinates = [float(number) for number in value]
+    if max(abs(number) for number in coordinates) <= 1.0:
+        return [round(max(0.0, min(number, 1.0)), 6) for number in coordinates]
+    if width <= 0 or height <= 0:
+        return None
+    return [
+        round(max(0.0, min(coordinates[0] / width, 1.0)), 6),
+        round(max(0.0, min(coordinates[1] / height, 1.0)), 6),
+        round(max(0.0, min(coordinates[2] / width, 1.0)), 6),
+        round(max(0.0, min(coordinates[3] / height, 1.0)), 6),
+    ]
+
+
+def parse_layout_blocks(
+    raw_html: str, image_dimensions: dict[str, int]
+) -> list[dict[str, Any]]:
+    """Parse labeled Chandra chunks and normalize any bounding boxes."""
+
+    parser = _LayoutParser()
+    parser.feed(raw_html)
+    width = int(image_dimensions.get("source_width") or image_dimensions.get("input_width") or 0)
+    height = int(image_dimensions.get("source_height") or image_dimensions.get("input_height") or 0)
+    blocks = []
+    for index, block in enumerate(parser.blocks, start=1):
+        blocks.append({
+            "block_number": index,
+            "label": str(block.get("label") or block.get("tag") or "unknown"),
+            "bounding_box": normalized_bbox(block.get("bbox_raw"), width, height),
+            "text": str(block.get("text") or ""),
+            "source": "chandra_raw_html",
+        })
+    return blocks
+
+
+def extract_equations(
+    raw_html: str,
+    page_number: int,
+    model_id: str,
+    source_artifact: str,
+) -> list[dict[str, Any]]:
+    """Retain unmodified LaTeX from every Chandra math element."""
+
+    equations: list[dict[str, Any]] = []
+    pattern = re.compile(
+        r"<math\b(?P<attrs>[^>]*)>(?P<latex>.*?)</math>",
+        re.DOTALL | re.IGNORECASE,
+    )
+    for index, match in enumerate(pattern.finditer(raw_html), start=1):
+        attrs = match.group("attrs")
+        bbox_match = re.search(
+            r"(?:data-bbox|bbox)\s*=\s*['\"](?P<bbox>[^'\"]+)['\"]",
+            attrs,
+            re.IGNORECASE,
+        )
+        display = bool(re.search(
+            r"(?:display|type)\s*=\s*['\"](?:block|display)['\"]",
+            attrs,
+            re.IGNORECASE,
+        ))
+        latex = match.group("latex")
+        balanced_braces = latex.count("{") == latex.count("}")
+        equations.append({
+            "equation_number": index,
+            "page_number": page_number,
+            "bounding_box_raw": bbox_match.group("bbox") if bbox_match else None,
+            "inline_or_display": "display" if display or "\n" in latex else "inline",
+            "latex": latex,
+            "route_reason": "formula_page_always_chandra",
+            "model_version": model_id,
+            "source_artifact": source_artifact,
+            "validation_status": (
+                "retained_verbatim"
+                if balanced_braces
+                else "uncertain_malformed_retained"
+            ),
+        })
+    return equations
+
+
+def attach_equation_bounding_boxes(
+    equations: list[dict[str, Any]],
+    layout_blocks: list[dict[str, Any]],
+    image_dimensions: dict[str, int],
+) -> None:
+    """Attach direct or enclosing Chandra equation boxes in reading order."""
+
+    equation_blocks = [
+        block for block in layout_blocks
+        if str(block.get("label") or "").casefold()
+        in {"equation-block", "equation", "formula", "math"}
+        and block.get("bounding_box") is not None
+    ]
+    source_width = int(
+        image_dimensions.get("source_width")
+        or image_dimensions.get("input_width")
+        or 0
+    )
+    source_height = int(
+        image_dimensions.get("source_height")
+        or image_dimensions.get("input_height")
+        or 0
+    )
+    for equation_index, equation in enumerate(equations):
+        equation["bounding_box"] = normalized_bbox(
+            equation.get("bounding_box_raw"),
+            source_width,
+            source_height,
+        ) or (
+            equation_blocks[equation_index].get("bounding_box")
+            if equation_index < len(equation_blocks)
+            else None
+        )
+
+
+def canonicalize_math_markdown(markdown: str) -> str:
+    """Convert retained math elements to canonical delimiters only."""
+
+    pattern = re.compile(
+        r"<math\b(?P<attrs>[^>]*)>(?P<latex>.*?)</math>",
+        re.DOTALL | re.IGNORECASE,
+    )
+
+    def replacement(match: re.Match[str]) -> str:
+        attrs = match.group("attrs")
+        latex = match.group("latex")
+        display = bool(re.search(
+            r"(?:display|type)\s*=\s*['\"](?:block|display)['\"]",
+            attrs,
+            re.IGNORECASE,
+        ))
+        return f"\\[ {latex} \\]" if display or "\n" in latex else f"\\( {latex} \\)"
+    return pattern.sub(replacement, markdown)
+
+
+def ensure_equations_in_markdown(
+    markdown: str, equations: list[dict[str, Any]]
+) -> str:
+    """Append only equations that Chandra's Markdown parser omitted."""
+
+    rendered = canonicalize_math_markdown(markdown)
+    missing = [
+        equation for equation in equations
+        if str(equation["latex"]) not in rendered
+    ]
+    if not missing:
+        return rendered
+    blocks = []
+    for equation in missing:
+        latex = str(equation["latex"])
+        blocks.append(
+            f"\\[ {latex} \\]"
+            if equation["inline_or_display"] == "display"
+            else f"\\( {latex} \\)"
+        )
+    return rendered.rstrip() + "\n\n" + "\n\n".join(blocks)
 
 
 def request_failure_is_retryable(error: BaseException) -> bool:
@@ -180,6 +405,8 @@ def process_task(
     if max_attempts < 1 or max_attempts > MAX_ATTEMPTS:
         raise ValueError(f"max_attempts must be from 1 to {MAX_ATTEMPTS}")
     parsed_markdown = ""
+    layout_blocks: list[dict[str, Any]] = []
+    equations: list[dict[str, Any]] = []
     for attempt_number in range(1, max_attempts + 1):
         attempt_started = time.perf_counter()
         request_started_epoch = int(time.time() * 1000) / 1000
@@ -197,6 +424,19 @@ def process_task(
                     f"Chandra generation may be truncated: {finish_reason}"
                 )
             parsed_markdown = str(parse_markdown(final_text) or "").strip()
+            layout_blocks = parse_layout_blocks(final_text, image_dimensions)
+            equations = extract_equations(
+                final_text,
+                int(task["page_number"]),
+                model_id,
+                "raw.html",
+            )
+            attach_equation_bounding_boxes(
+                equations, layout_blocks, image_dimensions
+            )
+            parsed_markdown = ensure_equations_in_markdown(
+                parsed_markdown, equations
+            ).strip()
             if not parsed_markdown:
                 raise ValueError("Chandra parsed Markdown is empty")
             if refusal_detected(parsed_markdown):
@@ -240,6 +480,7 @@ def process_task(
         or attempts[-1].get("status") == "repetition"
     )
     return {
+        "schema_version": CHANDRA_RESULT_SCHEMA_VERSION,
         "status": status,
         "model_id": model_id,
         "page_number": task["page_number"],
@@ -248,6 +489,9 @@ def process_task(
         "prompt": prompt,
         "system_prompt": task.get("system_prompt"),
         "routing_reasons": task.get("routing_reasons", []),
+        "route_class": task["route_class"],
+        "expected_language": task["expected_language"],
+        "formula_region_hints": task["formula_region_hints"],
         "generation_settings": {
             "temperature": task["temperature"],
             "top_p": task["top_p"],
@@ -258,11 +502,17 @@ def process_task(
         },
         "raw_html": final_text,
         "parsed_markdown": parsed_markdown if status == "success" else "",
-        "layout_blocks": [],
+        "layout_blocks": layout_blocks if status == "success" else [],
+        "equations": equations if status == "success" else [],
         "output_validation": {
             "nonempty": bool(parsed_markdown) and status == "success",
             "nonrepetitive": status == "success",
             "nontruncated": status == "success",
+            "formula_hint_count": len(task["formula_region_hints"]),
+            "equation_count": len(equations) if status == "success" else 0,
+            "formula_regions_satisfied": (
+                not task["formula_region_hints"] or bool(equations)
+            ) if status == "success" else False,
         },
         "attempts": attempts,
         "retryable": retryable if status == "failed" else False,
@@ -286,6 +536,14 @@ def write_result(task: dict[str, Any], result: dict[str, Any]) -> None:
     )
     (output_folder / "page.md").write_text(
         str(result.get("parsed_markdown") or ""), encoding="utf-8"
+    )
+    (output_folder / "layout_blocks.json").write_text(
+        json.dumps(result.get("layout_blocks") or [], ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (output_folder / "equations.json").write_text(
+        json.dumps(result.get("equations") or [], ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
     )
 
 

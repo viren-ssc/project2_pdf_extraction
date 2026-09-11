@@ -62,3 +62,4 @@ secrets.json
 __pycache__/
 *.pyc
 data/warc_pilot/invalid_payloads.tsv
+data/evaluation/ocr_page_labels.jsonl

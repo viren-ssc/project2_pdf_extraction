@@ -24,6 +24,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import time
 import unicodedata
 import urllib.request
@@ -36,9 +37,11 @@ from typing import Any
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-2.0"
+PIPELINE_VERSION = "final-2.1"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 GRANITE_PROMPT_VERSION = "granite-grounded-1.0"
+PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.0"
+PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.0"
 
 # Docling's picture classifier uses these labels for chart-like pictures.
 CHART_CLASSES = {
@@ -232,6 +235,56 @@ FIELD_TYPE_LABELS = {
     },
 }
 
+# Unknown language stays explicit. Bilingual labels avoid silently presenting
+# an unknown-language document as English.
+CHART_CLASS_LABELS["unknown"] = {
+    key: f"{CHART_CLASS_LABELS['en'][key]} / {CHART_CLASS_LABELS['fr'][key]}"
+    for key in CHART_CLASS_LABELS["en"]
+}
+CHART_MARKDOWN_LABELS["unknown"] = {
+    "title": "Extracted chart / Graphique extrait",
+    "chart_number": "chart / graphique",
+    "detected_type": "Detected type / Type détecté",
+    "data": "Extracted chart data / Données extraites du graphique",
+    "summary": "Chart summary / Résumé du graphique",
+}
+PICTURE_MARKDOWN_LABELS["unknown"] = {
+    "title": "Extracted photograph / Photographie extraite",
+    "picture_number": "picture / image",
+    "detected_type": "Detected type / Type détecté",
+    "summary": "Photograph summary / Résumé de la photographie",
+}
+FORM_TEXT_LABELS["unknown"] = {
+    "interactive_title": "Interactive PDF form / Formulaire PDF interactif",
+    "flattened_title": "Possible flattened form / Formulaire aplati possible",
+    "not_extracted": "[Not extracted / Non extrait]",
+    "unnamed_field": "Field / Champ",
+}
+FORM_MARKDOWN_LABELS["unknown"] = {
+    "title": "Reconstructed form / Formulaire reconstruit",
+    "method": "Method / Méthode",
+    "readable": "Readable form / Formulaire lisible",
+    "structured": "Structured form data / Données structurées du formulaire",
+    "forms_not_positioned": "Forms not positioned / Formulaires non positionnés",
+    "field_type": "field_type / type_de_champ",
+    "value": "value / valeur",
+}
+DOCUMENT_MARKDOWN_LABELS["unknown"] = {
+    "final_title": "Final PDF extraction / Extraction PDF finale",
+    "source": "Source",
+    "extracted_document": "Extracted document / Document extrait",
+    "tables_not_positioned": "Tables not positioned / Tableaux non positionnés",
+    "extracted_table": "Extracted table / Tableau extrait",
+    "charts_not_positioned": "Charts not positioned / Graphiques non positionnés",
+    "pictures_not_positioned": "Pictures not positioned / Images non positionnées",
+}
+FIELD_TYPE_LABELS["unknown"] = {
+    "text": "text / texte",
+    "checkbox": "checkbox / case à cocher",
+    "radio": "radio button / bouton radio",
+    "unknown": "unknown / inconnu",
+}
+
 # Form detection should not depend on a fixed list of field names. Real WARC
 # documents may contain different form types, languages, and terminology.
 # These patterns look for layout signals that are common across many forms.
@@ -404,6 +457,7 @@ def validate_granite_task(
         raise ValueError("Granite task must be a JSON object")
 
     required = {
+        "schema_version",
         "task_type",
         "source_run_folder",
         "page_number",
@@ -411,11 +465,13 @@ def validate_granite_task(
         "classification",
         "image",
         "output_folder",
+        "expected_output_language",
+        "language_detection",
     }
     optional = {
         "classification_confidence",
+        # Retained while old experimental shards are migrated.
         "output_language",
-        "language_detection",
     }
     missing = sorted(required - task.keys())
     unexpected = sorted(task.keys() - required - optional)
@@ -425,6 +481,9 @@ def validate_granite_task(
 
     if unexpected:
         raise ValueError(f"Granite task has unexpected fields: {unexpected}")
+
+    if task["schema_version"] != PICTURE_TASK_SCHEMA_VERSION:
+        raise ValueError("Unsupported Granite picture task schema")
 
     if type(task["page_number"]) is not int or task["page_number"] < 1:
         raise ValueError("Granite task page_number must be a positive integer")
@@ -452,10 +511,12 @@ def validate_granite_task(
     ):
         raise ValueError("Granite task classification_confidence must be numeric")
 
-    output_language = task.get("output_language")
+    output_language = task.get("expected_output_language")
 
-    if output_language is not None and output_language not in {"en", "fr"}:
-        raise ValueError("Granite task output_language must be en or fr")
+    if output_language not in {"en", "fr", "unknown"}:
+        raise ValueError(
+            "Granite task expected_output_language must be en, fr, or unknown"
+        )
 
     language_detection = task.get("language_detection")
 
@@ -463,6 +524,10 @@ def validate_granite_task(
         language_detection, dict
     ):
         raise ValueError("Granite task language_detection must be an object")
+    if language_detection is not None and language_detection.get("language") not in {
+        "en", "fr", "unknown"
+    }:
+        raise ValueError("Granite language_detection language is unsupported")
 
     task_type = str(task.get("task_type") or "chart").lower()
 
@@ -512,6 +577,17 @@ def normalize_legacy_granite_task(
     normalized = dict(task)
     normalized.setdefault("task_type", "chart")
     normalized.setdefault("source_run_folder", str(default_run_folder))
+    normalized.setdefault("schema_version", PICTURE_TASK_SCHEMA_VERSION)
+    legacy_language = normalized.get("output_language")
+    normalized.setdefault(
+        "expected_output_language",
+        legacy_language if legacy_language in {"en", "fr"} else "unknown",
+    )
+    normalized.setdefault("language_detection", {
+        "language": normalized["expected_output_language"],
+        "confidence": 0.0,
+        "source": "legacy_task",
+    })
     return normalized
 
 
@@ -586,6 +662,47 @@ def normalize_text(value: Any) -> str:
     return " ".join(text.split())
 
 
+def normalize_evaluation_markdown(markdown: str) -> str:
+    """Neutrally normalize prose while preserving exact math substrings."""
+
+    math_pattern = re.compile(r"(\\\[.*?\\\]|\\\(.*?\\\))", re.DOTALL)
+    parts = math_pattern.split(markdown)
+    for index in range(0, len(parts), 2):
+        normalized = unicodedata.normalize("NFKC", parts[index])
+        normalized = re.sub(r"[ \t]+", " ", normalized)
+        normalized = re.sub(r"\n{3,}", "\n\n", normalized)
+        parts[index] = normalized
+    return "".join(parts)
+
+
+def protect_math_segments(markdown: str) -> tuple[str, dict[str, str]]:
+    """Replace canonical math with collision-checked cleanup sentinels."""
+
+    segments: dict[str, str] = {}
+    pattern = re.compile(r"\\\[.*?\\\]|\\\(.*?\\\)", re.DOTALL)
+
+    def replacement(match: re.Match[str]) -> str:
+        digest = hashlib.sha256(match.group(0).encode("utf-8")).hexdigest()[:16]
+        marker = f"@@PDF_MATH_{len(segments):04d}_{digest}@@"
+        if marker in markdown:
+            raise ValueError("Math protection marker collides with source text")
+        segments[marker] = match.group(0)
+        return marker
+
+    return pattern.sub(replacement, markdown), segments
+
+
+def restore_math_segments(markdown: str, segments: dict[str, str]) -> str:
+    """Restore every protected math segment exactly once."""
+
+    rendered = markdown
+    for marker, segment in segments.items():
+        if rendered.count(marker) != 1:
+            raise ValueError("Protected math segment was lost during cleanup")
+        rendered = rendered.replace(marker, segment)
+    return rendered
+
+
 def compact_text(value: Any) -> str:
     """Create a punctuation-free string for tolerant form-label matching."""
 
@@ -648,33 +765,126 @@ def preferred_language(
         return {**document_detection, "source": "document_text"}
 
     return {
-        "language": "en",
+        "language": "unknown",
         "confidence": 0.0,
         "english_score": 0.0,
         "french_score": 0.0,
         "token_count": 0,
-        "source": "default_english",
+        "source": "insufficient_evidence",
+    }
+
+
+def surrounding_language_text(markdown: str) -> str:
+    """Remove weak or generated regions before detecting page language."""
+
+    text = re.sub(
+        r"\\\(.*?\\\)|\\\[.*?\\\]", " ", markdown or "", flags=re.DOTALL
+    )
+    text = re.sub(
+        r"<math\b[^>]*>.*?</math>", " ", text,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    text = re.sub(
+        r"<!-- extracted-(?:chart|picture):.*?"
+        r"<!-- /extracted-(?:chart|picture):.*?-->",
+        " ",
+        text,
+        flags=re.DOTALL,
+    )
+    retained_lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if (
+            not stripped
+            or stripped.startswith("|")
+            or re.fullmatch(r"[\d\W_]+", stripped)
+        ):
+            continue
+        retained_lines.append(stripped)
+    return "\n".join(retained_lines)
+
+
+def response_language_validation(text: str, expected: str) -> dict[str, Any]:
+    """Detect confident opposing-language output without rejecting short facts."""
+
+    detection = detect_english_french_language(text)
+    detected = str(detection["language"])
+    token_count = int(detection.get("token_count", 0) or 0)
+    confidence = float(detection.get("confidence", 0.0) or 0.0)
+    opposing = expected in {"en", "fr"} and detected in {"en", "fr"} and detected != expected
+    confident_mismatch = opposing and token_count >= 4 and confidence >= 0.35
+    return {
+        "expected_language": expected,
+        "detected_language": detected,
+        "detection": detection,
+        "confident_mismatch": confident_mismatch,
+        "publishable": not confident_mismatch,
+        "rule": "opposing_language_requires_4_tokens_and_0.35_confidence",
+    }
+
+
+def stronger_language_prompt(prompt: dict[str, Any], expected: str) -> dict[str, Any]:
+    """Return the single retry prompt used after a confident mismatch."""
+
+    if expected == "fr":
+        instruction = (
+            "IMPORTANT : la réponse doit être rédigée entièrement en français. "
+            "Ne répondez pas en anglais. "
+        )
+    elif expected == "en":
+        instruction = (
+            "IMPORTANT: write the entire response in English. Do not answer in French. "
+        )
+    else:
+        instruction = "Use the source language and do not assume English. "
+    return {
+        **prompt,
+        "system": instruction + str(prompt["system"]),
+        "prompt_version": str(prompt.get("prompt_version") or "") + "-language-retry",
     }
 
 
 def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return the historical Granite prompts for local comparison runs."""
+    """Return localized, versioned Granite chart prompts."""
 
-    output_language = "French" if language == "fr" else "English"
-    csv_system = (
-        "Extract only information grounded in the chart. Preserve exact "
-        "labels, units, and values. Do not translate, infer missing values, "
-        "or provide aesthetic commentary. Return valid RFC 4180 CSV only, "
-        "quoting every label that contains a comma."
-    )
-    summary_system = (
-        f"Respond only in {output_language} with no more than three short, "
-        "complete factual sentences covering the subject, principal trend or "
-        "comparison, and only important values. Return plain text without "
-        "headings, lists, or Markdown. Mention colour only when it encodes a "
-        "named series, category, status, or threshold. Do not translate source "
-        "labels or infer missing information."
-    )
+    if language == "fr":
+        csv_system = (
+            "Extrayez uniquement les renseignements visibles dans le graphique. "
+            "Conservez exactement les libellés, les séries, les unités et les "
+            "valeurs, sans les traduire. N'inventez aucune valeur manquante. "
+            "Retournez uniquement un CSV RFC 4180 valide."
+        )
+        summary_system = (
+            "Répondez uniquement en français en trois phrases factuelles courtes "
+            "au maximum. Décrivez le sujet, la tendance ou la comparaison "
+            "principale et seulement les valeurs importantes. Conservez sans "
+            "traduction les noms propres, libellés, séries et unités visibles. "
+            "Retournez du texte brut, sans titre, liste ni Markdown."
+        )
+    elif language == "en":
+        csv_system = (
+            "Extract only information visibly grounded in the chart. Preserve "
+            "labels, series names, units, and values exactly without translation. "
+            "Do not invent missing values. Return valid RFC 4180 CSV only."
+        )
+        summary_system = (
+            "Respond only in English with no more than three short factual "
+            "sentences. Cover the subject, principal trend or comparison, and "
+            "only important values. Preserve visible proper names, labels, series "
+            "names, and units without translation. Return plain text without "
+            "headings, lists, or Markdown."
+        )
+    else:
+        csv_system = (
+            "Extract only visibly grounded chart data. Preserve every source "
+            "label, series name, unit, and value exactly. Do not translate or "
+            "invent content. Return valid RFC 4180 CSV only."
+        )
+        summary_system = (
+            "Use the language of the visible surrounding content. Do not assume "
+            "English. Give at most three short factual sentences and preserve "
+            "source labels, proper names, series names, and units without translation."
+        )
     return (
         {
             "system": csv_system,
@@ -684,6 +894,7 @@ def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
         },
         {
             "system": summary_system,
+            # Granite uses this protocol tag to select its chart-summary task.
             "user": "<chart2summary>",
             "max_tokens": 384,
             "prompt_version": "granite-chart-summary-2",
@@ -692,22 +903,38 @@ def chart_prompts(language: str) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def photograph_prompt(language: str) -> dict[str, Any]:
-    """Return the historical Granite photograph prompt."""
+    """Return a localized photograph prompt without an English default."""
 
     if language == "fr":
-        language_instruction = "Respond in detected French."
+        system = (
+            "Répondez uniquement en français en une à trois phrases factuelles. "
+            "Décrivez le sujet principal, l'action, le contexte et tout texte "
+            "visible utile. Conservez sans traduction les noms propres et le "
+            "texte source. Ne devinez jamais l'identité, le lieu, la date, les "
+            "relations, l'intention ni les caractéristiques démographiques. "
+            "Retournez uniquement du texte brut."
+        )
+        user = "Décrivez fidèlement la photographie visible."
+    elif language == "en":
+        system = (
+            "Respond only in English in one to three factual sentences. Cover "
+            "the main subject, action, setting, and useful visible text. Preserve "
+            "proper names and source text without translation. Never guess "
+            "identity, location, date, relationships, intent, or demographics. "
+            "Return plain text only."
+        )
+        user = "Describe the visible photograph faithfully."
     else:
-        language_instruction = "Respond in detected English."
+        system = (
+            "Use the language of the visible source content and do not assume "
+            "English. Describe only visible facts in one to three sentences. "
+            "Preserve proper names and source text without translation. Never "
+            "guess identity, location, date, relationships, intent, or demographics."
+        )
+        user = "Describe the photograph in its source language."
     return {
-        "system": (
-            f"{language_instruction} Produce one to three factual sentences "
-            "covering the main subject, action, setting, and useful visible "
-            "text. Omit colour and decorative detail unless they change the "
-            "meaning. Never guess identity, location, date, relationships, "
-            "intent, or demographics. Preserve source text and proper names. "
-            "Return plain text only, without tags, wrappers, headings, or lists."
-        ),
-        "user": "Describe the photograph.",
+        "system": system,
+        "user": user,
         "max_tokens": 192,
         "prompt_version": "granite-photograph-2",
     }
@@ -883,23 +1110,66 @@ def chart_output_language(
     if override in {"en", "fr"}:
         return override, "command_line_override"
 
-    task_language = str(task.get("output_language") or "").lower()
+    task_language = str(
+        task.get("expected_output_language") or task.get("output_language") or ""
+    ).lower()
 
     if task_language in {"en", "fr"}:
         return task_language, "chart_task"
 
     page_number = int(task.get("page_number", 0) or 0)
-    page_text_path = tasks_path.parent / "pages" / f"page_{page_number:03d}.txt"
+    source_run = Path(
+        str(task.get("source_run_folder") or tasks_path.parent)
+    ).expanduser().resolve()
+    page_text_paths = (
+        source_run / "chandra" / f"page_{page_number:03d}" / "page.md",
+        source_run / "pages" / "tesseract" / f"page_{page_number:03d}.txt",
+        source_run / "pages" / "docling-text" / f"page_{page_number:03d}.txt",
+        source_run / "pages" / "native-text" / f"page_{page_number:03d}.txt",
+    )
 
-    if page_text_path.is_file():
+    for page_text_path in page_text_paths:
+        if not page_text_path.is_file():
+            continue
         page_detection = detect_english_french_language(
-            page_text_path.read_text(encoding="utf-8")
+            surrounding_language_text(
+                page_text_path.read_text(encoding="utf-8")
+            )
         )
-        resolved = preferred_language(page_detection, document_detection)
-        return str(resolved["language"]), str(resolved["source"])
+        if (
+            page_detection["language"] in {"en", "fr"}
+            and int(page_detection["token_count"]) >= 8
+            and float(page_detection["confidence"]) >= 0.1
+        ):
+            return str(page_detection["language"]), str(page_text_path)
 
-    resolved = preferred_language({}, document_detection)
+    source_document_detection = saved_document_language(source_run)
+    resolved = preferred_language(
+        {},
+        source_document_detection
+        if source_document_detection.get("language") in {"en", "fr"}
+        else document_detection,
+    )
     return str(resolved["language"]), str(resolved["source"])
+
+
+def saved_document_language(run_folder: Path) -> dict[str, Any]:
+    """Read aggregated document language, with a raw-text fallback."""
+
+    manifest_path = run_folder / "routing_manifest.json"
+    if manifest_path.is_file():
+        manifest = read_json(manifest_path)
+        language = manifest.get("document_language")
+        if (
+            isinstance(language, dict)
+            and language.get("language") in {"en", "fr", "unknown"}
+        ):
+            return language
+    return detect_english_french_language(
+        surrounding_language_text(
+            read_optional_text(run_folder / "document.md") or ""
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -954,6 +1224,21 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="*",
         default=[],
         help="Explicit test override. Production routing remains policy based.",
+    )
+    extract_parser.add_argument(
+        "--handwriting-pages",
+        type=int,
+        nargs="*",
+        default=[],
+        help="Human-annotated handwriting pages that always require Chandra.",
+    )
+    extract_parser.add_argument(
+        "--routing-policy",
+        type=Path,
+        help=(
+            "Versioned OCR routing policy JSON. The bundled shadow policy is "
+            "used when this option is omitted."
+        ),
     )
     extract_parser.add_argument(
         "--docling-timeout-seconds", type=int, default=600,
@@ -1081,6 +1366,7 @@ def run_inspection(args: argparse.Namespace) -> None:
         import pymupdf
     except ImportError:
         import fitz as pymupdf
+    from ocr_routing import corrupt_text_layer_features, math_span_evidence
 
     pdf_path = args.pdf.expanduser().resolve()
     output_folder = validate_output_tree(
@@ -1101,6 +1387,34 @@ def run_inspection(args: argparse.Namespace) -> None:
             page_number = page_index + 1
             native_text = page.get_text("text")
             native_characters = compact_character_count(native_text)
+            page_area = max(float(page.rect.width * page.rect.height), 1.0)
+            image_rectangles = []
+            for image_info in page.get_images(full=True):
+                try:
+                    for rectangle in page.get_image_rects(image_info[0]):
+                        clipped = rectangle & page.rect
+                        if not clipped.is_empty:
+                            image_rectangles.append(clipped)
+                except (RuntimeError, ValueError):
+                    continue
+            raster_coverage = min(
+                sum(float(rectangle.width * rectangle.height) for rectangle in image_rectangles)
+                / page_area,
+                1.0,
+            )
+            native_spans = [
+                {
+                    "text": str(span.get("text") or ""),
+                    "font": str(span.get("font") or ""),
+                    "size": float(span.get("size", 0.0) or 0.0),
+                    "bbox": [round(float(value), 2) for value in span.get("bbox", [])],
+                }
+                for block in page.get_text("dict").get("blocks", [])
+                for line in block.get("lines", [])
+                for span in line.get("spans", [])
+                if span.get("text")
+            ]
+            formula_evidence = math_span_evidence(native_spans)
 
             widgets = [
                 inspect_widget(widget, page_number)
@@ -1122,6 +1436,11 @@ def run_inspection(args: argparse.Namespace) -> None:
                     "native_text_characters": native_characters,
                     "native_text_file": str(native_text_path),
                     "image_count": len(page.get_images(full=True)),
+                    "raster_coverage": round(raster_coverage, 6),
+                    "native_text_layer_quality": corrupt_text_layer_features(
+                        native_text
+                    ),
+                    "formula_evidence": formula_evidence,
                     "widget_count": len(widgets),
                     "is_scanned_candidate": (
                         native_characters < args.native_text_threshold
@@ -1475,6 +1794,129 @@ def analyze_form_structure(
     }
 
 
+def render_pdf_page_at_dpi(
+    pdf_path: Path,
+    page_number: int,
+    image_path: Path,
+    dpi: int,
+) -> dict[str, Any]:
+    """Render one source PDF page at its real target DPI for OCR probing."""
+
+    try:
+        try:
+            import pymupdf
+        except ImportError:
+            import fitz as pymupdf
+        with pymupdf.open(pdf_path) as source:
+            page = source[page_number - 1]
+            pixmap = page.get_pixmap(dpi=dpi, alpha=False)
+            replace_output_file(
+                image_path,
+                lambda temporary_path: pixmap.save(str(temporary_path)),
+            )
+            return {
+                "renderer": "pymupdf",
+                "width": int(pixmap.width),
+                "height": int(pixmap.height),
+                "dpi": dpi,
+            }
+    except ImportError:
+        import pypdfium2
+
+        source = pypdfium2.PdfDocument(pdf_path)
+        try:
+            page = source[page_number - 1]
+            image = page.render(scale=dpi / 72.0).to_pil().convert("RGB")
+            replace_output_file(image_path, image.save)
+            return {
+                "renderer": "pypdfium2",
+                "width": int(image.width),
+                "height": int(image.height),
+                "dpi": dpi,
+            }
+        finally:
+            source.close()
+
+
+def run_tesseract_tsv_probe(
+    image_path: Path,
+    languages: list[str],
+    artifact_folder: Path,
+    page_number: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run one 300 DPI TSV probe and retain its raw evidence."""
+
+    from ocr_routing import failed_tesseract_features, parse_tesseract_tsv
+
+    tsv_path = artifact_folder / f"page_{page_number:03d}.tsv"
+    text_path = artifact_folder / f"page_{page_number:03d}.txt"
+    started = time.perf_counter()
+    command = [
+        "tesseract", str(image_path), "stdout", "-l", "+".join(languages),
+        "--dpi", "300", "tsv",
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=180,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError(
+                f"Tesseract exited {completed.returncode}: {completed.stderr.strip()}"
+            )
+        write_text_secure(tsv_path, completed.stdout)
+        quality = parse_tesseract_tsv(completed.stdout)
+        write_text_secure(text_path, str(quality["text"]).strip() + "\n")
+        quality["raw_tsv_file"] = str(tsv_path)
+        quality["raw_text_file"] = str(text_path)
+        quality["runtime_seconds"] = round(time.perf_counter() - started, 4)
+        return quality, {
+            "command": command,
+            "return_code": completed.returncode,
+            "stderr": completed.stderr.strip(),
+        }
+    except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError) as error:
+        quality = failed_tesseract_features(f"{type(error).__name__}: {error}")
+        quality["runtime_seconds"] = round(time.perf_counter() - started, 4)
+        write_text_secure(
+            artifact_folder / f"page_{page_number:03d}.error.txt",
+            str(quality["error"]) + "\n",
+        )
+        return quality, {"command": command, "error": quality["error"]}
+
+
+def chandra_system_prompt(page_class: str, reasons: list[str]) -> str:
+    """Build a faithful page prompt without dropping secondary structures."""
+
+    instructions = [
+        "Perform faithful layout-preserving OCR in reading order.",
+        "Do not invent missing content.",
+    ]
+    if page_class == "formula_page":
+        instructions.append(
+            "Preserve equations exactly as KaTeX-compatible LaTeX in <math> "
+            "elements and do not repair unclear expressions."
+        )
+    if any(
+        reason in reasons
+        for reason in ("manual_override", "manual_handwriting")
+    ):
+        instructions.append(
+            "Transcribe handwriting exactly and preserve uncertainty."
+        )
+    if "scanned_or_flattened_form" in reasons:
+        instructions.append(
+            "Preserve every form label and value association, checkbox state, "
+            "table, and handwritten entry."
+        )
+    return " ".join(instructions)
+
+
 def run_docling_extraction(
     pdf_path: Path,
     output_folder: Path,
@@ -1482,6 +1924,8 @@ def run_docling_extraction(
     languages: list[str],
     chandra_routing_mode: str,
     force_chandra_pages: set[int],
+    handwriting_pages: set[int] | None = None,
+    routing_policy_path: Path | None = None,
     docling_timeout_seconds: int = 600,
 ) -> None:
     """Run Docling, save extracted assets, and create the routing manifest."""
@@ -1498,12 +1942,18 @@ def run_docling_extraction(
     from docling.document_converter import DocumentConverter, PdfFormatOption
     from ocr_routing import (
         CHANDRA_TASK_SCHEMA_VERSION,
-        ROUTING_POLICY_VERSION,
+        classify_page,
+        combine_formula_evidence,
+        compute_image_quality,
         compute_quality_features,
+        failed_tesseract_features,
+        load_routing_policy,
         route_page,
     )
 
     require_files(pdf_path, inspection_path)
+    routing_policy = load_routing_policy(routing_policy_path)
+    handwriting_pages = handwriting_pages or set()
 
     artifacts_value = os.environ.get("DOCLING_ARTIFACTS_PATH")
 
@@ -1518,6 +1968,8 @@ def run_docling_extraction(
     charts_folder = output_folder / "charts"
     page_text_folder = output_folder / "pages" / "docling-text"
     page_markdown_folder = output_folder / "pages" / "markdown"
+    tesseract_folder = output_folder / "pages" / "tesseract"
+    tesseract_page_folder = output_folder / "assets" / "tesseract-pages"
     chandra_page_folder = assets_folder / "chandra-pages"
     chandra_results_folder = output_folder / "chandra"
 
@@ -1527,6 +1979,8 @@ def run_docling_extraction(
         charts_folder,
         page_text_folder,
         page_markdown_folder,
+        tesseract_folder,
+        tesseract_page_folder,
         chandra_page_folder,
         chandra_results_folder,
     ):
@@ -1577,7 +2031,7 @@ def run_docling_extraction(
     write_json(output_folder / "document.json", document.export_to_dict())
 
     document_language_detection = detect_english_french_language(
-        document_markdown
+        surrounding_language_text(document_markdown)
     )
     document_language = preferred_language(
         document_language_detection,
@@ -1588,6 +2042,7 @@ def run_docling_extraction(
     # different pages.
     page_text: dict[int, list[str]] = defaultdict(list)
     text_boxes_by_page: dict[int, list[dict[str, float]]] = defaultdict(list)
+    formula_regions_by_page: dict[int, list[dict[str, Any]]] = defaultdict(list)
 
     for item in document.texts:
         page_number = docling_item_page_number(item)
@@ -1598,6 +2053,41 @@ def run_docling_extraction(
         text_box = docling_item_bounding_box(item)
         if page_number is not None and text_box is not None:
             text_boxes_by_page[page_number].append(text_box)
+        label = str(getattr(item, "label", "") or "").casefold()
+        if page_number is not None and any(
+            marker in label for marker in ("formula", "equation")
+        ):
+            formula_regions_by_page[page_number].append({
+                "bounding_box": text_box,
+                "label": str(getattr(item, "label", "") or "formula"),
+            })
+
+    # Some Docling releases expose formula items through iterate_items rather
+    # than document.texts. Read both interfaces and deduplicate below.
+    iterate_items = getattr(document, "iterate_items", None)
+    if callable(iterate_items):
+        try:
+            for entry in iterate_items():
+                item = entry[0] if isinstance(entry, tuple) else entry
+                label = str(getattr(item, "label", "") or "").casefold()
+                if not any(
+                    marker in label for marker in ("formula", "equation")
+                ):
+                    continue
+                page_number = docling_item_page_number(item)
+                if page_number is not None:
+                    candidate = {
+                        "bounding_box": docling_item_bounding_box(item),
+                        "label": str(
+                            getattr(item, "label", "") or "formula"
+                        ),
+                    }
+                    if candidate not in formula_regions_by_page[page_number]:
+                        formula_regions_by_page[page_number].append(candidate)
+        except (AttributeError, TypeError):
+            # The document.texts route above remains authoritative for older
+            # Docling iterator signatures.
+            pass
 
     # Export every table to a separate CSV file.
     table_counters: dict[int, int] = defaultdict(int)
@@ -1687,6 +2177,7 @@ def run_docling_extraction(
             picture_record["granite_task_type"] = task_type
             picture_tasks.append(
                 {
+                    "schema_version": PICTURE_TASK_SCHEMA_VERSION,
                     "task_type": task_type,
                     "source_run_folder": str(output_folder),
                     "page_number": page_number,
@@ -1697,6 +2188,13 @@ def run_docling_extraction(
                     ],
                     "image": str(image_path),
                     "output_folder": str(granite_output_folder),
+                    # Filled from reliable page or document prose below.
+                    "expected_output_language": "unknown",
+                    "language_detection": {
+                        "language": "unknown",
+                        "confidence": 0.0,
+                        "source": "pending_page_language",
+                    },
                 }
             )
 
@@ -1741,7 +2239,9 @@ def run_docling_extraction(
         tables = tables_by_page.get(page_number, [])
         pictures = pictures_by_page.get(page_number, [])
         text = "\n".join(page_text.get(page_number, []))
-        page_language_detection = detect_english_french_language(text)
+        page_language_detection = detect_english_french_language(
+            surrounding_language_text(text)
+        )
         page_language = preferred_language(
             page_language_detection,
             document_language,
@@ -1819,18 +2319,6 @@ def run_docling_extraction(
         form_coverage = clipped_box_coverage(
             form_boxes, page_width, page_height
         )
-        features = compute_quality_features(
-            text,
-            native_text or "",
-            page_width=page_width,
-            page_height=page_height,
-            rotation=int(inspection_page.get("rotation", 0) or 0),
-            image_count=int(inspection_page.get("image_count", 0) or 0),
-            picture_coverage=picture_coverage,
-            table_coverage=table_coverage,
-            form_coverage=form_coverage,
-            text_like_coverage=text_coverage,
-        )
         is_blank = (
             not text.strip()
             and not (native_text or "").strip()
@@ -1843,31 +2331,138 @@ def run_docling_extraction(
             picture.get("classification", {}).get("is_photograph")
             for picture in pictures
         ) and not text.strip() and not tables and not widgets
+        formula_evidence = combine_formula_evidence(
+            inspection_page.get("formula_evidence"),
+            formula_regions_by_page.get(page_number, []),
+        )
+        page_class, class_reasons = classify_page(
+            native_text=native_text or "",
+            is_scan_candidate=is_scanned,
+            is_blank=is_blank,
+            is_photograph_only=is_photo_only,
+            has_formula=bool(formula_evidence["is_formula_page"]),
+            is_flattened_form=is_scanned and is_form_candidate and not widgets,
+            manual_handwriting=page_number in handwriting_pages,
+            raster_coverage=float(
+                inspection_page.get("raster_coverage", 0.0) or 0.0
+            ),
+        )
+        tesseract_quality: dict[str, Any] = {}
+        image_quality: dict[str, Any] = {}
+        tesseract_probe: dict[str, Any] = {"status": "not_required"}
+        if page_class in {"printed_scan", "degraded_text_layer"}:
+            probe_image_path = (
+                tesseract_page_folder / f"page_{page_number:03d}.png"
+            )
+            try:
+                render_metadata = render_pdf_page_at_dpi(
+                    pdf_path, page_number, probe_image_path, 300
+                )
+                image_quality = compute_image_quality(
+                    probe_image_path, effective_source_dpi=300.0
+                )
+                tesseract_quality, invocation = run_tesseract_tsv_probe(
+                    probe_image_path,
+                    languages,
+                    tesseract_folder,
+                    page_number,
+                )
+                tesseract_probe = {
+                    "status": (
+                        "success"
+                        if tesseract_quality.get("execution_succeeded")
+                        else "failed"
+                    ),
+                    "image_file": str(probe_image_path),
+                    "render": render_metadata,
+                    "invocation": invocation,
+                }
+            except Exception as error:
+                tesseract_quality = failed_tesseract_features(
+                    f"{type(error).__name__}: {error}"
+                )
+                tesseract_probe = {
+                    "status": "failed",
+                    "error": tesseract_quality["error"],
+                }
+        features = compute_quality_features(
+            text,
+            native_text or "",
+            tesseract_quality=tesseract_quality,
+            image_quality=image_quality,
+            page_width=page_width,
+            page_height=page_height,
+            rotation=int(inspection_page.get("rotation", 0) or 0),
+            image_count=int(inspection_page.get("image_count", 0) or 0),
+            picture_coverage=picture_coverage,
+            table_coverage=table_coverage,
+            form_coverage=form_coverage,
+            text_like_coverage=text_coverage,
+        )
         decision = route_page(
             features,
             mode=chandra_routing_mode,
+            page_class=page_class,
+            policy=routing_policy,
             is_scan_candidate=is_scanned,
             is_blank=is_blank,
             is_photograph_only=is_photo_only,
             is_flattened_form=is_scanned and is_form_candidate and not widgets,
             has_interactive_widgets=bool(widgets),
+            has_formula=bool(formula_evidence["is_formula_page"]),
+            manual_handwriting=page_number in handwriting_pages,
             manual_force=page_number in force_chandra_pages,
-            extraction_failed=(
-                not is_blank
-                and not is_photo_only
-                and int(features["character_count"]) == 0
-            ),
-            extraction_partial=(
-                is_scanned
-                and int(features["character_count"]) > 0
-                and (
-                    float(features["replacement_ratio"]) >= 0.01
-                    or float(features["repetition_ratio"]) >= 0.10
-                )
-            ),
+            # Page escalation is based on the independent Tesseract probe.
+            # A weak Docling page alone must not override acceptable CPU OCR.
+            extraction_failed=False,
+            extraction_partial=False,
         )
+        decision["reasons"] = list(dict.fromkeys([
+            *class_reasons,
+            *(
+                ["scanned_or_flattened_form"]
+                if is_scanned and is_form_candidate and not widgets
+                else []
+            ),
+            *decision["reasons"],
+        ]))
         decision["page_number"] = page_number
         routing_decisions.append(decision)
+
+        page_merge_status = "pending" if decision["submit"] else "not_required"
+        source_reconciliation: dict[str, Any] | None = None
+        selected_source_text = (
+            str(tesseract_quality.get("text") or "")
+            if decision["selected_text_source"] == "tesseract"
+            else str(native_text or "")
+            if decision["selected_text_source"] == "native"
+            else ""
+        )
+        if selected_source_text.strip():
+            temporary_page = {
+                "docling_markdown_file": str(page_markdown_path),
+                "tables": tables,
+                "pictures": pictures,
+                "routing_provenance": {
+                    "page_width": page_width,
+                    "page_height": page_height,
+                },
+            }
+            selected_text, source_reconciliation = reconcile_chandra_page_blocks(
+                temporary_page,
+                {
+                    "parsed_markdown": selected_source_text,
+                    "layout_blocks": [],
+                },
+            )
+            page_markdown = (
+                f"<!-- page-boundary:start:{page_number} -->\n"
+                f"{selected_text.strip()}\n"
+                f"<!-- page-boundary:end:{page_number} -->\n"
+            )
+            write_text_secure(page_markdown_path, page_markdown)
+            page_markdown_parts[-1] = page_markdown
+            page_merge_status = source_reconciliation["status"]
 
         if decision["submit"]:
             if page_markdown_method != "docling_page_markdown":
@@ -1909,13 +2504,12 @@ def run_docling_extraction(
                 "temperature": 0,
                 "top_p": 0.1,
                 "priority": decision["priority"],
+                "route_class": page_class,
+                "expected_language": page_language["language"],
+                "formula_region_hints": formula_evidence["regions"],
                 "routing_reasons": decision["reasons"],
-                "system_prompt": (
-                    "Transcribe handwriting exactly and preserve reading order, layout, and uncertainty."
-                    if "manual_override" in decision["reasons"]
-                    else "Preserve every form label and value association, checkbox state, table, and handwritten entry."
-                    if "scanned_or_flattened_form" in decision["reasons"]
-                    else "Perform faithful layout-preserving OCR in reading order. Do not invent missing content."
+                "system_prompt": chandra_system_prompt(
+                    page_class, decision["reasons"]
                 ),
             })
             asset_records.append({
@@ -1972,6 +2566,17 @@ def run_docling_extraction(
         pages.append(
             {
                 "page_number": page_number,
+                "page_class": page_class,
+                "selected_text_source": decision["selected_text_source"],
+                "tesseract_quality": tesseract_quality,
+                "image_quality": image_quality,
+                "tesseract_probe": tesseract_probe,
+                "routing_policy_version": routing_policy["policy_version"],
+                "route_reason_codes": decision["reasons"],
+                "formula_regions": formula_evidence["regions"],
+                "formula_evidence": formula_evidence,
+                "merge_status": page_merge_status,
+                "selected_source_block_reconciliation": source_reconciliation,
                 "is_scanned_candidate": is_scanned,
                 "native_text_characters": inspection_page.get(
                     "native_text_characters", 0
@@ -2003,6 +2608,43 @@ def run_docling_extraction(
             }
         )
 
+    reliable_document_parts: list[str] = []
+    for page in pages:
+        source = page.get("selected_text_source")
+        if source == "native":
+            source_path = inspection_pages.get(
+                int(page["page_number"]), {}
+            ).get("native_text_file")
+        elif source == "tesseract":
+            source_path = page.get("tesseract_quality", {}).get("raw_text_file")
+        else:
+            source_path = page.get("docling_text_file")
+        source_text = (
+            read_optional_text(Path(str(source_path))) if source_path else ""
+        ) or ""
+        if source_text.strip():
+            reliable_document_parts.append(source_text)
+        page_detection = detect_english_french_language(
+            surrounding_language_text(source_text)
+        )
+        page["local_language_detection"] = page_detection
+
+    aggregate_detection = detect_english_french_language(
+        surrounding_language_text("\n".join(reliable_document_parts))
+    )
+    document_language = preferred_language(
+        aggregate_detection, aggregate_detection
+    )
+    document_language["source"] = "selected_page_text_aggregate"
+    for page in pages:
+        page_language = preferred_language(
+            page["local_language_detection"], document_language
+        )
+        page["detected_language"] = page_language
+        for picture in page.get("pictures", []):
+            picture["output_language"] = page_language["language"]
+            picture["language_detection"] = page_language
+
     page_language_by_number = {
         int(page["page_number"]): page["detected_language"]
         for page in pages
@@ -2013,10 +2655,11 @@ def run_docling_extraction(
             int(task["page_number"]),
             document_language,
         )
-        task["output_language"] = language_info["language"]
+        task["expected_output_language"] = language_info["language"]
         task["language_detection"] = language_info
 
     manifest = {
+        "schema_version": "routing-manifest-2.0",
         "pipeline_version": PIPELINE_VERSION,
         "source_pdf": str(pdf_path),
         "output_folder": str(output_folder),
@@ -2043,7 +2686,8 @@ def run_docling_extraction(
         ),
         "widget_count": len(inspection.get("widgets", [])),
         "chandra_routing_mode": chandra_routing_mode,
-        "chandra_routing_policy_version": ROUTING_POLICY_VERSION,
+        "chandra_routing_policy_version": routing_policy["policy_version"],
+        "routing_policy": routing_policy,
         "chandra_selected_page_count": sum(item["selected"] for item in routing_decisions),
         "chandra_task_count": len(chandra_tasks),
         "pages": pages,
@@ -2285,10 +2929,10 @@ def replace_route(
 
 
 def normalized_output_language(value: Any) -> str:
-    """Return the supported output language, defaulting safely to English."""
+    """Return en, fr, or an explicit unknown language."""
 
     language = str(value or "").strip().lower()
-    return language if language in {"en", "fr"} else "en"
+    return language if language in {"en", "fr", "unknown"} else "unknown"
 
 
 def readable_fallback_field_label(
@@ -2518,6 +3162,8 @@ def run_extraction(args: argparse.Namespace) -> None:
         languages=args.languages,
         chandra_routing_mode=args.chandra_routing_mode,
         force_chandra_pages=set(args.force_chandra_pages),
+        handwriting_pages=set(args.handwriting_pages),
+        routing_policy_path=args.routing_policy,
         docling_timeout_seconds=args.docling_timeout_seconds,
     )
     run_form_processing(output_folder=output_folder)
@@ -2623,7 +3269,7 @@ def process_granite_picture_task(
     start_time = time.perf_counter()
     model_requests: list[dict[str, Any]] = []
 
-    def timed_granite_request(prompt: str) -> str:
+    def timed_granite_request(prompt: dict[str, Any]) -> str:
         request_started = time.time()
         result = run_granite_task(
             model, processor, image, prompt, torch_module
@@ -2636,6 +3282,7 @@ def process_granite_picture_task(
             "latency_seconds": round(request_ended - request_started, 4),
             "http_outcome": "local_model_success",
             "task_type": task_type,
+            "prompt_version": prompt.get("prompt_version"),
         })
         return result
 
@@ -2672,6 +3319,32 @@ def process_granite_picture_task(
             validate_photo_description(picture_summary)
             chart_data = ""
 
+        summary_attempts = [picture_summary]
+        response_validation = response_language_validation(
+            picture_summary, output_language
+        )
+        retry_outcome = "not_required"
+        if response_validation["confident_mismatch"]:
+            retry_prompt = stronger_language_prompt(
+                summary_prompt if task_type == "chart" else photograph_prompt(output_language),
+                output_language,
+            )
+            picture_summary = timed_granite_request(retry_prompt)
+            if task_type == "photograph":
+                picture_summary = normalize_granite_photo_description(
+                    picture_summary
+                )
+                validate_photo_description(picture_summary)
+            summary_attempts.append(picture_summary)
+            response_validation = response_language_validation(
+                picture_summary, output_language
+            )
+            retry_outcome = (
+                "language_corrected"
+                if response_validation["publishable"]
+                else "language_mismatch"
+            )
+
     inference_seconds = time.perf_counter() - start_time
 
     if task_type == "chart":
@@ -2681,11 +3354,21 @@ def process_granite_picture_task(
     else:
         summary_filename = "picture_summary.txt"
 
-    write_text_secure(
-        output_folder / summary_filename, picture_summary.strip() + "\n"
+    for attempt_number, raw_summary in enumerate(summary_attempts, start=1):
+        write_text_secure(
+            output_folder / f"raw_summary_attempt_{attempt_number}.txt",
+            raw_summary.strip() + "\n",
+        )
+    published_summary = (
+        picture_summary.strip() if response_validation["publishable"] else ""
     )
+    if published_summary:
+        write_text_secure(
+            output_folder / summary_filename, published_summary + "\n"
+        )
     metadata = {
-        "status": "success",
+        "schema_version": PICTURE_RESULT_SCHEMA_VERSION,
+        "status": "success" if published_summary else "language_mismatch",
         "model_id": model_id,
         "model_snapshot": model_path,
         "image": str(image_path),
@@ -2695,8 +3378,17 @@ def process_granite_picture_task(
         "model_requests": model_requests,
         "classification": task["classification"],
         "classification_confidence": task.get("classification_confidence"),
+        "expected_output_language": output_language,
         "output_language": output_language,
         "language_source": language_source,
+        "language_detection": task.get("language_detection"),
+        "response_language_validation": response_validation,
+        "response_language_retry_outcome": retry_outcome,
+        "published_language": (
+            response_validation["detected_language"]
+            if published_summary
+            else "none"
+        ),
         "gpu": torch_module.cuda.get_device_name(0),
         "dtype": "torch.float16",
         "model_load_allocation_seconds": round(
@@ -2817,9 +3509,7 @@ def run_granite_service(args: argparse.Namespace) -> None:
     tasks_path = args.tasks_jsonl.expanduser().resolve(strict=True)
     trusted_root = args.trusted_output_root.expanduser().resolve(strict=True)
     run_folder = validate_output_tree(tasks_path.parent, trusted_root)
-    document_detection = detect_english_french_language(
-        read_optional_text(run_folder / "document.md") or ""
-    )
+    document_detection = saved_document_language(run_folder)
 
     for line_number, line in enumerate(
         tasks_path.read_text(encoding="utf-8").splitlines(), start=1
@@ -2835,46 +3525,84 @@ def run_granite_service(args: argparse.Namespace) -> None:
             )
             started = time.perf_counter()
             prompts: dict[str, Any]
+            model_requests: list[dict[str, Any]] = []
+
+            def request(prompt: dict[str, Any]) -> str:
+                content, request_record = granite_service_request_record(
+                    args.endpoint,
+                    args.model_id,
+                    Path(task["image"]),
+                    prompt,
+                )
+                validate_service_generation(content, request_record)
+                model_requests.append(request_record)
+                return content
+
             if task["task_type"] == "chart":
                 csv_prompt, summary_prompt = chart_prompts(language)
                 chart_data = strip_markdown_code_fence(
-                    granite_service_request(
-                        args.endpoint,
-                        args.model_id,
-                        Path(task["image"]),
-                        csv_prompt,
-                    )
+                    request(csv_prompt)
                 ) or ""
-                summary = granite_service_request(
-                    args.endpoint,
-                    args.model_id,
-                    Path(task["image"]),
-                    summary_prompt,
-                )
+                chart_data = normalize_chart_csv(chart_data)
+                summary = request(summary_prompt)
                 write_text_secure(output_folder / "chart_data.csv", chart_data + "\n")
                 write_text_secure(output_folder / "chart_data.txt", chart_data + "\n")
-                write_text_secure(output_folder / "chart_summary.txt", summary + "\n")
                 prompts = {"chart_csv": csv_prompt, "chart_summary": summary_prompt}
             else:
                 photo_prompt = photograph_prompt(language)
-                summary = granite_service_request(
-                    args.endpoint,
-                    args.model_id,
-                    Path(task["image"]),
-                    photo_prompt,
-                )
-                write_text_secure(output_folder / "picture_summary.txt", summary + "\n")
+                summary_prompt = photo_prompt
+                summary = normalize_granite_photo_description(request(photo_prompt))
+                validate_photo_description(summary)
                 prompts = {"photograph": photo_prompt}
+            summary_attempts = [summary]
+            response_validation = response_language_validation(summary, language)
+            retry_outcome = "not_required"
+            if response_validation["confident_mismatch"]:
+                retry_prompt = stronger_language_prompt(summary_prompt, language)
+                summary = request(retry_prompt)
+                if task["task_type"] == "photograph":
+                    summary = normalize_granite_photo_description(summary)
+                    validate_photo_description(summary)
+                summary_attempts.append(summary)
+                response_validation = response_language_validation(summary, language)
+                retry_outcome = (
+                    "language_corrected"
+                    if response_validation["publishable"]
+                    else "language_mismatch"
+                )
+            for attempt_number, raw_summary in enumerate(summary_attempts, start=1):
+                write_text_secure(
+                    output_folder / f"raw_summary_attempt_{attempt_number}.txt",
+                    raw_summary.strip() + "\n",
+                )
+            published_summary = summary.strip() if response_validation["publishable"] else ""
+            if published_summary:
+                summary_name = (
+                    "chart_summary.txt"
+                    if task["task_type"] == "chart"
+                    else "picture_summary.txt"
+                )
+                write_text_secure(output_folder / summary_name, published_summary + "\n")
             write_json(output_folder / "granite_metadata.json", {
-                "status": "success",
+                "schema_version": PICTURE_RESULT_SCHEMA_VERSION,
+                "status": "success" if published_summary else "language_mismatch",
                 "model_id": args.model_id,
                 "task_type": task["task_type"],
                 "page_number": task["page_number"],
                 "picture_number": task["picture_number"],
                 "classification": task["classification"],
                 "classification_confidence": task.get("classification_confidence"),
+                "expected_output_language": language,
                 "output_language": language,
                 "language_source": language_source,
+                "language_detection": task.get("language_detection"),
+                "response_language_validation": response_validation,
+                "response_language_retry_outcome": retry_outcome,
+                "published_language": (
+                    response_validation["detected_language"]
+                    if published_summary else "none"
+                ),
+                "model_requests": model_requests,
                 "prompt_version": GRANITE_PROMPT_VERSION,
                 "prompts": prompts,
                 "generation_settings": {"temperature": 0},
@@ -3063,8 +3791,7 @@ def run_charts(args: argparse.Namespace) -> None:
     print("Model dtype: torch.float16")
 
     total_inference_seconds = 0.0
-    document_markdown = read_optional_text(tasks_path.parent / "document.md") or ""
-    document_detection = detect_english_french_language(document_markdown)
+    document_detection = saved_document_language(tasks_path.parent)
     language_counts: dict[str, int] = defaultdict(int)
     task_type_counts: dict[str, int] = defaultdict(int)
     model_load_allocation = model_load_seconds / len(tasks)
@@ -3111,6 +3838,7 @@ def run_charts(args: argparse.Namespace) -> None:
             )
             total_inference_seconds += inference_seconds
             failure = {
+                "schema_version": PICTURE_RESULT_SCHEMA_VERSION,
                 "status": "failed",
                 "task_type": task_type,
                 "source_run_folder": task["source_run_folder"],
@@ -3118,6 +3846,11 @@ def run_charts(args: argparse.Namespace) -> None:
                 "output_folder": task["output_folder"],
                 "page_number": task["page_number"],
                 "picture_number": task["picture_number"],
+                "expected_output_language": task[
+                    "expected_output_language"
+                ],
+                "language_detection": task.get("language_detection"),
+                "published_language": "none",
                 "model_load_allocation_seconds": round(
                     model_load_allocation, 4
                 ),
@@ -3516,7 +4249,7 @@ def build_training_markdown(
             f"{len(document_markdown)} characters"
         )
 
-    rendered = document_markdown
+    rendered, protected_math = protect_math_segments(document_markdown)
     forms = forms or []
     form_blocks_simplified = len(forms)
     action_buttons_discarded = sum(
@@ -3549,6 +4282,7 @@ def build_training_markdown(
     rendered = chart_marker_pattern.sub("", rendered)
     rendered = re.sub(r"[ \t]+\n", "\n", rendered)
     rendered = re.sub(r"\n{3,}", "\n\n", rendered).strip() + "\n"
+    rendered = restore_math_segments(rendered, protected_math)
 
     if len(rendered) > MAX_TRAINING_TEXT_CHARACTERS:
         raise ValueError(
@@ -4220,13 +4954,22 @@ def replace_markdown_tables_with_html(
 
     language = normalized_output_language(language)
     labels = DOCUMENT_MARKDOWN_LABELS[language]
+    embedded_names = set(re.findall(
+        r"<!--\s*csv-table:([^>]+?)\s*-->",
+        document_markdown,
+        flags=re.IGNORECASE,
+    ))
     html_tables: list[str] = []
+    already_embedded_count = 0
 
     for csv_path in table_files:
         html_table = csv_to_embedded_html_table(csv_path)
         html_path = csv_path.with_suffix(".html")
         write_text_secure(html_path, html_table + "\n")
-        html_tables.append(html_table)
+        if csv_path.name in embedded_names:
+            already_embedded_count += 1
+        else:
+            html_tables.append(html_table)
 
     block_ranges = markdown_table_block_ranges(document_markdown)
     replacement_count = min(len(block_ranges), len(html_tables))
@@ -4272,6 +5015,7 @@ def replace_markdown_tables_with_html(
         "csv_table_count": len(table_files),
         "markdown_table_blocks_found": len(block_ranges),
         "html_tables_replaced_in_document": replacement_count,
+        "html_tables_already_embedded": already_embedded_count,
         "html_tables_appended_as_fallback": len(unmatched_html_tables),
         "unmatched_markdown_table_blocks": max(
             len(block_ranges) - replacement_count,
@@ -4313,8 +5057,8 @@ def inline_chart_markdown(
         or "en"
     ).lower()
 
-    if output_language not in {"en", "fr"}:
-        output_language = "en"
+    if output_language not in {"en", "fr", "unknown"}:
+        output_language = "unknown"
 
     labels = CHART_MARKDOWN_LABELS[output_language]
     classification_label = CHART_CLASS_LABELS[output_language].get(
@@ -4700,6 +5444,189 @@ def replace_page_boundary_markdown(
     return rendered, replacements == 1
 
 
+def normalized_page_box(
+    box: Any, page_width: float, page_height: float
+) -> list[float] | None:
+    """Normalize Docling or Chandra boxes to left, top, right, bottom."""
+
+    if isinstance(box, dict):
+        try:
+            left = float(box["left"])
+            right = float(box["right"])
+            first_y = float(box["top"])
+            second_y = float(box["bottom"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        top, bottom = sorted((first_y, second_y))
+        values = [left, top, right, bottom]
+    elif isinstance(box, (list, tuple)) and len(box) == 4:
+        try:
+            values = [float(value) for value in box]
+        except (TypeError, ValueError):
+            return None
+    else:
+        return None
+    if max(abs(value) for value in values) <= 1.0:
+        return [max(0.0, min(value, 1.0)) for value in values]
+    if page_width <= 0 or page_height <= 0:
+        return None
+    return [
+        max(0.0, min(values[0] / page_width, 1.0)),
+        max(0.0, min(values[1] / page_height, 1.0)),
+        max(0.0, min(values[2] / page_width, 1.0)),
+        max(0.0, min(values[3] / page_height, 1.0)),
+    ]
+
+
+def box_overlap_ratio(first: list[float], second: list[float]) -> float:
+    """Return intersection over the smaller block area."""
+
+    intersection_width = max(0.0, min(first[2], second[2]) - max(first[0], second[0]))
+    intersection_height = max(0.0, min(first[3], second[3]) - max(first[1], second[1]))
+    intersection = intersection_width * intersection_height
+    first_area = max((first[2] - first[0]) * (first[3] - first[1]), 0.0)
+    second_area = max((second[2] - second[0]) * (second[3] - second[1]), 0.0)
+    return intersection / min(first_area, second_area) if min(first_area, second_area) else 0.0
+
+
+def remove_markdown_table_blocks(markdown: str) -> str:
+    """Remove model tables before inserting CSV-authoritative table blocks."""
+
+    without_html = re.sub(
+        r"<table\b[^>]*>.*?</table>",
+        "",
+        markdown,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    lines = without_html.splitlines()
+    ranges = markdown_table_block_ranges(without_html)
+    for start, end in reversed(ranges):
+        del lines[start:end]
+    return "\n".join(lines)
+
+
+def reconcile_chandra_page_blocks(
+    page: dict[str, Any],
+    result: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Use Chandra prose while retaining authoritative structural blocks."""
+
+    chandra_markdown = remove_markdown_table_blocks(
+        str(result.get("parsed_markdown") or "")
+    ).replace("<!-- image -->", "")
+    original_path = Path(str(page.get("docling_markdown_file") or ""))
+    original = read_optional_text(original_path) if original_path.is_file() else ""
+    original_table_ranges = markdown_table_block_ranges(original or "")
+    original_lines = (original or "").splitlines()
+    original_table_blocks = [
+        "\n".join(original_lines[start:end])
+        for start, end in original_table_ranges
+    ]
+    page_width = float(page.get("routing_provenance", {}).get("page_width", 0.0) or 0.0)
+    page_height = float(page.get("routing_provenance", {}).get("page_height", 0.0) or 0.0)
+    authoritative: list[dict[str, Any]] = []
+    for index, table in enumerate(page.get("tables", [])):
+        csv_path = Path(str(table["csv_file"]))
+        block = (
+            original_table_blocks[index]
+            if index < len(original_table_blocks)
+            else (
+                f"<!-- csv-table:{csv_path.name} -->\n"
+                f"{csv_to_embedded_html_table(csv_path)}"
+            )
+        )
+        authoritative.append({
+            "kind": "table",
+            "bounding_box": normalized_page_box(
+                table.get("bounding_box"), page_width, page_height
+            ),
+            "content": block,
+            "source": str(csv_path),
+        })
+    for picture in page.get("pictures", []):
+        authoritative.append({
+            "kind": (
+                "granite_picture"
+                if picture.get("granite_task_type")
+                else "excluded_picture"
+                if picture.get("classification", {}).get("is_excluded")
+                else "retained_picture"
+            ),
+            "bounding_box": normalized_page_box(
+                picture.get("bounding_box"), page_width, page_height
+            ),
+            "content": "<!-- image -->",
+            "source": picture.get("image_file"),
+        })
+
+    chandra_blocks = result.get("layout_blocks") or []
+    matched_chandra: set[int] = set()
+    for block in authoritative:
+        if not block["bounding_box"]:
+            continue
+        for candidate in chandra_blocks:
+            candidate_label = str(candidate.get("label") or "").casefold()
+            structurally_compatible = (
+                "table" in candidate_label
+                if block["kind"] == "table"
+                else any(
+                    marker in candidate_label
+                    for marker in ("picture", "image", "figure", "chart")
+                )
+            )
+            if not structurally_compatible:
+                continue
+            candidate_box = normalized_page_box(
+                candidate.get("bounding_box"), 1.0, 1.0
+            )
+            if candidate_box and box_overlap_ratio(
+                block["bounding_box"], candidate_box
+            ) >= 0.3:
+                matched_chandra.add(int(candidate.get("block_number", 0) or 0))
+                block["matched_chandra_block"] = candidate.get("block_number")
+                break
+
+    lines = chandra_markdown.splitlines()
+    for block in sorted(
+        authoritative,
+        key=lambda item: (
+            (item["bounding_box"] or [0.0, 1.0])[1],
+            (item["bounding_box"] or [0.0])[0],
+        ),
+        reverse=True,
+    ):
+        if block["bounding_box"]:
+            insertion = round(block["bounding_box"][1] * len(lines))
+            insertion = max(0, min(insertion, len(lines)))
+        else:
+            insertion = len(lines)
+        lines[insertion:insertion] = ["", str(block["content"]), ""]
+
+    unmatched_chandra = [
+        int(block.get("block_number", 0) or 0)
+        for block in chandra_blocks
+        if int(block.get("block_number", 0) or 0) not in matched_chandra
+    ]
+    partial_reasons = []
+    if any(block["bounding_box"] is None for block in authoritative):
+        partial_reasons.append("authoritative_block_missing_bbox")
+    if authoritative and not chandra_blocks:
+        partial_reasons.append("chandra_layout_blocks_unavailable")
+    metadata = {
+        "status": "merge_partial" if partial_reasons else "merged",
+        "method": "page_bbox_overlap_and_vertical_order",
+        "authoritative_block_count": len(authoritative),
+        "matched_chandra_block_count": len(matched_chandra),
+        "unmatched_chandra_blocks_retained": unmatched_chandra,
+        "partial_reasons": partial_reasons,
+        "authoritative_blocks": [
+            {key: value for key, value in block.items() if key != "content"}
+            for block in authoritative
+        ],
+    }
+    return "\n".join(lines).strip(), metadata
+
+
 def page_requires_docling_preservation(page: dict[str, Any]) -> list[str]:
     """Return authoritative structures that block whole-page OCR replacement."""
 
@@ -4731,6 +5658,7 @@ def run_finalize(args: argparse.Namespace) -> None:
     chandra_complete = True
     chandra_successful_pages = 0
     chandra_failed_pages = 0
+    chandra_merge_partial_pages = 0
     page_markdown = read_optional_text(output_folder / "document_pages.md") or ""
 
     for page in manifest.get("pages", []):
@@ -4749,30 +5677,50 @@ def run_finalize(args: argparse.Namespace) -> None:
         )
 
         if succeeded:
-            preservation_reasons = page_requires_docling_preservation(page)
-            if preservation_reasons:
-                replaced = False
-                page["chandra_preservation_guard"] = {
-                    "status": "docling_fallback",
-                    "reasons": preservation_reasons,
-                }
-            else:
-                page_markdown, replaced = replace_page_boundary_markdown(
-                    page_markdown,
-                    page_number,
-                    str(result.get("parsed_markdown") or ""),
+            discovered_formula_blocks = [
+                block
+                for block in result.get("layout_blocks", [])
+                if str(block.get("label") or "").casefold()
+                in {"equation-block", "equation", "formula"}
+            ]
+            if discovered_formula_blocks:
+                page["page_class"] = "formula_page"
+                page.setdefault("route_reason_codes", []).append(
+                    "chandra_equation_block"
                 )
+                page.setdefault("formula_regions", []).extend({
+                    "bounding_box": block.get("bounding_box"),
+                    "source": "chandra_equation_block",
+                    "label": block.get("label"),
+                } for block in discovered_formula_blocks)
+            reconciled, reconciliation = reconcile_chandra_page_blocks(
+                page, result
+            )
+            page["block_reconciliation"] = reconciliation
+            page["merge_status"] = reconciliation["status"]
+            page_markdown, replaced = replace_page_boundary_markdown(
+                page_markdown,
+                page_number,
+                reconciled,
+            )
             chandra_successful_pages += 1
+            if reconciliation["status"] == "merge_partial":
+                chandra_merge_partial_pages += 1
+                chandra_complete = False
             if not replaced:
                 succeeded = False
                 chandra_complete = False
                 chandra_failed_pages += 1
                 chandra_successful_pages -= 1
+                page["merge_status"] = "failed_docling_fallback"
+                page["selected_text_source"] = "docling_fallback"
             page["routes"] = [
                 (
-                    "chandra_complete"
+                    "chandra_merge_partial"
+                    if succeeded and reconciliation["status"] == "merge_partial"
+                    else "chandra_complete"
                     if succeeded
-                    else "chandra_preservation_guard_docling_fallback"
+                    else "chandra_failed_docling_fallback"
                 )
                 if route == "chandra_pending"
                 else route
@@ -4781,6 +5729,8 @@ def run_finalize(args: argparse.Namespace) -> None:
         else:
             chandra_complete = False
             chandra_failed_pages += 1
+            page["merge_status"] = "failed_docling_fallback"
+            page["selected_text_source"] = "docling_fallback"
             page["routes"] = [
                 "chandra_failed_docling_fallback"
                 if route == "chandra_pending"
@@ -4840,6 +5790,8 @@ def run_finalize(args: argparse.Namespace) -> None:
             outcome = (
                 "success"
                 if granite_success
+                else "language_mismatch"
+                if metadata and metadata.get("status") == "language_mismatch"
                 else "failed"
                 if metadata and metadata.get("status") == "failed"
                 else "missing"
@@ -4873,6 +5825,8 @@ def run_finalize(args: argparse.Namespace) -> None:
         for task_type, outcomes in picture_outcomes.items():
             if "failed" in outcomes:
                 page_outcome = "failed"
+            elif "language_mismatch" in outcomes:
+                page_outcome = "language_mismatch"
             elif "missing" in outcomes:
                 page_outcome = "missing"
             else:
@@ -4940,10 +5894,12 @@ def run_finalize(args: argparse.Namespace) -> None:
     document_labels = DOCUMENT_MARKDOWN_LABELS[document_output_language]
 
     table_files = sorted((output_folder / "tables").glob("*.csv"))
+    # Page-bounded Markdown records the selected source for every page. The
+    # unbounded document.md remains the untouched raw Docling artifact.
     raw_document_markdown = (
         page_markdown
-        if manifest.get("chandra_task_count", 0)
-        else read_optional_text(output_folder / "document.md") or ""
+        or read_optional_text(output_folder / "document.md")
+        or ""
     )
     rendered_table_markdown, table_rendering = (
         replace_markdown_tables_with_html(
@@ -4958,6 +5914,7 @@ def run_finalize(args: argparse.Namespace) -> None:
 
     document_result = {
         **manifest,
+        "result_schema_version": "final-result-2.0",
         "completed_chart_count": completed_charts,
         "completed_photograph_count": completed_photographs,
         "structured_forms": structured_forms,
@@ -4971,6 +5928,7 @@ def run_finalize(args: argparse.Namespace) -> None:
         ),
         "chandra_successful_page_count": chandra_successful_pages,
         "chandra_failed_page_count": chandra_failed_pages,
+        "chandra_merge_partial_page_count": chandra_merge_partial_pages,
     }
 
     rendered_chart_markdown, chart_placement = (
@@ -5061,6 +6019,10 @@ def run_finalize(args: argparse.Namespace) -> None:
         rendered_document_markdown,
     )
     write_text_secure(output_folder / "training_text.md", training_markdown)
+    write_text_secure(
+        output_folder / "evaluation_text.md",
+        normalize_evaluation_markdown(rendered_document_markdown),
+    )
 
     markdown_parts = [
         f"# {document_labels['final_title']}",
@@ -5071,10 +6033,21 @@ def run_finalize(args: argparse.Namespace) -> None:
         "",
         rendered_document_markdown,
     ]
-
+    combined_markdown = "\n".join(markdown_parts).strip() + "\n"
     write_text_secure(
         output_folder / "combined_result.md",
-        "\n".join(markdown_parts).strip() + "\n",
+        combined_markdown,
+    )
+    from markdown_jsonl import markdown_to_jsonl
+    write_text_secure(
+        output_folder / "combined_result.jsonl",
+        markdown_to_jsonl(
+            combined_markdown,
+            {
+                "source_pdf": manifest["source_pdf"],
+                "page_count": manifest["page_count"],
+            },
+        ),
     )
 
     form_fields_extracted = sum(
@@ -5088,6 +6061,37 @@ def run_finalize(args: argparse.Namespace) -> None:
     docling_runtime = float(
         manifest.get("docling_runtime_seconds", 0.0) or 0.0
     )
+    tesseract_probe_runtime = sum(
+        float(page.get("tesseract_quality", {}).get("runtime_seconds", 0.0) or 0.0)
+        for page in manifest.get("pages", [])
+    )
+    chandra_runtime = sum(
+        float((page.get("chandra_result") or {}).get("runtime_seconds", 0.0) or 0.0)
+        for page in manifest.get("pages", [])
+    )
+    source_counts = Counter(
+        str(page.get("selected_text_source") or "unknown")
+        for page in manifest.get("pages", [])
+    )
+    chandra_reason_counts = Counter(
+        reason
+        for page in manifest.get("pages", [])
+        if page.get("chandra_routing", {}).get("selected")
+        for reason in page.get("route_reason_codes", [])
+    )
+    merge_counts = Counter(
+        str(page.get("merge_status") or "unknown")
+        for page in manifest.get("pages", [])
+    )
+    formula_pages = [
+        page for page in manifest.get("pages", [])
+        if page.get("page_class") == "formula_page"
+    ]
+    summary_language_counts = Counter()
+    for page in manifest.get("pages", []):
+        for picture in page.get("pictures", []):
+            metadata = (picture.get("granite_result") or {}).get("metadata") or {}
+            summary_language_counts[str(metadata.get("published_language") or "none")] += 1
 
     summary = {
         "pipeline_version": PIPELINE_VERSION,
@@ -5175,7 +6179,9 @@ def run_finalize(args: argparse.Namespace) -> None:
             inspection_runtime
             + docling_runtime
             + granite_load
-            + granite_inference,
+            + granite_inference
+            + tesseract_probe_runtime
+            + chandra_runtime,
             4,
         ),
         "pipeline_complete": document_result["pipeline_complete"],
@@ -5184,6 +6190,31 @@ def run_finalize(args: argparse.Namespace) -> None:
         "chandra_tasks": manifest.get("chandra_task_count", 0),
         "chandra_pages_completed": chandra_successful_pages,
         "chandra_pages_failed": chandra_failed_pages,
+        "chandra_merge_partial_pages": chandra_merge_partial_pages,
+        "selected_text_source_counts": dict(source_counts),
+        "chandra_reason_counts": dict(chandra_reason_counts),
+        "routing_confusion_category_counts": {"unlabeled": manifest["page_count"]},
+        "formula_outcomes": {
+            "detected_pages": len(formula_pages),
+            "selected_pages": sum(
+                page.get("chandra_routing", {}).get("selected", False)
+                for page in formula_pages
+            ),
+            "submitted_pages": sum(
+                page.get("chandra_routing", {}).get("submit", False)
+                for page in formula_pages
+            ),
+            "equations_retained": sum(
+                len((page.get("chandra_result") or {}).get("equations") or [])
+                for page in formula_pages
+            ),
+        },
+        "summary_language_counts": dict(summary_language_counts),
+        "block_merge_outcome_counts": dict(merge_counts),
+        "tesseract_probe_runtime_seconds": round(
+            tesseract_probe_runtime, 4
+        ),
+        "chandra_runtime_seconds": round(chandra_runtime, 4),
     }
     source_pdf_copy = manifest.get("source_pdf_copy")
     if source_pdf_copy == "source.pdf" and (

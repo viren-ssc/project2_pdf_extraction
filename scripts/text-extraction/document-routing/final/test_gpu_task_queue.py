@@ -219,6 +219,9 @@ class GpuTaskQueueTests(unittest.TestCase):
                 "temperature": 0,
                 "top_p": 0.1,
                 "priority": "quality_fallback",
+                "route_class": "printed_scan",
+                "expected_language": "unknown",
+                "formula_region_hints": [],
             }
             (run_folder / "chandra_tasks.jsonl").write_text(
                 json.dumps(task) + "\n", encoding="utf-8"
@@ -932,6 +935,9 @@ class GpuTaskQueueTests(unittest.TestCase):
                 "temperature": 0,
                 "top_p": 0.1,
                 "priority": "quality_fallback",
+                "route_class": "printed_scan",
+                "expected_language": "unknown",
+                "formula_region_hints": [],
             }
             (run_folder / "chandra_tasks.jsonl").write_text(
                 json.dumps(task) + "\n", encoding="utf-8"

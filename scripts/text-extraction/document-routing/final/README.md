@@ -1,5 +1,30 @@
 # Project 2: PDF Text Extraction and Document Routing Pipeline
 
+## CPU-first OCR routing in final-2.1
+
+The active routing cascade is page-local. Valid native text is retained,
+ordinary printed scans receive a 300 DPI Tesseract TSV probe, and Chandra is
+reserved for failed quality gates plus formula, handwriting, flattened-form,
+and manual routes. Blank and photograph-only pages are excluded before OCR
+routing. The bundled `routing-policy-v2.json` is deliberately marked `shadow`
+until the held-out labeled run meets both routing targets.
+
+Extraction retains separate native, raw Docling, raw Tesseract, Chandra HTML,
+neutral evaluation, and downstream-cleaned Markdown artifacts. Formula records
+retain the model's LaTeX verbatim and canonical Markdown uses `\( ... \)` or
+`\[ ... \]`. Finalization uses Chandra prose on selected pages while preserving
+CSV-authoritative tables, Docling picture anchors, and PyMuPDF widget values.
+
+Picture tasks use schema `picture-task-2.0` and carry
+`expected_output_language` as `en`, `fr`, or `unknown`. A confidently opposing
+Granite response is retried once and withheld if the retry still uses the wrong
+language. Unknown language is never silently converted to English.
+
+Use `evaluate_ocr_routing.py` with page labels matching
+`data/evaluation/ocr_page_labels.example.jsonl` to produce JSON and CSV routing
+reports. Use `markdown_jsonl.py` for an exact JSONL round trip of final Markdown,
+including LaTeX backslashes, accents, and page-boundary comments.
+
 ## 1. Project overview
 
 Project 2 investigates how to extract reliable text and structured information
@@ -2056,9 +2081,9 @@ than a reason to send a page by itself.
 
 Each run retains these auditable files:
 
-- `routing_decisions.jsonl` uses schema `chandra-routing-1.1` and records the
+- `routing_decisions.jsonl` uses schema `ocr-routing-2.0` and records the
   page-local evidence needed to audit the decision.
-- `chandra_tasks.jsonl` uses schema `chandra-task-1.0` and trusted run-local
+- `chandra_tasks.jsonl` uses schema `chandra-task-2.0` and trusted run-local
   paths.
 - `pages/docling-text/` and `pages/markdown/` retain the Docling fallback.
 - `chandra/page_NNN/` retains raw HTML, parsed Markdown, attempts, prompt, and

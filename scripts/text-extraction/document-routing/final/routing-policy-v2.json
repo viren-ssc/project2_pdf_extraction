@@ -1,0 +1,17 @@
+{
+  "schema_version": "ocr-routing-policy-1.0",
+  "policy_version": "cpu-first-ocr-2.0-shadow-baseline",
+  "deployment_status": "shadow",
+  "thresholds": {
+    "minimum_word_count": 8,
+    "minimum_mean_confidence": 72.0,
+    "minimum_median_confidence": 76.0,
+    "maximum_low_confidence_fraction": 0.3,
+    "maximum_empty_line_rate": 0.55,
+    "minimum_text_coverage": 0.002,
+    "minimum_lexicality": 0.04,
+    "maximum_repeated_token_fraction": 0.12,
+    "minimum_cross_output_similarity": 0.35,
+    "maximum_failed_checks": 2
+  }
+}
