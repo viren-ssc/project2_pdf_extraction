@@ -960,6 +960,20 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertIn("Name: ____", rendered)
         self.assertNotIn("Old OCR", rendered)
 
+    def test_page_replacement_preserves_backslash_content_literal(self) -> None:
+        original = (
+            "<!-- page-boundary:start:1 -->\n"
+            "Old OCR\n"
+            "<!-- page-boundary:end:1 -->\n"
+        )
+        replacement = "Formula: \\p{Latin} and notes"
+        rendered, replaced = PIPELINE.replace_page_boundary_markdown(
+            original, 1, replacement
+        )
+        self.assertTrue(replaced)
+        self.assertIn("Formula: \\p{Latin} and notes", rendered)
+        self.assertNotIn("Old OCR", rendered)
+
     def test_selected_page_with_authoritative_structure_is_guarded(self) -> None:
         reasons = PIPELINE.page_requires_docling_preservation({
             "tables": [{"csv_file": "table.csv"}],

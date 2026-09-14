@@ -5741,11 +5741,11 @@ def replace_page_boundary_markdown(
         re.escape(start_marker) + r".*?" + re.escape(end_marker),
         re.DOTALL,
     )
-    rendered, replacements = pattern.subn(
-        f"{start_marker}\n{replacement.strip()}\n{end_marker}",
-        document_markdown,
-        count=1,
-    )
+
+    def _replace(match: re.Match[str]) -> str:
+        return f"{start_marker}\n{replacement.strip()}\n{end_marker}"
+
+    rendered, replacements = pattern.subn(_replace, document_markdown, count=1)
     return rendered, replacements == 1
 
 
