@@ -61,7 +61,7 @@ class GpuTaskQueueTests(unittest.TestCase):
         )
         self.assertEqual(
             QUEUE.allowed_task_types_for_model("granite"),
-            {"chart", "photograph"},
+            {"chart", "photograph", "map"},
         )
         with self.assertRaises(ValueError):
             QUEUE.allowed_task_types_for_model("unknown")
@@ -286,6 +286,7 @@ class GpuTaskQueueTests(unittest.TestCase):
         (path / "granite_metadata.json").write_text(
             json.dumps(
                 {
+                    "schema_version": "picture-result-2.0",
                     "status": "success",
                     "task_type": task["task_type"],
                     "page_number": task["page_number"],
@@ -770,6 +771,21 @@ class GpuTaskQueueTests(unittest.TestCase):
             status = queue.status(now_epoch=112)
             self.assertTrue(status["complete"])
             self.assertEqual(status["successful_tasks"], 1)
+
+    def test_queue_rejects_current_result_with_wrong_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            queue, _, tasks = self.make_queue(Path(temporary_folder))
+            output = Path(tasks[0]["output_folder"])
+            self.make_success_result(output, tasks[0])
+            metadata_path = output / "granite_metadata.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            metadata.update({
+                "schema_version": "picture-result-2.1",
+                "prompt_versions": ["granite-photograph-2"],
+            })
+            metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+            self.assertFalse(queue.result_is_successful(output, tasks[0]))
 
     def test_maximum_attempt_failure_is_terminal(self) -> None:
         """Repeated inference errors stop at the configured attempt bound."""

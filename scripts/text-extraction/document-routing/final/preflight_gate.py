@@ -151,6 +151,15 @@ def validate_task_artifact(
         validate_photo_description(description, output)
         if metadata.get("prompt_versions") != ["granite-photograph-2"]:
             raise ValueError(f"Photograph prompt version differs: {output}")
+    elif task_type == "map":
+        description = (output / "picture_summary.txt").read_text(encoding="utf-8").strip()
+        if not description:
+            raise ValueError(f"Map has no description: {output}")
+        if refusal_detected(description):
+            raise ValueError(f"Map description is a refusal: {output}")
+        validate_photo_description(description, output)
+        if metadata.get("prompt_versions") != ["granite-map-1"]:
+            raise ValueError(f"Map prompt version differs: {output}")
     elif task_type == "chandra_ocr":
         parsed_markdown = str(metadata.get("parsed_markdown") or "").strip()
         if not parsed_markdown:

@@ -541,7 +541,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('ibm-granite/granite-vision-4.1-4b', service)
         self.assertIn('--model-kind "$SERVICE_MODEL_KIND"', service)
         self.assertIn('{"chandra_ocr"}', queue)
-        self.assertIn('return {"chart", "photograph"}', queue)
+        self.assertIn('return {"chart", "photograph", "map"}', queue)
         self.assertIn('if model_kind != "granite":', queue)
         self.assertIn('pipeline.process_granite_endpoint_task(', queue)
         self.assertIn('--chandra-model-id "$CHANDRA_MODEL_ID"', controller)

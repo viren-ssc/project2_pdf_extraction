@@ -51,6 +51,7 @@ class FinalizationQueueTests(unittest.TestCase):
                 image = run_folder / "assets" / f"picture_{picture_number}.png"
                 image.write_bytes(b"synthetic")
                 tasks.append({
+                    "schema_version": "picture-task-2.0",
                     "task_type": "chart",
                     "source_run_folder": str(run_folder.resolve()),
                     "page_number": 1,
@@ -61,7 +62,7 @@ class FinalizationQueueTests(unittest.TestCase):
                     "output_folder": str(
                         (run_folder / "charts" / f"chart_{picture_number}").resolve()
                     ),
-                    "output_language": "en",
+                    "expected_output_language": "en",
                     "language_detection": {"language": "en"},
                 })
 

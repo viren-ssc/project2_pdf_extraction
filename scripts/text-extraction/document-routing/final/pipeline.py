@@ -37,11 +37,13 @@ from typing import Any
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-2.1"
+PIPELINE_VERSION = "final-2.2"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 GRANITE_PROMPT_VERSION = "granite-grounded-1.0"
-PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.0"
-PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.0"
+PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.1"
+PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.1"
+LEGACY_PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.0"
+LEGACY_PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.0"
 
 # Docling's picture classifier uses these labels for chart-like pictures.
 CHART_CLASSES = {
@@ -52,6 +54,7 @@ CHART_CLASSES = {
     "box_plot",
 }
 PHOTOGRAPH_CLASSES = {"photograph"}
+MAP_CLASSES = {"map"}
 EXCLUDED_PICTURE_CLASSES = {"icon", "logo"}
 
 PDF_FIELD_IS_PASSWORD = 1 << 13
@@ -146,6 +149,21 @@ PICTURE_MARKDOWN_LABELS = {
         "picture_number": "image",
         "detected_type": "Type détecté",
         "summary": "Résumé de la photographie",
+    },
+}
+
+MAP_MARKDOWN_LABELS = {
+    "en": {
+        "title": "Extracted map",
+        "picture_number": "map",
+        "detected_type": "Detected type",
+        "summary": "Map summary",
+    },
+    "fr": {
+        "title": "Carte extraite",
+        "picture_number": "carte",
+        "detected_type": "Type détecté",
+        "summary": "Résumé de la carte",
     },
 }
 
@@ -482,7 +500,10 @@ def validate_granite_task(
     if unexpected:
         raise ValueError(f"Granite task has unexpected fields: {unexpected}")
 
-    if task["schema_version"] != PICTURE_TASK_SCHEMA_VERSION:
+    if task["schema_version"] not in {
+        LEGACY_PICTURE_TASK_SCHEMA_VERSION,
+        PICTURE_TASK_SCHEMA_VERSION,
+    }:
         raise ValueError("Unsupported Granite picture task schema")
 
     if type(task["page_number"]) is not int or task["page_number"] < 1:
@@ -531,8 +552,13 @@ def validate_granite_task(
 
     task_type = str(task.get("task_type") or "chart").lower()
 
-    if task_type not in {"chart", "photograph"}:
+    if task_type not in {"chart", "photograph", "map"}:
         raise ValueError(f"Unsupported Granite task type: {task_type}")
+    if (
+        task_type == "map"
+        and task["schema_version"] != PICTURE_TASK_SCHEMA_VERSION
+    ):
+        raise ValueError("Granite map tasks require picture-task-2.1")
 
     output_folder = Path(str(task["output_folder"])).expanduser().resolve()
     source_run = Path(str(task["source_run_folder"])).expanduser().resolve()
@@ -577,7 +603,7 @@ def normalize_legacy_granite_task(
     normalized = dict(task)
     normalized.setdefault("task_type", "chart")
     normalized.setdefault("source_run_folder", str(default_run_folder))
-    normalized.setdefault("schema_version", PICTURE_TASK_SCHEMA_VERSION)
+    normalized.setdefault("schema_version", LEGACY_PICTURE_TASK_SCHEMA_VERSION)
     legacy_language = normalized.get("output_language")
     normalized.setdefault(
         "expected_output_language",
@@ -607,6 +633,30 @@ def validated_granite_output_folder(
         )
 
     return output_folder
+
+
+def granite_result_is_compatible(
+    metadata: dict[str, Any], task_type: str
+) -> bool:
+    """Return whether result schema and prompt provenance match its task."""
+
+    normalized_type = str(task_type or "chart").strip().lower()
+    declared_type = str(metadata.get("task_type") or "").strip().lower()
+    if declared_type != normalized_type:
+        return False
+    schema_version = metadata.get("schema_version")
+    if schema_version == LEGACY_PICTURE_RESULT_SCHEMA_VERSION:
+        return normalized_type in {"chart", "photograph"}
+    if schema_version != PICTURE_RESULT_SCHEMA_VERSION:
+        return False
+    expected_prompts = {
+        "chart": ["granite-chart-csv-1", "granite-chart-summary-2"],
+        "photograph": ["granite-photograph-2"],
+        "map": ["granite-map-1"],
+    }
+    return metadata.get("prompt_versions") == expected_prompts.get(
+        normalized_type
+    )
 
 
 def informative_picture_crop_failed(picture: dict[str, Any]) -> bool:
@@ -970,6 +1020,50 @@ def photograph_prompt(language: str) -> dict[str, Any]:
         "user": user,
         "max_tokens": 192,
         "prompt_version": "granite-photograph-2",
+    }
+
+
+def map_prompt(language: str) -> dict[str, Any]:
+    """Return a localized prompt for grounded geographic map summaries."""
+
+    if language == "fr":
+        system = (
+            "Répondez uniquement en français en une à trois phrases factuelles. "
+            "Décrivez la zone géographique représentée, le sujet de la carte, "
+            "les lieux, limites, symboles, couleurs, légende, échelle, orientation "
+            "et relations spatiales clairement visibles. Conservez sans traduction "
+            "les noms propres et le texte source. Ne déduisez jamais un lieu, une "
+            "limite, une distance ou une relation qui n'est pas visible. Mentionnez "
+            "l'incertitude lorsque le texte est illisible. Retournez uniquement du "
+            "texte brut."
+        )
+        user = "Résumez fidèlement la carte géographique visible."
+    elif language == "en":
+        system = (
+            "Respond only in English in one to three factual sentences. Describe "
+            "the mapped geographic area, map subject, and clearly visible places, "
+            "boundaries, symbols, colors, legend, scale, orientation, and spatial "
+            "relationships. Preserve proper names and source text without "
+            "translation. Never infer a location, boundary, distance, or relationship "
+            "that is not visible. State uncertainty when text is unreadable. Return "
+            "plain text only."
+        )
+        user = "Summarize the visible geographic map faithfully."
+    else:
+        system = (
+            "Use the language of the visible source content and do not assume "
+            "English. In one to three factual sentences, describe only visible map "
+            "evidence: the geographic area, subject, places, boundaries, symbols, "
+            "colors, legend, scale, orientation, and spatial relationships. Preserve "
+            "proper names and source text without translation. Do not infer missing "
+            "geography. Return plain text only."
+        )
+        user = "Summarize the geographic map in its source language."
+    return {
+        "system": system,
+        "user": user,
+        "max_tokens": 256,
+        "prompt_version": "granite-map-1",
     }
 
 
@@ -1678,12 +1772,15 @@ def picture_classification(picture: Any) -> dict[str, Any]:
         task_type = "chart"
     elif normalized_class in PHOTOGRAPH_CLASSES:
         task_type = "photograph"
+    elif normalized_class in MAP_CLASSES:
+        task_type = "map"
 
     return {
         "top_class": top_class,
         "top_confidence": top_confidence,
         "is_chart": task_type == "chart",
         "is_photograph": task_type == "photograph",
+        "is_map": task_type == "map",
         "is_excluded": normalized_class in EXCLUDED_PICTURE_CLASSES,
         "granite_task_type": task_type,
         "predicted_classes": predicted_classes,
@@ -2608,6 +2705,12 @@ def run_docling_extraction(
         ):
             routes.append("granite_photograph_pending")
 
+        if any(
+            picture.get("granite_task_type") == "map"
+            for picture in pictures
+        ):
+            routes.append("granite_map_pending")
+
         if any(informative_picture_crop_failed(picture) for picture in pictures):
             routes.append("granite_picture_crop_failed")
 
@@ -2724,6 +2827,9 @@ def run_docling_extraction(
         ),
         "photograph_task_count": sum(
             task["task_type"] == "photograph" for task in picture_tasks
+        ),
+        "map_task_count": sum(
+            task["task_type"] == "map" for task in picture_tasks
         ),
         "informative_picture_task_count": len(picture_tasks),
         "picture_crop_failure_count": sum(
@@ -3357,9 +3463,12 @@ def process_granite_picture_task(
                 output_language,
             )
         else:
-            picture_summary = timed_granite_request(
-                photograph_prompt(output_language)
+            summary_prompt = (
+                map_prompt(output_language)
+                if task_type == "map"
+                else photograph_prompt(output_language)
             )
+            picture_summary = timed_granite_request(summary_prompt)
             picture_summary = normalize_granite_photo_description(
                 picture_summary
             )
@@ -3373,11 +3482,11 @@ def process_granite_picture_task(
         retry_outcome = "not_required"
         if response_validation["confident_mismatch"]:
             retry_prompt = stronger_language_prompt(
-                summary_prompt if task_type == "chart" else photograph_prompt(output_language),
+                summary_prompt,
                 output_language,
             )
             picture_summary = timed_granite_request(retry_prompt)
-            if task_type == "photograph":
+            if task_type in {"photograph", "map"}:
                 picture_summary = normalize_granite_photo_description(
                     picture_summary
                 )
@@ -3443,10 +3552,18 @@ def process_granite_picture_task(
         ),
         "inference_seconds": round(inference_seconds, 4),
         "prompt_version": GRANITE_PROMPT_VERSION,
+        "prompt_versions": sorted({
+            str(prompt["prompt_version"])
+            for prompt in (
+                {"chart_csv": data_prompt, "chart_summary": summary_prompt}
+                if task_type == "chart"
+                else {task_type: summary_prompt}
+            ).values()
+        }),
         "prompts": (
             {"chart_csv": data_prompt, "chart_summary": summary_prompt}
             if task_type == "chart"
-            else {"photograph": photograph_prompt(output_language)}
+            else {task_type: summary_prompt}
         ),
     }
     write_json(output_folder / "granite_metadata.json", metadata)
@@ -3654,7 +3771,11 @@ def process_granite_endpoint_task(
         summary_name = "chart_summary.txt"
         prompts = {"chart_csv": csv_prompt, "chart_summary": summary_prompt}
     else:
-        summary_prompt = photograph_prompt(language)
+        summary_prompt = (
+            map_prompt(language)
+            if task["task_type"] == "map"
+            else photograph_prompt(language)
+        )
         raw_summary = request(summary_prompt)
         retain_raw_summary(raw_summary)
         summary = postprocess(
@@ -3662,7 +3783,7 @@ def process_granite_endpoint_task(
         )
         postprocess(lambda: validate_photo_description(summary))
         summary_name = "picture_summary.txt"
-        prompts = {"photograph": summary_prompt}
+        prompts = {task["task_type"]: summary_prompt}
 
     response_validation = postprocess(
         lambda: response_language_validation(summary, language)
@@ -3673,7 +3794,7 @@ def process_granite_endpoint_task(
         raw_summary = request(retry_prompt)
         retain_raw_summary(raw_summary)
         summary = raw_summary
-        if task["task_type"] == "photograph":
+        if task["task_type"] in {"photograph", "map"}:
             summary = postprocess(
                 lambda: normalize_granite_photo_description(raw_summary)
             )
@@ -5273,7 +5394,7 @@ def inline_photograph_markdown(
     if (
         not granite
         or granite.get("status") != "success"
-        or granite.get("task_type") != "photograph"
+        or granite.get("task_type") not in {"photograph", "map"}
     ):
         return None
 
@@ -5290,7 +5411,12 @@ def inline_photograph_markdown(
         or picture.get("output_language")
         or page.get("detected_language", {}).get("language")
     )
-    labels = PICTURE_MARKDOWN_LABELS[language]
+    task_type = str(granite.get("task_type"))
+    labels = (
+        MAP_MARKDOWN_LABELS[language]
+        if task_type == "map"
+        else PICTURE_MARKDOWN_LABELS[language]
+    )
     identifier = chart_identifier(page, picture)
     lines = [
         f"<!-- extracted-picture:{identifier} -->",
@@ -5331,7 +5457,7 @@ def inline_granite_picture_markdown(
         (picture.get("granite_result") or {}).get("task_type") or "chart"
     )
 
-    if task_type == "photograph":
+    if task_type in {"photograph", "map"}:
         return inline_photograph_markdown(page, picture)
 
     return inline_chart_markdown(page, picture, output_folder)
@@ -5350,7 +5476,7 @@ def granite_task_type_for_picture(picture: dict[str, Any]) -> str | None:
     for candidate in candidates:
         normalized = str(candidate or "").strip().lower()
 
-        if normalized in {"chart", "photograph"}:
+        if normalized in {"chart", "photograph", "map"}:
             return normalized
 
     if classification.get("is_chart") or picture.get("is_chart"):
@@ -5359,6 +5485,9 @@ def granite_task_type_for_picture(picture: dict[str, Any]) -> str | None:
     if classification.get("is_photograph") or picture.get("is_photograph"):
         return "photograph"
 
+    if classification.get("is_map") or picture.get("is_map"):
+        return "map"
+
     top_class = str(classification.get("top_class") or "").strip().lower()
 
     if top_class in CHART_CLASSES:
@@ -5366,6 +5495,9 @@ def granite_task_type_for_picture(picture: dict[str, Any]) -> str | None:
 
     if top_class in PHOTOGRAPH_CLASSES:
         return "photograph"
+
+    if top_class in MAP_CLASSES:
+        return "map"
 
     return None
 
@@ -5530,6 +5662,7 @@ def place_chart_results_in_document(
         inline_type_counts["photograph"]
         + fallback_type_counts["photograph"]
     )
+    successful_map_count = inline_type_counts["map"] + fallback_type_counts["map"]
     metadata = {
         "placement_method": "docling_image_placeholder_order",
         "image_placeholders_found": len(matches),
@@ -5542,6 +5675,9 @@ def place_chart_results_in_document(
         "photographs_appended_as_fallback": fallback_type_counts[
             "photograph"
         ],
+        "maps_available": successful_map_count,
+        "maps_inserted_inline": inline_type_counts["map"],
+        "maps_appended_as_fallback": fallback_type_counts["map"],
         "ignored_picture_placeholders_removed": (
             ignored_picture_placeholders_removed
         ),
@@ -5916,6 +6052,7 @@ def run_finalize(args: argparse.Namespace) -> None:
 
     completed_charts = 0
     completed_photographs = 0
+    completed_maps = 0
 
     for page in manifest["pages"]:
         picture_outcomes: dict[str, list[str]] = defaultdict(list)
@@ -5933,8 +6070,8 @@ def run_finalize(args: argparse.Namespace) -> None:
             metadata_path = granite_folder / "granite_metadata.json"
             metadata = read_json(metadata_path) if metadata_path.is_file() else None
             task_type = str(
-                (metadata or {}).get("task_type")
-                or picture.get("granite_task_type")
+                picture.get("granite_task_type")
+                or (metadata or {}).get("task_type")
                 or "chart"
             )
             chart_data = read_chart_data(granite_folder)
@@ -5947,6 +6084,7 @@ def run_finalize(args: argparse.Namespace) -> None:
             granite_success = bool(
                 metadata
                 and metadata.get("status") == "success"
+                and granite_result_is_compatible(metadata, task_type)
                 and (chart_data if task_type == "chart" else summary)
             )
             outcome = (
@@ -5964,7 +6102,7 @@ def run_finalize(args: argparse.Namespace) -> None:
                 "chart_data": chart_data,
                 "chart_summary": summary if task_type == "chart" else None,
                 "picture_summary": (
-                    summary if task_type == "photograph" else None
+                    summary if task_type in {"photograph", "map"} else None
                 ),
                 "output_language": (
                     metadata.get("output_language")
@@ -5978,8 +6116,10 @@ def run_finalize(args: argparse.Namespace) -> None:
             if granite_success:
                 if task_type == "chart":
                     completed_charts += 1
-                else:
+                elif task_type == "photograph":
                     completed_photographs += 1
+                elif task_type == "map":
+                    completed_maps += 1
 
             picture_outcomes[task_type].append(outcome)
             picture["granite_result"] = granite_result
@@ -6043,6 +6183,7 @@ def run_finalize(args: argparse.Namespace) -> None:
     photographs_complete = completed_photographs == manifest.get(
         "photograph_task_count", 0
     )
+    maps_complete = completed_maps == manifest.get("map_task_count", 0)
     picture_crops_complete = (
         manifest.get("picture_crop_failure_count", 0) == 0
     )
@@ -6079,11 +6220,13 @@ def run_finalize(args: argparse.Namespace) -> None:
         "result_schema_version": "final-result-2.0",
         "completed_chart_count": completed_charts,
         "completed_photograph_count": completed_photographs,
+        "completed_map_count": completed_maps,
         "structured_forms": structured_forms,
         "table_rendering": table_rendering,
         "pipeline_complete": (
             charts_complete
             and photographs_complete
+            and maps_complete
             and picture_crops_complete
             and forms_complete
             and chandra_complete
@@ -6273,6 +6416,8 @@ def run_finalize(args: argparse.Namespace) -> None:
         "charts_completed": completed_charts,
         "photographs_detected": manifest.get("photograph_task_count", 0),
         "photographs_completed": completed_photographs,
+        "maps_detected": manifest.get("map_task_count", 0),
+        "maps_completed": completed_maps,
         "informative_pictures_queued": manifest.get(
             "informative_picture_task_count",
             manifest.get("chart_task_count", 0),
@@ -6292,6 +6437,8 @@ def run_finalize(args: argparse.Namespace) -> None:
         "photograph_inline_fallbacks": chart_placement[
             "photographs_appended_as_fallback"
         ],
+        "maps_inserted_inline": chart_placement["maps_inserted_inline"],
+        "map_inline_fallbacks": chart_placement["maps_appended_as_fallback"],
         "image_placeholders_found": chart_placement[
             "image_placeholders_found"
         ],

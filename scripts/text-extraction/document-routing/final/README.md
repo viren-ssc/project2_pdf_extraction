@@ -1,6 +1,6 @@
 # Project 2: PDF Text Extraction and Document Routing Pipeline
 
-## CPU-first OCR routing in final-2.1
+## CPU-first OCR routing in final-2.2
 
 The active routing cascade is page-local. Valid native text is retained,
 ordinary printed scans receive a 300 DPI Tesseract TSV probe, and Chandra is
@@ -15,8 +15,10 @@ retain the model's LaTeX verbatim and canonical Markdown uses `\( ... \)` or
 `\[ ... \]`. Finalization uses Chandra prose on selected pages while preserving
 CSV-authoritative tables, Docling picture anchors, and PyMuPDF widget values.
 
-Picture tasks use schema `picture-task-2.0` and carry
-`expected_output_language` as `en`, `fr`, or `unknown`. A confidently opposing
+New picture tasks use schema `picture-task-2.1` and carry
+`expected_output_language` as `en`, `fr`, or `unknown`. Map tasks require 2.1;
+readers continue to accept 2.0 chart and photograph tasks for compatibility.
+A confidently opposing
 Granite response is retried once and withheld if the retry still uses the wrong
 language. Unknown language is never silently converted to English.
 
@@ -56,7 +58,7 @@ PyMuPDF inspection
 Docling layout, OCR, table, picture, and form processing
   ↓
 Chandra for page OCR, handwriting, and forms
-Granite Vision for chart and photograph crops
+Granite Vision for chart, photograph, and geographic map crops
         ↓
 Deterministic finalization
         ↓
@@ -72,7 +74,7 @@ scripts/text-extraction/document-routing/final/pipeline.py
 The maintained scale entry point is
 `slurm/scale-experiment/submit_chandra_streaming_pipeline.sh`. It submits a
 CPU-only controller plus one Chandra A100 service and one Granite A100 service
-on gpsc7. Chandra handles page OCR, while Granite handles chart and photograph
+on gpsc7. Chandra handles page OCR, while Granite handles chart, photograph, and map
 crops. Each allocated service loads its model once, attaches to the 25-PDF
 preflight queue, waits while retaining its allocation, and then attaches to
 the 1,000-PDF queue only after the strict preflight gate passes. Historical
@@ -96,7 +98,7 @@ corresponding root.
 Its current version is:
 
 ```text
-final-2.1
+final-2.2
 ```
 
 ---
@@ -135,7 +137,7 @@ chart
   → Granite Vision chart CSV and summary requests at scale
 
 Granite Vision picture input boundary
-  → chart and informative-photograph crops only
+  → chart, informative-photograph, and geographic-map crops only
   → never the whole flattened form page merely because it is a form
 
 explicit logo or icon
@@ -705,8 +707,11 @@ June      87%
 
 ### 12.3 Conclusion and decision
 
-Granite was selected for Docling-detected chart and photograph crops. Charts
+Granite was selected for Docling-detected chart, photograph, and map crops. Charts
 produce CSV and factual summaries. Photographs produce grounded descriptions.
+Maps produce grounded geographic summaries of visible labels, legends, scale,
+orientation, boundaries, symbols, and spatial relationships without inferring
+missing geography.
 Logos and icons are excluded.
 
 It is not run on every page. When `picture_tasks.jsonl` is empty, the GPU job
@@ -818,7 +823,7 @@ Runs in `canai-docling` and uses Docling/Tesseract to:
 Runs in `canai-granite-v100` and:
 
 - Loads Granite only when informative picture tasks exist
-- Processes chart and informative photograph crops
+- Processes chart, informative photograph, and geographic map crops
 - Writes chart data, grounded picture summaries, and runtime metadata
 
 ### 14.4 `finalize`
@@ -1237,7 +1242,7 @@ A100 on GPSC7 when `GPU_TARGET=a100`. It:
 
 1. Checks `picture_tasks.jsonl`, with a fallback to `chart_tasks.jsonl`.
 2. Exits immediately when no informative pictures exist.
-3. Runs `charts` using `canai-granite-v100` for charts and photographs.
+3. Runs `charts` using `canai-granite-v100` for charts, photographs, and maps.
 
 The expected GPU allocation is:
 
@@ -1520,7 +1525,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-2.1"
+PIPELINE_VERSION = "final-2.2"
 ```
 
 ---
@@ -1974,7 +1979,7 @@ Use PyMuPDF for fast native signals and interactive widgets.
         ↓
 Use Docling for layout, OCR, tables, pictures, and document structure.
         ↓
-Use Granite at scale where visual semantics are necessary: charts and photographs.
+Use Granite at scale where visual semantics are necessary: charts, photographs, and maps.
         ↓
 Record selective Chandra decisions for difficult pages; submit them only in enabled mode.
         ↓
@@ -1998,7 +2003,7 @@ cluster defaults and supported path overrides.
 This earlier workflow remains available for comparison but is superseded by
 the multicluster shared-queue workflow documented below. It does not schedule
 one GPU task per PDF. CPU extraction finishes first, then
-`build_picture_task_shards.py` collects only chart and photograph tasks into a
+`build_picture_task_shards.py` collects only chart, photograph, and map tasks into a
 configurable number of persistent GPU-worker shards. Each GPU worker loads
 Granite once and processes many images.
 

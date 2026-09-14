@@ -1795,7 +1795,13 @@ class GpuTaskQueue:
         if metadata.get("status") != "success":
             return False
 
-        if str(task.get("task_type") or "chart") == "chart":
+        task_type = str(task.get("task_type") or "chart")
+        if not load_pipeline_module().granite_result_is_compatible(
+            metadata, task_type
+        ):
+            return False
+
+        if task_type == "chart":
             data_path = output_folder / "chart_data.csv"
             summary_path = output_folder / "chart_summary.txt"
             return bool(
@@ -2672,7 +2678,7 @@ def allowed_task_types_for_model(model_kind: str) -> set[str]:
     if model_kind == "chandra":
         return {"chandra_ocr"}
     if model_kind == "granite":
-        return {"chart", "photograph"}
+        return {"chart", "photograph", "map"}
     raise ValueError(f"Unsupported model kind: {model_kind}")
 
 
@@ -2980,7 +2986,7 @@ def worker_process(args: argparse.Namespace) -> int:
                             ],
                         }
                     )
-                    if task.get("task_type") in {"chart", "photograph"}:
+                    if task.get("task_type") in {"chart", "photograph", "map"}:
                         pipeline.write_json(
                             temporary_output / "granite_metadata.json", metadata
                         )

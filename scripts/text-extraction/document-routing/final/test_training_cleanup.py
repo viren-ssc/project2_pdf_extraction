@@ -371,11 +371,14 @@ class TrainingCleanupTests(unittest.TestCase):
                 }]
 
         photograph = PIPELINE.picture_classification(Picture("photograph"))
+        map_picture = PIPELINE.picture_classification(Picture("map"))
         logo = PIPELINE.picture_classification(Picture("logo"))
         chart = PIPELINE.picture_classification(Picture("bar_chart"))
 
         self.assertEqual(photograph["granite_task_type"], "photograph")
         self.assertTrue(photograph["is_photograph"])
+        self.assertEqual(map_picture["granite_task_type"], "map")
+        self.assertTrue(map_picture["is_map"])
         self.assertTrue(logo["is_excluded"])
         self.assertIsNone(logo["granite_task_type"])
         self.assertEqual(chart["granite_task_type"], "chart")
@@ -398,7 +401,81 @@ class TrainingCleanupTests(unittest.TestCase):
         cleaned, _ = PIPELINE.build_training_markdown(str(block))
         self.assertIn("Photograph summary", cleaned)
         self.assertIn("A scientist examines a water sample.", cleaned)
+
+    def test_map_summary_is_retained_in_training_text(self) -> None:
+        page = {"page_number": 2, "detected_language": {"language": "en"}}
+        picture = {
+            "page_picture_number": 1,
+            "classification": {"top_class": "map"},
+            "granite_result": {
+                "status": "success",
+                "task_type": "map",
+                "output_language": "en",
+                "picture_summary": (
+                    "The map shows protected areas along the Ottawa River."
+                ),
+            },
+        }
+
+        block = PIPELINE.inline_photograph_markdown(page, picture)
+
+        self.assertIsNotNone(block)
+        cleaned, _ = PIPELINE.build_training_markdown(str(block))
+        self.assertIn("Map summary", cleaned)
+        self.assertIn("protected areas along the Ottawa River", cleaned)
         self.assertNotIn("extracted-picture", cleaned)
+
+    def test_manifest_map_rejects_legacy_photograph_result(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            output = Path(temporary_folder)
+            granite_folder = output / "charts" / "page_001_map_01"
+            granite_folder.mkdir(parents=True)
+            (granite_folder / "picture_summary.txt").write_text(
+                "A legacy photograph description.", encoding="utf-8"
+            )
+            (granite_folder / "granite_metadata.json").write_text(
+                json.dumps({
+                    "schema_version": "picture-result-2.0",
+                    "status": "success",
+                    "task_type": "photograph",
+                    "output_language": "en",
+                    "prompt_versions": ["granite-photograph-2"],
+                }),
+                encoding="utf-8",
+            )
+            page = {
+                "page_number": 1,
+                "detected_language": {"language": "en"},
+                "routes": ["granite_map_pending"],
+                "pictures": [{
+                    "global_picture_number": 1,
+                    "page_picture_number": 1,
+                    "classification": {"top_class": "map"},
+                    "granite_task_type": "map",
+                    "granite_output_folder": str(granite_folder),
+                }],
+            }
+            metadata = json.loads(
+                (granite_folder / "granite_metadata.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+
+            self.assertFalse(
+                PIPELINE.granite_result_is_compatible(metadata, "map")
+            )
+            page["pictures"][0]["granite_result"] = {
+                "status": "missing",
+                "task_type": "map",
+                "picture_summary": None,
+            }
+            rendered, placement = PIPELINE.place_chart_results_in_document(
+                "<!-- image -->", {"pages": [page]}, output, "en"
+            )
+
+            self.assertEqual(rendered.strip(), "<!-- image -->")
+            self.assertEqual(placement["maps_available"], 0)
+            self.assertNotIn("legacy photograph", rendered.casefold())
 
     def test_photograph_replaces_placeholder_without_chart_count(self) -> None:
         page = {
@@ -511,6 +588,7 @@ class TrainingCleanupTests(unittest.TestCase):
                 folder.mkdir(parents=True)
                 (folder / "granite_metadata.json").write_text(
                     json.dumps({
+                        "schema_version": "picture-result-2.0",
                         "status": status,
                         "task_type": "chart",
                         "output_language": "en",
@@ -630,10 +708,10 @@ class TrainingCleanupTests(unittest.TestCase):
         self.assertEqual(rendered.count("<!-- image -->"), 2)
         self.assertEqual(metadata["ignored_picture_placeholders_removed"], 1)
         self.assertEqual(
-            metadata["unsupported_picture_placeholders_preserved"], 1
+            metadata["unsupported_picture_placeholders_preserved"], 0
         )
         self.assertEqual(
-            metadata["informative_picture_placeholders_preserved"], 1
+            metadata["informative_picture_placeholders_preserved"], 2
         )
 
     def test_excluded_picture_labels_are_removed_only_when_standalone(self) -> None:

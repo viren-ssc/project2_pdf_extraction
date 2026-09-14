@@ -172,11 +172,14 @@ class OcrRoutingTests(unittest.TestCase):
     def test_granite_prompts_preserve_tags_and_token_limits(self) -> None:
         csv_prompt, summary_prompt = PIPELINE.chart_prompts("en")
         photograph = PIPELINE.photograph_prompt("fr")
+        map_summary = PIPELINE.map_prompt("en")
         self.assertEqual(csv_prompt["user"], "<chart2csv>")
         self.assertEqual(csv_prompt["max_tokens"], 1024)
         self.assertEqual(summary_prompt["max_tokens"], 384)
         self.assertEqual(photograph["max_tokens"], 192)
         self.assertIn("Ne devinez jamais", photograph["system"])
+        self.assertEqual(map_summary["prompt_version"], "granite-map-1")
+        self.assertIn("Never infer", map_summary["system"])
 
     def test_tesseract_tsv_confidence_and_quality_gate(self) -> None:
         header = (
@@ -338,6 +341,186 @@ class OcrRoutingTests(unittest.TestCase):
             )
             self.assertTrue((output / "raw_summary_attempt_1.txt").is_file())
             self.assertTrue((output / "raw_summary_attempt_2.txt").is_file())
+
+    def test_endpoint_map_generates_grounded_picture_summary(self) -> None:
+        with test_directory() as run:
+            output = run / "charts" / "page_001_map_01"
+            task = {
+                "task_type": "map",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "map",
+                "classification_confidence": 0.99,
+                "image": str(run / "assets" / "map.png"),
+                "output_folder": str(output),
+                "expected_output_language": "en",
+                "language_detection": {
+                    "language": "en",
+                    "confidence": 1.0,
+                    "source": "test",
+                },
+            }
+            response = (
+                "The map shows protected areas along the Ottawa River, with "
+                "municipal boundaries and a north arrow."
+            )
+
+            with mock.patch.object(
+                PIPELINE,
+                "granite_service_request_record",
+                return_value=(response, {
+                    "finish_reason": "stop",
+                    "prompt_version": "granite-map-1",
+                }),
+            ):
+                metadata = PIPELINE.process_granite_endpoint_task(
+                    task,
+                    run / "picture_tasks.jsonl",
+                    "auto",
+                    task["language_detection"],
+                    "http://localhost/v1/chat/completions",
+                    "granite",
+                )
+
+            self.assertEqual(metadata["status"], "success")
+            self.assertEqual(metadata["task_type"], "map")
+            self.assertEqual(metadata["prompt_versions"], ["granite-map-1"])
+            self.assertEqual(
+                (output / "picture_summary.txt").read_text(encoding="utf-8").strip(),
+                response,
+            )
+
+    def test_map_task_requires_current_picture_schema(self) -> None:
+        with test_directory() as run:
+            (run / "assets").mkdir()
+            (run / "charts").mkdir()
+            image = run / "assets" / "map.png"
+            image.write_bytes(b"png")
+            task = {
+                "schema_version": PIPELINE.PICTURE_TASK_SCHEMA_VERSION,
+                "task_type": "map",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "map",
+                "image": str(image),
+                "output_folder": str(run / "charts" / "map"),
+                "expected_output_language": "en",
+                "language_detection": {"language": "en"},
+            }
+
+            validated = PIPELINE.validate_granite_task(task, {run})
+            self.assertEqual(validated["task_type"], "map")
+            task["schema_version"] = PIPELINE.LEGACY_PICTURE_TASK_SCHEMA_VERSION
+            with self.assertRaisesRegex(ValueError, "picture-task-2.1"):
+                PIPELINE.validate_granite_task(task, {run})
+
+    def test_local_map_processing_records_actual_prompt(self) -> None:
+        with test_directory() as run:
+            (run / "assets").mkdir()
+            (run / "charts").mkdir()
+            image_path = run / "assets" / "map.png"
+            image_path.write_bytes(b"png")
+            task = {
+                "task_type": "map",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "map",
+                "image": str(image_path),
+                "output_folder": str(run / "charts" / "map"),
+                "expected_output_language": "en",
+                "language_detection": {"language": "en"},
+            }
+            source_image = mock.MagicMock()
+            source_image.format = "PNG"
+            source_image.size = (100, 100)
+            source_image.convert.return_value = object()
+            image_context = mock.MagicMock()
+            image_context.__enter__.return_value = source_image
+            image_module = mock.Mock()
+            image_module.open.return_value = image_context
+            torch_module = mock.Mock()
+            torch_module.cuda.get_device_name.return_value = "test-gpu"
+
+            with mock.patch.object(
+                PIPELINE,
+                "run_granite_task",
+                return_value="The map shows Ottawa beside the Ottawa River.",
+            ):
+                metadata = PIPELINE.process_granite_picture_task(
+                    task,
+                    run / "picture_tasks.jsonl",
+                    "auto",
+                    task["language_detection"],
+                    object(),
+                    object(),
+                    torch_module,
+                    image_module,
+                    "granite",
+                    "/models/granite",
+                    0.0,
+                )
+
+            self.assertEqual(
+                metadata["prompts"]["map"]["prompt_version"],
+                "granite-map-1",
+            )
+            self.assertEqual(metadata["prompt_versions"], ["granite-map-1"])
+            self.assertNotIn("photograph", metadata["prompts"])
+
+    def test_map_result_requires_current_schema_and_prompt(self) -> None:
+        legacy_chart = {
+            "schema_version": PIPELINE.LEGACY_PICTURE_RESULT_SCHEMA_VERSION,
+            "task_type": "chart",
+        }
+        legacy_map = {
+            "schema_version": PIPELINE.LEGACY_PICTURE_RESULT_SCHEMA_VERSION,
+            "task_type": "map",
+            "prompt_versions": ["granite-map-1"],
+        }
+        current_map = {
+            "schema_version": PIPELINE.PICTURE_RESULT_SCHEMA_VERSION,
+            "task_type": "map",
+            "prompt_versions": ["granite-map-1"],
+        }
+
+        self.assertTrue(
+            PIPELINE.granite_result_is_compatible(legacy_chart, "chart")
+        )
+        self.assertFalse(
+            PIPELINE.granite_result_is_compatible(legacy_map, "map")
+        )
+        self.assertTrue(
+            PIPELINE.granite_result_is_compatible(current_map, "map")
+        )
+        current_map["prompt_versions"] = ["granite-photograph-2"]
+        self.assertFalse(
+            PIPELINE.granite_result_is_compatible(current_map, "map")
+        )
+        current_map.pop("task_type")
+        self.assertFalse(
+            PIPELINE.granite_result_is_compatible(current_map, "map")
+        )
+        current_chart = {
+            "schema_version": PIPELINE.PICTURE_RESULT_SCHEMA_VERSION,
+            "task_type": "chart",
+            "prompt_versions": ["granite-photograph-2"],
+        }
+        current_photograph = {
+            "schema_version": PIPELINE.PICTURE_RESULT_SCHEMA_VERSION,
+            "task_type": "photograph",
+            "prompt_versions": ["granite-map-1"],
+        }
+        self.assertFalse(
+            PIPELINE.granite_result_is_compatible(current_chart, "chart")
+        )
+        self.assertFalse(
+            PIPELINE.granite_result_is_compatible(
+                current_photograph, "photograph"
+            )
+        )
 
     def test_endpoint_chart_withholds_persistent_language_mismatch(self) -> None:
         with test_directory() as run:

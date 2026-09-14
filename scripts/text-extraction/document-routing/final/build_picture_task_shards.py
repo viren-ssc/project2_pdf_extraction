@@ -13,7 +13,8 @@ from typing import Any
 MAX_TASK_FILE_BYTES = 100_000_000
 MAX_TASKS = 100_000
 MAX_AGGREGATE_TASK_BYTES = 500_000_000
-PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.0"
+PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.1"
+LEGACY_PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.0"
 
 
 def parse_args() -> argparse.Namespace:
@@ -72,7 +73,7 @@ def read_tasks(
 
             task.setdefault("task_type", "chart")
             task.setdefault("source_run_folder", str(run_folder.resolve()))
-            task.setdefault("schema_version", PICTURE_TASK_SCHEMA_VERSION)
+            task.setdefault("schema_version", LEGACY_PICTURE_TASK_SCHEMA_VERSION)
             task.setdefault(
                 "expected_output_language",
                 task.get("output_language")
@@ -130,7 +131,10 @@ def read_tasks(
             ):
                 raise ValueError("classification_confidence must be numeric")
 
-            if task["schema_version"] != PICTURE_TASK_SCHEMA_VERSION:
+            if task["schema_version"] not in {
+                LEGACY_PICTURE_TASK_SCHEMA_VERSION,
+                PICTURE_TASK_SCHEMA_VERSION,
+            }:
                 raise ValueError("Unsupported picture task schema")
 
             output_language = task.get("expected_output_language")
@@ -160,8 +164,13 @@ def read_tasks(
 
             task_type = str(task["task_type"]).lower()
 
-            if task_type not in {"chart", "photograph"}:
+            if task_type not in {"chart", "photograph", "map"}:
                 raise ValueError("Unsupported task type")
+            if (
+                task_type == "map"
+                and task["schema_version"] != PICTURE_TASK_SCHEMA_VERSION
+            ):
+                raise ValueError("Map tasks require picture-task-2.1")
 
             if image.suffix.lower() != ".png":
                 raise ValueError("Picture crop must be PNG")
