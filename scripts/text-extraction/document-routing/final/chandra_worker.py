@@ -10,6 +10,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
@@ -20,10 +21,15 @@ from ocr_routing import validate_chandra_task
 CHANDRA_PROMPT_VERSION = "chandra-packaged-ocr-layout-1"
 CHANDRA_RESULT_SCHEMA_VERSION = "chandra-result-2.0"
 MAX_ATTEMPTS = 3
+CHANDRA_BBOX_SCALE = 1000.0
 HTML_VOID_ELEMENTS = {
     "area", "base", "br", "col", "embed", "hr", "img", "input",
     "link", "meta", "param", "source", "track", "wbr",
 }
+
+
+class RetryableOutputValidationError(ValueError):
+    """A model-output defect that may be corrected by one queue retry."""
 
 
 class _LayoutParser(HTMLParser):
@@ -81,7 +87,7 @@ class _LayoutParser(HTMLParser):
 
 
 def normalized_bbox(value: Any, width: int, height: int) -> list[float] | None:
-    """Normalize a model bounding box to page-relative coordinates."""
+    """Normalize Chandra's documented 0-1000 box coordinate space."""
 
     if isinstance(value, str):
         numbers = re.findall(r"-?\d+(?:\.\d+)?", value)
@@ -91,13 +97,12 @@ def normalized_bbox(value: Any, width: int, height: int) -> list[float] | None:
     coordinates = [float(number) for number in value]
     if max(abs(number) for number in coordinates) <= 1.0:
         return [round(max(0.0, min(number, 1.0)), 6) for number in coordinates]
-    if width <= 0 or height <= 0:
-        return None
+    # Width and height remain in the signature for result-schema compatibility.
+    # Chandra boxes are independent of the source image pixel dimensions.
+    _ = width, height
     return [
-        round(max(0.0, min(coordinates[0] / width, 1.0)), 6),
-        round(max(0.0, min(coordinates[1] / height, 1.0)), 6),
-        round(max(0.0, min(coordinates[2] / width, 1.0)), 6),
-        round(max(0.0, min(coordinates[3] / height, 1.0)), 6),
+        round(max(0.0, min(number / CHANDRA_BBOX_SCALE, 1.0)), 6)
+        for number in coordinates
     ]
 
 
@@ -228,10 +233,22 @@ def ensure_equations_in_markdown(
     """Append only equations that Chandra's Markdown parser omitted."""
 
     rendered = canonicalize_math_markdown(markdown)
-    missing = [
-        equation for equation in equations
-        if str(equation["latex"]) not in rendered
-    ]
+    math_segments = re.findall(
+        r"\\\[.*?\\\]|\\\(.*?\\\)", rendered, flags=re.DOTALL
+    )
+    available = Counter(math_segments)
+    missing = []
+    for equation in equations:
+        latex = str(equation["latex"])
+        canonical = (
+            f"\\[ {latex} \\]"
+            if equation["inline_or_display"] == "display"
+            else f"\\( {latex} \\)"
+        )
+        if available[canonical]:
+            available[canonical] -= 1
+        else:
+            missing.append(equation)
     if not missing:
         return rendered
     blocks = []
@@ -246,11 +263,14 @@ def ensure_equations_in_markdown(
 
 
 def request_failure_is_retryable(error: BaseException) -> bool:
-    """Retry transient HTTP and transport failures only."""
+    """Retry transient transport and selected model-output failures."""
 
     if isinstance(error, urllib.error.HTTPError):
         return error.code in {408, 429} or error.code >= 500
-    return isinstance(error, (OSError, urllib.error.URLError))
+    return isinstance(
+        error,
+        (OSError, RetryableOutputValidationError, urllib.error.URLError),
+    )
 
 
 def load_packaged_ocr_layout_prompt() -> str:
@@ -411,6 +431,7 @@ def process_task(
         attempt_started = time.perf_counter()
         request_started_epoch = int(time.time() * 1000) / 1000
         payload = build_request(task, prompt, model_id, image_bytes)
+        response: dict[str, Any] | None = None
         try:
             response = sender(
                 endpoint,
@@ -441,6 +462,18 @@ def process_task(
                 raise ValueError("Chandra parsed Markdown is empty")
             if refusal_detected(parsed_markdown):
                 raise ValueError("Chandra OCR response is a refusal")
+            formula_expected = (
+                task["route_class"] == "formula_page"
+                or bool(task["formula_region_hints"])
+            )
+            usable_equations = [
+                equation for equation in equations
+                if str(equation.get("latex") or "").strip()
+            ]
+            if formula_expected and not usable_equations:
+                raise RetryableOutputValidationError(
+                    "Chandra formula output has no nonempty math element"
+                )
             if (
                 "scanned_or_flattened_form" in task.get("routing_reasons", [])
                 and not form_structure_detected(parsed_markdown)
@@ -474,6 +507,7 @@ def process_task(
                 "payload_bytes": len(json.dumps(payload).encode("utf-8")),
                 "error": f"{type(error).__name__}: {error}",
                 "retryable": request_failure_is_retryable(error),
+                "raw_response": response,
             })
     retryable = bool(attempts) and (
         attempts[-1].get("retryable", False)
@@ -509,9 +543,19 @@ def process_task(
             "nonrepetitive": status == "success",
             "nontruncated": status == "success",
             "formula_hint_count": len(task["formula_region_hints"]),
-            "equation_count": len(equations) if status == "success" else 0,
+            "formula_expected": (
+                task["route_class"] == "formula_page"
+                or bool(task["formula_region_hints"])
+            ),
+            "equation_count": len([
+                equation for equation in equations
+                if str(equation.get("latex") or "").strip()
+            ]) if status == "success" else 0,
             "formula_regions_satisfied": (
-                not task["formula_region_hints"] or bool(equations)
+                not task["formula_region_hints"] or any(
+                    str(equation.get("latex") or "").strip()
+                    for equation in equations
+                )
             ) if status == "success" else False,
         },
         "attempts": attempts,

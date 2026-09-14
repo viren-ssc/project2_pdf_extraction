@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from service_session import (
+    PREFLIGHT_SCHEMA_VERSION,
     SLOTS,
     canonical_service,
     validate_detached_services,
@@ -78,7 +79,6 @@ def launch_profile_fingerprint(configuration: dict[str, Any]) -> str:
         "gpu": gpu,
         "finalization": configuration.get("finalization", {}),
         "coordinator": configuration.get("coordinator", {}),
-        "chandra_routing_mode": configuration.get("chandra_routing_mode"),
         "chandra_failure_fallback": configuration.get("chandra_failure_fallback"),
     }
     canonical = json.dumps(
@@ -162,6 +162,11 @@ def validate_task_artifact(
             "nonempty", "nonrepetitive", "nontruncated"
         )):
             raise ValueError(f"OCR result failed validation: {output}")
+        if (
+            validation.get("formula_expected") is True
+            and validation.get("formula_regions_satisfied") is not True
+        ):
+            raise ValueError(f"OCR formula result failed validation: {output}")
         if metadata.get("prompt_version") != "chandra-packaged-ocr-layout-1":
             raise ValueError(f"OCR prompt version differs: {output}")
         if metadata.get("generation_settings", {}).get("max_tokens") != 12_384:
@@ -275,7 +280,7 @@ def create_artifact(
     validate_detached_services(service_session_root, canonical_services, 1)
 
     value = {
-        "schema_version": "chandra-streaming-preflight-1.1",
+        "schema_version": PREFLIGHT_SCHEMA_VERSION,
         "created_epoch": int(time.time()),
         "service_session_root": str(service_session_root.resolve()),
         "project_commit": project_commit,
@@ -319,7 +324,7 @@ def verify_artifact(
     configuration: Path,
 ) -> None:
     value = read_object(artifact)
-    if value.get("schema_version") != "chandra-streaming-preflight-1.1":
+    if value.get("schema_version") != PREFLIGHT_SCHEMA_VERSION:
         raise ValueError("Unsupported preflight artifact schema")
     expected = {
         "passed": True,

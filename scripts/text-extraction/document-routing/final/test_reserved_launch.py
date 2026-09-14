@@ -21,6 +21,26 @@ SPEC.loader.exec_module(PREFLIGHT)
 
 
 class ReservedLaunchTests(unittest.TestCase):
+    def test_launch_fingerprint_allows_only_phase_specific_routing_mode(self) -> None:
+        preflight = {
+            "cpu": {"array_concurrency_mode": "unlimited"},
+            "chandra_routing_mode": "enabled",
+        }
+        scale = {
+            "cpu": {"array_concurrency_mode": "unlimited"},
+            "chandra_routing_mode": "shadow",
+        }
+
+        self.assertEqual(
+            PREFLIGHT.launch_profile_fingerprint(preflight),
+            PREFLIGHT.launch_profile_fingerprint(scale),
+        )
+        scale["cpu"]["array_concurrency_mode"] = "bounded"
+        self.assertNotEqual(
+            PREFLIGHT.launch_profile_fingerprint(preflight),
+            PREFLIGHT.launch_profile_fingerprint(scale),
+        )
+
     def test_supervisor_uses_cross_cluster_srun_and_global_acceptance(self) -> None:
         supervisor = (ROOT / "slurm/scale-experiment/run_reserved_vllm_supervisor.sh").read_text()
         slot = (ROOT / "slurm/scale-experiment/run_reserved_vllm_slot.sh").read_text()
@@ -49,11 +69,24 @@ class ReservedLaunchTests(unittest.TestCase):
     ) -> None:
         configuration = {"cpu": {"array_concurrency_mode": "unlimited"}}
         artifact = {
-            "schema_version": "chandra-streaming-preflight-1.0",
+            "schema_version": PREFLIGHT.PREFLIGHT_SCHEMA_VERSION,
             "passed": True,
             "service_session_root": str(Path("session").resolve()),
             "project_commit": "abc123",
+            "valid_pdfs": PREFLIGHT.PREFLIGHT_DOCUMENTS,
+            "cpu_successes": PREFLIGHT.PREFLIGHT_DOCUMENTS,
             "completed_pdfs": 25,
+            "successful_gpu_tasks": 3,
+            "failed_gpu_tasks": 0,
+            "terminal_gpu_tasks": 3,
+            "gpu_tasks_published": 3,
+            "gpu_success_rate": 1.0,
+            "gpu_queue_complete": True,
+            "thresholds": {
+                "minimum_cpu_successes": PREFLIGHT.MIN_CPU_SUCCESSES,
+                "minimum_completed_pdfs": PREFLIGHT.MIN_PIPELINE_COMPLETE,
+                "minimum_gpu_success_rate": PREFLIGHT.MIN_GPU_SUCCESS_RATE,
+            },
             "successful_task_types": ["chart", "photograph", "chandra_ocr"],
             "service_identities": ["a", "b"],
             "launch_profile_sha256": PREFLIGHT.launch_profile_fingerprint(configuration),
@@ -73,7 +106,10 @@ class ReservedLaunchTests(unittest.TestCase):
                 ("b", "granite", "ibm-granite/granite-vision-4.1-4b"),
             ))
         ]
-        artifact["service_identities"] = [f"{value}:{index}:1" for index, value in enumerate(("a", "b"))]
+        artifact["service_identities"] = [
+            f"{value}:{index}:1"
+            for index, value in enumerate(("a", "b"))
+        ]
         artifact["gpu_uuids"] = [f"GPU-{index}" for index in range(2)]
         artifact["services"] = [
             {
@@ -88,9 +124,19 @@ class ReservedLaunchTests(unittest.TestCase):
                 ("b", "granite", "ibm-granite/granite-vision-4.1-4b"),
             ))
         ]
-        PREFLIGHT.verify_artifact(Path("artifact.json"), Path("session"), "abc123", Path("configuration.json"))
+        PREFLIGHT.verify_artifact(
+            Path("artifact.json"),
+            Path("session"),
+            "abc123",
+            Path("configuration.json"),
+        )
         with self.assertRaises(ValueError):
-            PREFLIGHT.verify_artifact(Path("artifact.json"), Path("session"), "different", Path("configuration.json"))
+            PREFLIGHT.verify_artifact(
+                Path("artifact.json"),
+                Path("session"),
+                "different",
+                Path("configuration.json"),
+            )
 
 
 if __name__ == "__main__":

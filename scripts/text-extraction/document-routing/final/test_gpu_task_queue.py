@@ -152,6 +152,7 @@ class GpuTaskQueueTests(unittest.TestCase):
             image.write_bytes(b"\x89PNG\r\n\x1a\nsynthetic")
             tasks.append(
                 {
+                    "schema_version": "picture-task-2.0",
                     "task_type": "chart",
                     "source_run_folder": str(run_folder.resolve()),
                     "page_number": index,
@@ -162,7 +163,7 @@ class GpuTaskQueueTests(unittest.TestCase):
                     "output_folder": str(
                         (run_folder / "charts" / f"chart_{index:02d}").resolve()
                     ),
-                    "output_language": "en",
+                    "expected_output_language": "en",
                     "language_detection": {"language": "en"},
                 }
             )
@@ -918,6 +919,7 @@ class GpuTaskQueueTests(unittest.TestCase):
             source.write_bytes(b"pdf")
             image = run_folder / "assets" / "chandra-page.png"
             image.write_bytes(b"png")
+            (run_folder / "chandra").mkdir()
             task = {
                 "schema_version": ROUTING.CHANDRA_TASK_SCHEMA_VERSION,
                 "task_type": "chandra_ocr",

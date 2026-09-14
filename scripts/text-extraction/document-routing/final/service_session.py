@@ -15,6 +15,7 @@ from typing import Any
 
 
 SCHEMA_VERSION = "vision-service-session-1.0"
+PREFLIGHT_SCHEMA_VERSION = "chandra-streaming-preflight-1.1"
 SLOTS = tuple(range(2))
 SLOT_MODEL_KINDS = {0: "chandra", 1: "granite"}
 HEALTH_MAX_AGE_SECONDS = 60
@@ -235,7 +236,7 @@ def publish_binding(
             raise ValueError("A verified preflight artifact is required for scale")
         artifact = read_object(gate)
         if (
-            artifact.get("schema_version") != "chandra-streaming-preflight-1.0"
+            artifact.get("schema_version") != PREFLIGHT_SCHEMA_VERSION
             or not artifact.get("passed")
         ):
             raise ValueError("A verified preflight artifact is required for scale")

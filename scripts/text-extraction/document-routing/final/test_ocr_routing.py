@@ -92,7 +92,21 @@ class OcrRoutingTests(unittest.TestCase):
         decision = ROUTING.route_page(
             features, mode="enabled", is_scan_candidate=True
         )
-        self.assertTrue(decision["submit"])
+        self.assertTrue(decision["selected"])
+        self.assertFalse(decision["submit"])
+        self.assertIn("shadow_policy_not_deployable", decision["reasons"])
+
+        production_policy = {
+            **ROUTING.load_routing_policy(),
+            "deployment_status": "production",
+        }
+        deployable = ROUTING.route_page(
+            features,
+            mode="enabled",
+            is_scan_candidate=True,
+            policy=production_policy,
+        )
+        self.assertTrue(deployable["submit"])
 
     def test_routing_decision_preserves_scan_candidate_input(self) -> None:
         decision = ROUTING.route_page(
@@ -170,7 +184,8 @@ class OcrRoutingTests(unittest.TestCase):
             "left\ttop\twidth\theight\tconf\ttext\n"
         )
         rows = [f"1\t1\t0\t0\t0\t0\t0\t0\t1000\t1000\t-1\t\n"] + [
-            f"5\t1\t1\t1\t1\t{index}\t10\t10\t80\t20\t95\t{word}\n"
+            f"5\t1\t1\t1\t{1 if index <= 4 else 2}\t{index}\t"
+            f"10\t10\t80\t20\t95\t{word}\n"
             for index, word in enumerate(
                 ["The", "Government", "of", "Canada", "report", "is", "clear", "today"],
                 start=1,
@@ -187,6 +202,7 @@ class OcrRoutingTests(unittest.TestCase):
             is_scan_candidate=True,
         )
         self.assertEqual(quality["median_confidence"], 95.0)
+        self.assertIn("\n", quality["text"])
         self.assertEqual(decision["selected_text_source"], "tesseract")
         self.assertFalse(decision["submit"])
 
@@ -240,6 +256,21 @@ class OcrRoutingTests(unittest.TestCase):
         )
         self.assertEqual(resolved["language"], "unknown")
 
+    def test_tied_and_weak_document_language_remain_unknown(self) -> None:
+        tied = PIPELINE.detect_english_french_language("the et")
+        self.assertEqual(tied["language"], "unknown")
+        resolved = PIPELINE.preferred_language(
+            PIPELINE.detect_english_french_language("123"),
+            {
+                "language": "en",
+                "confidence": 0.0,
+                "english_score": 5.0,
+                "french_score": 5.0,
+                "token_count": 100,
+            },
+        )
+        self.assertEqual(resolved["language"], "unknown")
+
     def test_confident_language_mismatch_is_not_publishable(self) -> None:
         validation = PIPELINE.response_language_validation(
             "The chart shows the total amount for the year.", "fr"
@@ -248,6 +279,223 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertTrue(validation["confident_mismatch"])
         self.assertFalse(validation["publishable"])
         self.assertTrue(short["publishable"])
+
+    def test_endpoint_chart_retries_language_and_localizes_generic_headers(self) -> None:
+        with test_directory() as run:
+            output = run / "charts" / "page_001_picture_01"
+            task = {
+                "task_type": "chart",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "chart",
+                "classification_confidence": 1.0,
+                "image": str(run / "assets" / "chart.png"),
+                "output_folder": str(output),
+                "expected_output_language": "fr",
+                "language_detection": {
+                    "language": "fr",
+                    "confidence": 1.0,
+                    "source": "test",
+                },
+            }
+            responses = [
+                "label,value\nA,1",
+                "The chart shows the total amount for the year.",
+                "Le graphique présente le montant total pour l'année.",
+            ]
+
+            def request(*args: object) -> tuple[str, dict[str, object]]:
+                return responses.pop(0), {
+                    "finish_reason": "stop",
+                    "prompt_version": "test",
+                }
+
+            with mock.patch.object(
+                PIPELINE,
+                "granite_service_request_record",
+                side_effect=request,
+            ):
+                metadata = PIPELINE.process_granite_endpoint_task(
+                    task,
+                    run / "picture_tasks.jsonl",
+                    "auto",
+                    task["language_detection"],
+                    "http://localhost/v1/chat/completions",
+                    "granite",
+                )
+
+            self.assertEqual(metadata["status"], "success")
+            self.assertEqual(
+                metadata["response_language_retry_outcome"],
+                "language_corrected",
+            )
+            self.assertEqual(metadata["published_language"], "fr")
+            self.assertEqual(len(metadata["model_requests"]), 3)
+            self.assertEqual(
+                (output / "chart_data.csv").read_text(encoding="utf-8").strip(),
+                "Libellé,Valeur\nA,1",
+            )
+            self.assertTrue((output / "raw_summary_attempt_1.txt").is_file())
+            self.assertTrue((output / "raw_summary_attempt_2.txt").is_file())
+
+    def test_endpoint_chart_withholds_persistent_language_mismatch(self) -> None:
+        with test_directory() as run:
+            output = run / "charts" / "page_001_picture_01"
+            task = {
+                "task_type": "chart",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "chart",
+                "image": str(run / "assets" / "chart.png"),
+                "output_folder": str(output),
+                "expected_output_language": "fr",
+                "language_detection": {
+                    "language": "fr",
+                    "confidence": 1.0,
+                    "source": "test",
+                },
+            }
+            responses = [
+                "label,value\nA,1",
+                "The chart shows the total amount for the year.",
+                "The chart still describes the total amount in English.",
+            ]
+
+            with mock.patch.object(
+                PIPELINE,
+                "granite_service_request_record",
+                side_effect=lambda *args: (
+                    responses.pop(0),
+                    {"finish_reason": "stop", "prompt_version": "test"},
+                ),
+            ):
+                metadata = PIPELINE.process_granite_endpoint_task(
+                    task,
+                    run / "picture_tasks.jsonl",
+                    "auto",
+                    task["language_detection"],
+                    "http://localhost/v1/chat/completions",
+                    "granite",
+                )
+
+            self.assertEqual(metadata["status"], "language_mismatch")
+            self.assertEqual(metadata["published_language"], "none")
+            self.assertFalse((output / "chart_summary.txt").exists())
+            self.assertTrue((output / "raw_summary_attempt_1.txt").is_file())
+            self.assertTrue((output / "raw_summary_attempt_2.txt").is_file())
+
+    def test_endpoint_retry_failure_preserves_first_summary_and_telemetry(self) -> None:
+        with test_directory() as run:
+            output = run / "charts" / "page_001_picture_01"
+            task = {
+                "task_type": "chart",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "chart",
+                "image": str(run / "assets" / "chart.png"),
+                "output_folder": str(output),
+                "expected_output_language": "fr",
+                "language_detection": {
+                    "language": "fr", "confidence": 1.0, "source": "test"
+                },
+            }
+            responses: list[object] = [
+                "label,value\nA,1",
+                "The chart shows the total amount for the year.",
+                OSError("retry service unavailable"),
+            ]
+
+            def request(*args: object) -> tuple[str, dict[str, object]]:
+                response = responses.pop(0)
+                if isinstance(response, BaseException):
+                    raise response
+                return str(response), {
+                    "finish_reason": "stop", "prompt_version": "test"
+                }
+
+            with mock.patch.object(
+                PIPELINE, "granite_service_request_record", side_effect=request
+            ), self.assertRaises(OSError) as raised:
+                PIPELINE.process_granite_endpoint_task(
+                    task,
+                    run / "picture_tasks.jsonl",
+                    "auto",
+                    task["language_detection"],
+                    "http://localhost/v1/chat/completions",
+                    "granite",
+                )
+
+            self.assertTrue((output / "raw_summary_attempt_1.txt").is_file())
+            self.assertEqual(len(raised.exception.model_requests), 3)
+            self.assertEqual(len(raised.exception.raw_summary_attempts), 1)
+
+    def test_endpoint_retry_validation_failure_preserves_both_raw_photos(self) -> None:
+        with test_directory() as run:
+            output = run / "charts" / "page_001_picture_01"
+            task = {
+                "task_type": "photograph",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "photograph",
+                "image": str(run / "assets" / "photo.png"),
+                "output_folder": str(output),
+                "expected_output_language": "fr",
+                "language_detection": {
+                    "language": "fr", "confidence": 1.0, "source": "test"
+                },
+            }
+            responses = [
+                "The photograph shows a government building in winter.",
+                "Another English description of the same government building.",
+            ]
+
+            with mock.patch.object(
+                PIPELINE,
+                "granite_service_request_record",
+                side_effect=lambda *args: (
+                    responses.pop(0),
+                    {"finish_reason": "stop", "prompt_version": "test"},
+                ),
+            ), mock.patch.object(
+                PIPELINE,
+                "validate_photo_description",
+                side_effect=[None, ValueError("invalid retry description")],
+            ), self.assertRaises(ValueError) as raised:
+                PIPELINE.process_granite_endpoint_task(
+                    task,
+                    run / "picture_tasks.jsonl",
+                    "auto",
+                    task["language_detection"],
+                    "http://localhost/v1/chat/completions",
+                    "granite",
+                )
+
+            self.assertEqual(len(raised.exception.model_requests), 2)
+            self.assertEqual(len(raised.exception.raw_summary_attempts), 2)
+            self.assertTrue((output / "raw_summary_attempt_1.txt").is_file())
+            self.assertTrue((output / "raw_summary_attempt_2.txt").is_file())
+
+    def test_final_language_evidence_updates_all_model_tasks(self) -> None:
+        french = {"language": "fr", "confidence": 0.9, "source": "page"}
+        unknown = {"language": "unknown", "confidence": 0.0, "source": "document"}
+        chandra_tasks = [{"page_number": 1, "expected_language": "unknown"}]
+        picture_tasks = [{
+            "page_number": 1,
+            "expected_output_language": "unknown",
+            "language_detection": unknown,
+        }]
+
+        PIPELINE.apply_final_task_languages(
+            chandra_tasks, picture_tasks, {1: french}, unknown
+        )
+
+        self.assertEqual(chandra_tasks[0]["expected_language"], "fr")
+        self.assertEqual(picture_tasks[0]["expected_output_language"], "fr")
+        self.assertEqual(picture_tasks[0]["language_detection"], french)
 
     def test_evaluation_normalization_preserves_latex(self) -> None:
         latex = r"\[ \frac{énergie_1}{\alpha + 2} \]"
@@ -288,6 +536,89 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertIn("<!-- image -->", markdown)
         self.assertEqual(metadata["status"], "merged")
         self.assertEqual(metadata["matched_chandra_block_count"], 1)
+
+    def test_block_reconciliation_converts_docling_bottomleft_box(self) -> None:
+        page = {
+            "routing_provenance": {"page_width": 100, "page_height": 100},
+            "tables": [],
+            "pictures": [{
+                "bounding_box": {
+                    "left": 10,
+                    "top": 80,
+                    "right": 90,
+                    "bottom": 40,
+                    "coord_origin": "BOTTOMLEFT",
+                },
+                "image_file": "chart.png",
+            }],
+        }
+        result = {
+            "parsed_markdown": "Top text.\n\nBottom text.",
+            "layout_blocks": [{
+                "block_number": 1,
+                "label": "Picture",
+                "bounding_box": [0.1, 0.2, 0.9, 0.6],
+            }],
+        }
+
+        markdown, metadata = PIPELINE.reconcile_chandra_page_blocks(page, result)
+
+        self.assertEqual(metadata["status"], "merged")
+        self.assertEqual(metadata["matched_chandra_block_count"], 1)
+        self.assertLess(markdown.index("<!-- image -->"), markdown.index("Bottom text."))
+
+    def test_block_reconciliation_marks_zero_overlap_partial(self) -> None:
+        page = {
+            "routing_provenance": {"page_width": 100, "page_height": 100},
+            "tables": [],
+            "pictures": [{
+                "bounding_box": {"left": 0, "top": 0, "right": 20, "bottom": 20},
+                "image_file": "chart.png",
+            }],
+        }
+        result = {
+            "parsed_markdown": "Chandra prose.",
+            "layout_blocks": [{
+                "block_number": 1,
+                "label": "Picture",
+                "bounding_box": [0.8, 0.8, 1.0, 1.0],
+            }],
+        }
+
+        _, metadata = PIPELINE.reconcile_chandra_page_blocks(page, result)
+
+        self.assertEqual(metadata["status"], "merge_partial")
+        self.assertIn("authoritative_block_unmatched", metadata["partial_reasons"])
+
+    def test_block_reconciliation_does_not_reuse_chandra_block(self) -> None:
+        page = {
+            "routing_provenance": {"page_width": 100, "page_height": 100},
+            "tables": [],
+            "pictures": [
+                {
+                    "bounding_box": {"left": 10, "top": 20, "right": 90, "bottom": 60},
+                    "image_file": "first.png",
+                },
+                {
+                    "bounding_box": {"left": 10, "top": 20, "right": 90, "bottom": 60},
+                    "image_file": "second.png",
+                },
+            ],
+        }
+        result = {
+            "parsed_markdown": "Chandra prose.",
+            "layout_blocks": [{
+                "block_number": 1,
+                "label": "Picture",
+                "bounding_box": [0.1, 0.2, 0.9, 0.6],
+            }],
+        }
+
+        _, metadata = PIPELINE.reconcile_chandra_page_blocks(page, result)
+
+        self.assertEqual(metadata["status"], "merge_partial")
+        self.assertEqual(metadata["matched_chandra_block_count"], 1)
+        self.assertIn("authoritative_block_unmatched", metadata["partial_reasons"])
 
     def test_block_reconciliation_embeds_csv_table_once(self) -> None:
         csv_html = "<table><tr><td>Authoritative CSV</td></tr></table>"

@@ -68,11 +68,11 @@ class ChandraWorkerTests(unittest.TestCase):
 
     def test_math_and_layout_records_preserve_latex(self) -> None:
         raw = (
-            '<div data-label="Equation-Block" data-bbox="10,20,90,60">'
+            '<div data-label="Equation-Block" data-bbox="55,72,237,87">'
             '<span>Energy</span><br>'
             '<math display="block">\\frac{é}{\\alpha_1}</math></div>'
         )
-        dimensions = {"source_width": 100, "source_height": 100}
+        dimensions = {"source_width": 1700, "source_height": 2200}
         blocks = WORKER.parse_layout_blocks(
             raw, dimensions
         )
@@ -80,12 +80,98 @@ class ChandraWorkerTests(unittest.TestCase):
         WORKER.attach_equation_bounding_boxes(equations, blocks, dimensions)
         markdown = WORKER.ensure_equations_in_markdown("Text", equations)
         self.assertIn(
-            [0.1, 0.2, 0.9, 0.6],
+            [0.055, 0.072, 0.237, 0.087],
             [block["bounding_box"] for block in blocks],
         )
         self.assertEqual(equations[0]["latex"], r"\frac{é}{\alpha_1}")
-        self.assertEqual(equations[0]["bounding_box"], [0.1, 0.2, 0.9, 0.6])
+        self.assertEqual(
+            equations[0]["bounding_box"],
+            [0.055, 0.072, 0.237, 0.087],
+        )
         self.assertIn(r"\[ \frac{é}{\alpha_1} \]", markdown)
+
+    def test_duplicate_equations_require_duplicate_canonical_segments(self) -> None:
+        equations = [
+            {"latex": "x+1", "inline_or_display": "inline"},
+            {"latex": "x+1", "inline_or_display": "inline"},
+        ]
+        rendered = WORKER.ensure_equations_in_markdown(
+            "Plain x+1 and one equation \\( x+1 \\).",
+            equations,
+        )
+        self.assertEqual(rendered.count("\\( x+1 \\)"), 2)
+
+    def test_formula_task_without_math_is_failed(self) -> None:
+        with test_directory() as run:
+            task = self.make_task(run)
+            task["route_class"] = "formula_page"
+            task["formula_region_hints"] = [{"bounding_box": [0, 0, 1, 1]}]
+
+            with mock.patch.object(
+                WORKER,
+                "load_packaged_ocr_layout_prompt",
+                return_value="packaged prompt",
+            ), mock.patch.object(
+                WORKER,
+                "prepare_image",
+                return_value=(b"png", {"input_width": 1, "input_height": 1}),
+            ), mock.patch.dict(
+                sys.modules,
+                {"chandra.output": types.SimpleNamespace(parse_markdown=lambda value: value)},
+            ):
+                result = WORKER.process_task(
+                    task,
+                    {run},
+                    endpoint="http://localhost/v1/chat/completions",
+                    model_id="chandra",
+                    sender=lambda *args: {
+                        "choices": [{
+                            "message": {"content": "Prose without math."},
+                            "finish_reason": "stop",
+                        }],
+                    },
+                )
+
+            self.assertEqual(result["status"], "failed")
+            self.assertTrue(result["retryable"])
+            self.assertFalse(result["output_validation"]["formula_regions_satisfied"])
+            self.assertEqual(len(result["attempts"]), WORKER.MAX_ATTEMPTS)
+            self.assertTrue(all(attempt["raw_response"] for attempt in result["attempts"]))
+
+    def test_formula_task_with_whitespace_math_is_failed(self) -> None:
+        with test_directory() as run:
+            task = self.make_task(run)
+            task["route_class"] = "formula_page"
+
+            with mock.patch.object(
+                WORKER,
+                "load_packaged_ocr_layout_prompt",
+                return_value="packaged prompt",
+            ), mock.patch.object(
+                WORKER,
+                "prepare_image",
+                return_value=(b"png", {"input_width": 1, "input_height": 1}),
+            ), mock.patch.dict(
+                sys.modules,
+                {"chandra.output": types.SimpleNamespace(parse_markdown=lambda value: value)},
+            ):
+                result = WORKER.process_task(
+                    task,
+                    {run},
+                    endpoint="http://localhost/v1/chat/completions",
+                    model_id="chandra",
+                    sender=lambda *args: {
+                        "choices": [{
+                            "message": {"content": "<p>Prose</p><math> \n </math>"},
+                            "finish_reason": "stop",
+                        }],
+                    },
+                )
+
+            self.assertEqual(result["status"], "failed")
+            self.assertTrue(result["retryable"])
+            self.assertEqual(result["output_validation"]["equation_count"], 0)
+            self.assertFalse(result["output_validation"]["formula_regions_satisfied"])
 
     def test_generation_contract_and_success_metadata(self) -> None:
         with test_directory() as run:

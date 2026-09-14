@@ -543,8 +543,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('{"chandra_ocr"}', queue)
         self.assertIn('return {"chart", "photograph"}', queue)
         self.assertIn('if model_kind != "granite":', queue)
-        self.assertIn('pipeline.chart_prompts(language)', queue)
-        self.assertIn('pipeline.photograph_prompt(language)', queue)
+        self.assertIn('pipeline.process_granite_endpoint_task(', queue)
         self.assertIn('--chandra-model-id "$CHANDRA_MODEL_ID"', controller)
         self.assertIn('--granite-model-id "$GRANITE_MODEL_ID"', controller)
 
@@ -666,6 +665,10 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         submit_phase_block = controller[controller.index("submit_phase()"):]
         self.assertNotIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" env', submit_phase_block)
         self.assertIn('setsid bash "$submitter" &', submit_phase_block)
+        self.assertIn('local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"', submit_phase_block)
+        self.assertIn('if [[ "$phase" == "preflight" ]]', submit_phase_block)
+        self.assertIn('routing_mode="enabled"', submit_phase_block)
+        self.assertIn('CHANDRA_ROUTING_MODE="$routing_mode"', submit_phase_block)
         self.assertIn('ACTIVE_SUBMITTER_PID=$!', submit_phase_block)
         self.assertIn('wait "$ACTIVE_SUBMITTER_PID"', submit_phase_block)
         signal_block = controller[controller.index("handle_signal()") : controller.index("run_with_cleanup_deadline()")]
@@ -675,6 +678,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('python3 "$session_tool" bind', submit_phase_block)
         self.assertIn('"${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" squeue', submit_phase_block)
         self.assertIn('sacct -M gpsc5', submit_phase_block)
+
         for state in (
             "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY",
             "NODE_FAIL", "DEADLINE", "REVOKED",
@@ -700,12 +704,93 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn("a vision service stopped before scale binding", controller)
         self.assertNotIn("cancel_phase_jobs \"$experiment_root/job_ids.tsv\" \"$phase\" || true", controller)
 
+    def test_queue_archives_granite_failure_attempt_metadata(self) -> None:
+        queue = (FINAL / "gpu_task_queue.py").read_text(encoding="utf-8")
+        self.assertIn('getattr(error, "model_requests", None)', queue)
+        self.assertIn('getattr(error, "raw_summary_attempts", None)', queue)
+
     def test_scale_binding_has_strict_preflight_checks(self) -> None:
         SESSION.validate_binding_identity(1, "preflight")
         SESSION.validate_binding_identity(2, "scale")
         for generation, phase in ((1, "scale"), (2, "preflight")):
             with self.assertRaises(ValueError):
                 SESSION.validate_binding_identity(generation, phase)
+
+    def test_verified_preflight_schema_can_bind_scale(self) -> None:
+        self.assertEqual(
+            PREFLIGHT.PREFLIGHT_SCHEMA_VERSION,
+            SESSION.PREFLIGHT_SCHEMA_VERSION,
+        )
+        with test_directory() as root:
+            configuration = root / "configuration.json"
+            configuration.write_text("{}", encoding="utf-8")
+            services = [
+                {
+                    "slot": index,
+                    "job_id": str(100 + index),
+                    "generation": 1,
+                    "gpu_uuid": f"GPU-{index}",
+                    "model_kind": model_kind,
+                    "model_id": model_id,
+                }
+                for index, (model_kind, model_id) in enumerate((
+                    ("chandra", "chandra-id"),
+                    ("granite", "granite-id"),
+                ))
+            ]
+            canonical = [SESSION.canonical_service(item) for item in services]
+            artifact = {
+                "schema_version": SESSION.PREFLIGHT_SCHEMA_VERSION,
+                "passed": True,
+                "service_session_root": str(root),
+                "project_commit": "abc123",
+                "valid_pdfs": 25,
+                "cpu_successes": 25,
+                "completed_pdfs": 25,
+                "successful_gpu_tasks": 3,
+                "failed_gpu_tasks": 0,
+                "terminal_gpu_tasks": 3,
+                "gpu_tasks_published": 3,
+                "gpu_success_rate": 1.0,
+                "gpu_queue_complete": True,
+                "successful_task_types": ["chart", "photograph", "chandra_ocr"],
+                "service_identities": [
+                    f"{item['job_id']}:{item['slot']}:{item['generation']}"
+                    for item in services
+                ],
+                "gpu_uuids": [item["gpu_uuid"] for item in services],
+                "services": canonical,
+                "thresholds": {
+                    "minimum_cpu_successes": PREFLIGHT.MIN_CPU_SUCCESSES,
+                    "minimum_completed_pdfs": PREFLIGHT.MIN_PIPELINE_COMPLETE,
+                    "minimum_gpu_success_rate": PREFLIGHT.MIN_GPU_SUCCESS_RATE,
+                },
+                "launch_profile_sha256": PREFLIGHT.launch_profile_fingerprint({}),
+            }
+            SESSION.write_atomic(root / "preflight_success.json", artifact)
+            with mock.patch.object(
+                PREFLIGHT, "validate_live_services", return_value=services
+            ):
+                PREFLIGHT.verify_artifact(
+                    root / "preflight_success.json",
+                    root,
+                    "abc123",
+                    configuration,
+                )
+            with mock.patch.object(
+                SESSION, "validate_live_services", return_value=services
+            ), mock.patch.object(SESSION, "validate_detached_services"):
+                binding = SESSION.publish_binding(
+                    root,
+                    2,
+                    "scale",
+                    root / "experiment",
+                    root / "queue",
+                    4,
+                    "abc123",
+                    configuration,
+                )
+            self.assertTrue(binding.is_file())
 
     def test_service_health_is_fresh_and_generation_matched(self) -> None:
         accepted = {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ def evaluation_row(document_id: str, acceptable: bool, confidence: float) -> dic
     return {
         "document_id": document_id,
         "page_number": 1,
+        "page_class": "printed_scan",
         "formula_expected": False,
         "expected_route": "tesseract" if acceptable else "chandra",
         "tesseract_acceptable": acceptable,
@@ -41,6 +43,22 @@ class OcrEvaluatorTests(unittest.TestCase):
         cer, wer = EVALUATOR.error_rates("alpha beta", "alpha zeta")
         self.assertGreater(cer, 0.0)
         self.assertEqual(wer, 0.5)
+
+    def test_formula_region_recall_requires_spatial_overlap(self) -> None:
+        expected = [[0.1, 0.1, 0.4, 0.2], [0.1, 0.4, 0.4, 0.5]]
+        actual = [[0.11, 0.1, 0.39, 0.2], [0.7, 0.7, 0.8, 0.8]]
+        self.assertEqual(
+            EVALUATOR.recalled_formula_regions(expected, actual),
+            1,
+        )
+
+    def test_formula_region_recall_uses_maximum_distinct_matching(self) -> None:
+        expected = [[0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.6, 1.0]]
+        actual = [[0.4, 0.0, 1.0, 1.0], [0.0, 0.0, 0.6, 1.0]]
+        self.assertEqual(
+            EVALUATOR.recalled_formula_regions(expected, actual),
+            2,
+        )
 
     def test_calibration_splits_by_document_and_meets_clear_target(self) -> None:
         rows = [
@@ -74,6 +92,68 @@ class OcrEvaluatorTests(unittest.TestCase):
             "maximum_failed_checks": 20,
         }
         self.assertTrue(EVALUATOR.candidate_routes(row, thresholds))
+
+    def test_single_document_calibration_stays_shadow(self) -> None:
+        rows = [
+            evaluation_row("only-document", True, 96.0),
+            evaluation_row("only-document", False, 20.0),
+        ]
+        policy = EVALUATOR.calibrate_policy(rows)
+        report = policy["calibration_report"]
+
+        self.assertEqual(policy["deployment_status"], "shadow")
+        self.assertFalse(report["split_is_valid"])
+        self.assertFalse(report["held_out_targets_passed"])
+        self.assertEqual(report["document_split"]["calibration"], ["only-document"])
+        self.assertEqual(report["document_split"]["validation"], [])
+
+    def test_one_class_validation_fold_stays_shadow(self) -> None:
+        def validation_bucket(document_id: str) -> bool:
+            digest = hashlib.sha256(document_id.encode("utf-8")).hexdigest()
+            return int(digest[:8], 16) % 5 == 0
+
+        calibration_ids = [
+            f"calibration-{index}" for index in range(100)
+            if not validation_bucket(f"calibration-{index}")
+        ][:2]
+        validation_id = next(
+            f"validation-{index}" for index in range(100)
+            if validation_bucket(f"validation-{index}")
+        )
+        rows = [
+            evaluation_row(calibration_ids[0], True, 96.0),
+            evaluation_row(calibration_ids[1], False, 20.0),
+            evaluation_row(validation_id, False, 20.0),
+        ]
+
+        policy = EVALUATOR.calibrate_policy(rows)
+        report = policy["calibration_report"]
+
+        self.assertEqual(policy["deployment_status"], "shadow")
+        self.assertTrue(report["split_is_valid"])
+        self.assertTrue(report["validation_has_bad_pages"])
+        self.assertFalse(report["validation_has_acceptable_pages"])
+        self.assertFalse(report["held_out_targets_passed"])
+
+    def test_calibration_excludes_digital_and_blank_pages(self) -> None:
+        rows = [
+            evaluation_row(f"good-{index}", True, 96.0)
+            for index in range(5)
+        ] + [
+            evaluation_row(f"bad-{index}", False, 20.0)
+            for index in range(5)
+        ]
+        digital = evaluation_row("digital-document", True, 0.0)
+        digital["page_class"] = "digital_text"
+        digital["tesseract_execution_succeeded"] = False
+        blank = evaluation_row("blank-document", True, 0.0)
+        blank["page_class"] = "blank_or_photograph_only"
+        blank["tesseract_execution_succeeded"] = False
+        policy = EVALUATOR.calibrate_policy(rows + [digital, blank])
+        split = policy["calibration_report"]["document_split"]
+        included = set(split["calibration"]) | set(split["validation"])
+        self.assertNotIn("digital-document", included)
+        self.assertNotIn("blank-document", included)
 
 
 if __name__ == "__main__":

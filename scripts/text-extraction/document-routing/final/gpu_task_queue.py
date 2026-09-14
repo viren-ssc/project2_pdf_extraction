@@ -2923,102 +2923,18 @@ def worker_process(args: argparse.Namespace) -> int:
                             document_detection_cache[source_run] = detection
 
                         if model_endpoint:
-                            language, language_source = (
-                                pipeline.chart_output_language(
-                                    worker_task,
-                                    source_run / "picture_tasks.jsonl",
-                                    args.output_language,
-                                    detection,
-                                )
+                            metadata = pipeline.process_granite_endpoint_task(
+                                worker_task,
+                                source_run / "picture_tasks.jsonl",
+                                args.output_language,
+                                detection,
+                                model_endpoint,
+                                args.model_id,
+                                temporary_output,
                             )
-                            temporary_output.mkdir(mode=0o700)
-                            model_requests: list[dict[str, Any]] = []
-                            if worker_task["task_type"] == "chart":
-                                csv_prompt, summary_prompt = (
-                                    pipeline.chart_prompts(language)
-                                )
-                                chart_response, chart_request = (
-                                    pipeline.granite_service_request_record(
-                                        model_endpoint,
-                                        args.model_id,
-                                        Path(worker_task["image"]),
-                                        csv_prompt,
-                                    )
-                                )
-                                model_requests.append(chart_request)
-                                # Retain raw failed responses in terminal metadata
-                                # so prompt and parser failures can be diagnosed.
-                                task_runtime["model_requests"] = model_requests
-                                chart_data = pipeline.strip_markdown_code_fence(
-                                    chart_response
-                                ) or ""
-                                pipeline.validate_service_generation(
-                                    chart_data, chart_request
-                                )
-                                chart_data = pipeline.normalize_chart_csv(chart_data)
-                                summary, summary_request = pipeline.granite_service_request_record(
-                                    model_endpoint,
-                                    args.model_id,
-                                    Path(worker_task["image"]),
-                                    summary_prompt,
-                                )
-                                model_requests.append(summary_request)
-                                task_runtime["model_requests"] = model_requests
-                                pipeline.validate_service_generation(
-                                    summary, summary_request
-                                )
-                                pipeline.write_text_secure(
-                                    temporary_output / "chart_data.csv",
-                                    chart_data + "\n",
-                                )
-                                pipeline.write_text_secure(
-                                    temporary_output / "chart_summary.txt",
-                                    summary + "\n",
-                                )
-                                prompts = {
-                                    "chart_csv": csv_prompt,
-                                    "chart_summary": summary_prompt,
-                                }
-                            else:
-                                photo_prompt = pipeline.photograph_prompt(language)
-                                summary, photo_request = pipeline.granite_service_request_record(
-                                    model_endpoint,
-                                    args.model_id,
-                                    Path(worker_task["image"]),
-                                    photo_prompt,
-                                )
-                                model_requests.append(photo_request)
-                                task_runtime["model_requests"] = model_requests
-                                summary = (
-                                    pipeline.normalize_granite_photo_description(
-                                        summary
-                                    )
-                                )
-                                pipeline.validate_service_generation(
-                                    summary, photo_request
-                                )
-                                pipeline.validate_photo_description(summary)
-                                pipeline.write_text_secure(
-                                    temporary_output / "picture_summary.txt",
-                                    summary + "\n",
-                                )
-                                prompts = {"photograph": photo_prompt}
-                            metadata = {
-                                "status": "success",
-                                "model_id": args.model_id,
-                                "task_type": worker_task["task_type"],
-                                "page_number": worker_task["page_number"],
-                                "picture_number": worker_task["picture_number"],
-                                "output_language": language,
-                                "language_source": language_source,
-                                "prompt_versions": sorted({
-                                    str(prompt["prompt_version"])
-                                    for prompt in prompts.values()
-                                }),
-                                "prompts": prompts,
-                                "generation_settings": {"temperature": 0},
-                                "model_requests": model_requests,
-                            }
+                            task_runtime["model_requests"] = metadata.get(
+                                "model_requests", []
+                            )
                         else:
                             metadata = pipeline.process_granite_picture_task(
                                 worker_task,
@@ -3097,9 +3013,12 @@ def worker_process(args: argparse.Namespace) -> int:
                 task_runtime["attempt_runtime_seconds"] = round(
                     time.perf_counter() - attempt_started, 4
                 )
-
-                if temporary_output.is_dir():
-                    shutil.rmtree(temporary_output)
+                failure_requests = getattr(error, "model_requests", None)
+                if failure_requests:
+                    task_runtime["model_requests"] = failure_requests
+                raw_summary_attempts = getattr(error, "raw_summary_attempts", None)
+                if raw_summary_attempts:
+                    task_runtime["raw_summary_attempts"] = raw_summary_attempts
 
                 try:
                     outcome = queue.complete_claim_failure(
@@ -3108,6 +3027,9 @@ def worker_process(args: argparse.Namespace) -> int:
                         task_runtime,
                         retryable=failure_is_retryable(error),
                     )
+
+                    if temporary_output.is_dir():
+                        shutil.rmtree(temporary_output)
 
                     if outcome.get("status") == "retry_pending":
                         worker_record["retryable_failures"] += 1

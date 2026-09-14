@@ -736,8 +736,13 @@ def detect_english_french_language(text: str) -> dict[str, Any]:
             "token_count": len(tokens),
         }
 
-    language = "fr" if french_score > english_score else "en"
     confidence = abs(french_score - english_score) / evidence
+    language = (
+        "unknown"
+        if french_score == english_score
+        else "fr" if french_score > english_score
+        else "en"
+    )
 
     return {
         "language": language,
@@ -754,14 +759,10 @@ def preferred_language(
 ) -> dict[str, Any]:
     """Use page language when reliable, otherwise inherit document language."""
 
-    if (
-        page_detection.get("language") in {"en", "fr"}
-        and int(page_detection.get("token_count", 0) or 0) >= 8
-        and float(page_detection.get("confidence", 0.0) or 0.0) >= 0.1
-    ):
+    if language_detection_is_reliable(page_detection):
         return {**page_detection, "source": "page_text"}
 
-    if document_detection.get("language") in {"en", "fr"}:
+    if language_detection_is_reliable(document_detection):
         return {**document_detection, "source": "document_text"}
 
     return {
@@ -772,6 +773,38 @@ def preferred_language(
         "token_count": 0,
         "source": "insufficient_evidence",
     }
+
+
+def apply_final_task_languages(
+    chandra_tasks: list[dict[str, Any]],
+    picture_tasks: list[dict[str, Any]],
+    page_language_by_number: dict[int, dict[str, Any]],
+    document_language: dict[str, Any],
+) -> None:
+    """Apply final selected-text language evidence to queued model tasks."""
+
+    for task in picture_tasks:
+        language_info = page_language_by_number.get(
+            int(task["page_number"]), document_language
+        )
+        task["expected_output_language"] = language_info["language"]
+        task["language_detection"] = language_info
+
+    for task in chandra_tasks:
+        language_info = page_language_by_number.get(
+            int(task["page_number"]), document_language
+        )
+        task["expected_language"] = language_info["language"]
+
+
+def language_detection_is_reliable(detection: dict[str, Any]) -> bool:
+    """Require enough non-tied evidence before inheriting a language."""
+
+    return (
+        detection.get("language") in {"en", "fr"}
+        and int(detection.get("token_count", 0) or 0) >= 8
+        and float(detection.get("confidence", 0.0) or 0.0) >= 0.1
+    )
 
 
 def surrounding_language_text(markdown: str) -> str:
@@ -945,7 +978,13 @@ def chandra_picture_prompts(
 ) -> tuple[dict[str, Any], ...]:
     """Return versioned Chandra prompts without changing Granite behavior."""
 
-    output_language = "French" if language == "fr" else "English"
+    output_language = (
+        "French"
+        if language == "fr"
+        else "English"
+        if language == "en"
+        else "the visible source language; do not assume English"
+    )
     if task_type == "chart":
         return (
             {
@@ -1523,7 +1562,7 @@ def docling_item_page_number(item: Any) -> int | None:
     return int(provenance[0].page_no)
 
 
-def docling_item_bounding_box(item: Any) -> dict[str, float] | None:
+def docling_item_bounding_box(item: Any) -> dict[str, Any] | None:
     """Return the first Docling provenance box in neutral coordinates."""
 
     provenance = serialize_docling_value(getattr(item, "prov", None) or [])
@@ -1551,7 +1590,16 @@ def docling_item_bounding_box(item: Any) -> dict[str, float] | None:
         except (TypeError, ValueError):
             return None
     left, top, right, bottom = values
-    return {"left": left, "top": top, "right": right, "bottom": bottom}
+    result: dict[str, Any] = {
+        "left": left,
+        "top": top,
+        "right": right,
+        "bottom": bottom,
+    }
+    coord_origin = box.get("coord_origin")
+    if coord_origin is not None:
+        result["coord_origin"] = str(coord_origin)
+    return result
 
 
 def clipped_box_coverage(
@@ -2650,13 +2698,12 @@ def run_docling_extraction(
         for page in pages
     }
 
-    for task in picture_tasks:
-        language_info = page_language_by_number.get(
-            int(task["page_number"]),
-            document_language,
-        )
-        task["expected_output_language"] = language_info["language"]
-        task["language_detection"] = language_info
+    apply_final_task_languages(
+        chandra_tasks,
+        picture_tasks,
+        page_language_by_number,
+        document_language,
+    )
 
     manifest = {
         "schema_version": "routing-manifest-2.0",
@@ -3503,6 +3550,182 @@ def granite_service_request_record(
     }
 
 
+def process_granite_endpoint_task(
+    task: dict[str, Any],
+    tasks_path: Path,
+    output_language_override: str,
+    document_detection: dict[str, Any],
+    endpoint: str,
+    model_id: str,
+    output_folder: Path | None = None,
+) -> dict[str, Any]:
+    """Process one Granite endpoint task with the full language contract."""
+
+    destination = output_folder or Path(task["output_folder"])
+    destination.mkdir(parents=True, exist_ok=True)
+    language, language_source = chart_output_language(
+        task,
+        tasks_path,
+        output_language_override,
+        document_detection,
+    )
+    started = time.perf_counter()
+    model_requests: list[dict[str, Any]] = []
+
+    summary_attempts: list[str] = []
+
+    def attach_failure_provenance(error: BaseException) -> None:
+        """Attach completed requests and raw summaries before queue cleanup."""
+
+        setattr(error, "model_requests", list(model_requests))
+        setattr(error, "raw_summary_attempts", list(summary_attempts))
+
+    def postprocess(action: Any) -> Any:
+        """Run response processing while preserving earlier model output."""
+
+        try:
+            return action()
+        except Exception as error:
+            attach_failure_provenance(error)
+            raise
+
+    def retain_raw_summary(raw_summary: str) -> None:
+        """Persist model text before normalization or semantic validation."""
+
+        summary_attempts.append(raw_summary)
+        attempt_number = len(summary_attempts)
+        postprocess(lambda: write_text_secure(
+            destination / f"raw_summary_attempt_{attempt_number}.txt",
+            raw_summary.strip() + "\n",
+        ))
+
+    def request(prompt: dict[str, Any]) -> str:
+        request_started = time.time()
+        previous_request_count = len(model_requests)
+        try:
+            content, request_record = granite_service_request_record(
+                endpoint,
+                model_id,
+                Path(task["image"]),
+                prompt,
+            )
+            model_requests.append(request_record)
+            validate_service_generation(content, request_record)
+            return content
+        except Exception as error:
+            error_text = f"{type(error).__name__}: {error}"
+            if len(model_requests) == previous_request_count:
+                model_requests.append({
+                    "model_id": model_id,
+                    "prompt_version": prompt.get("prompt_version"),
+                    "request_started_epoch": request_started,
+                    "request_ended_epoch": time.time(),
+                    "http_outcome": "failure",
+                    "error": error_text,
+                })
+            else:
+                model_requests[-1]["validation_error"] = error_text
+            attach_failure_provenance(error)
+            raise
+
+    if task["task_type"] == "chart":
+        csv_prompt, summary_prompt = chart_prompts(language)
+        raw_chart_data = request(csv_prompt)
+        chart_data = postprocess(
+            lambda: localize_generic_csv_headers(
+                normalize_chart_csv(
+                    strip_markdown_code_fence(raw_chart_data) or ""
+                ),
+                language,
+            )
+        )
+        summary = request(summary_prompt)
+        retain_raw_summary(summary)
+        postprocess(
+            lambda: write_text_secure(
+                destination / "chart_data.csv", chart_data + "\n"
+            )
+        )
+        postprocess(
+            lambda: write_text_secure(
+                destination / "chart_data.txt", chart_data + "\n"
+            )
+        )
+        summary_name = "chart_summary.txt"
+        prompts = {"chart_csv": csv_prompt, "chart_summary": summary_prompt}
+    else:
+        summary_prompt = photograph_prompt(language)
+        raw_summary = request(summary_prompt)
+        retain_raw_summary(raw_summary)
+        summary = postprocess(
+            lambda: normalize_granite_photo_description(raw_summary)
+        )
+        postprocess(lambda: validate_photo_description(summary))
+        summary_name = "picture_summary.txt"
+        prompts = {"photograph": summary_prompt}
+
+    response_validation = postprocess(
+        lambda: response_language_validation(summary, language)
+    )
+    retry_outcome = "not_required"
+    if response_validation["confident_mismatch"]:
+        retry_prompt = stronger_language_prompt(summary_prompt, language)
+        raw_summary = request(retry_prompt)
+        retain_raw_summary(raw_summary)
+        summary = raw_summary
+        if task["task_type"] == "photograph":
+            summary = postprocess(
+                lambda: normalize_granite_photo_description(raw_summary)
+            )
+            postprocess(lambda: validate_photo_description(summary))
+        response_validation = postprocess(
+            lambda: response_language_validation(summary, language)
+        )
+        retry_outcome = (
+            "language_corrected"
+            if response_validation["publishable"]
+            else "language_mismatch"
+        )
+
+    published_summary = summary.strip() if response_validation["publishable"] else ""
+    if published_summary:
+        postprocess(
+            lambda: write_text_secure(
+                destination / summary_name, published_summary + "\n"
+            )
+        )
+    return {
+        "schema_version": PICTURE_RESULT_SCHEMA_VERSION,
+        "status": "success" if published_summary else "language_mismatch",
+        "model_id": model_id,
+        "image": str(task["image"]),
+        "task_type": task["task_type"],
+        "page_number": task["page_number"],
+        "picture_number": task["picture_number"],
+        "classification": task["classification"],
+        "classification_confidence": task.get("classification_confidence"),
+        "expected_output_language": language,
+        "output_language": language,
+        "language_source": language_source,
+        "language_detection": task.get("language_detection"),
+        "response_language_validation": response_validation,
+        "response_language_retry_outcome": retry_outcome,
+        "published_language": (
+            response_validation["detected_language"]
+            if published_summary else "none"
+        ),
+        "model_requests": model_requests,
+        "prompt_version": GRANITE_PROMPT_VERSION,
+        "prompt_versions": sorted({
+            str(prompt["prompt_version"])
+            for prompt in prompts.values()
+        }),
+        "prompts": prompts,
+        "generation_settings": {"temperature": 0},
+        "inference_seconds": round(time.perf_counter() - started, 4),
+    }
+
+
 def run_granite_service(args: argparse.Namespace) -> None:
     """Process a trusted task shard without loading another model replica."""
 
@@ -3519,95 +3742,15 @@ def run_granite_service(args: argparse.Namespace) -> None:
         try:
             task = validate_granite_task(json.loads(line), {run_folder})
             output_folder = Path(task["output_folder"])
-            output_folder.mkdir(parents=True, exist_ok=True)
-            language, language_source = chart_output_language(
-                task, tasks_path, "auto", document_detection
+            metadata = process_granite_endpoint_task(
+                task,
+                tasks_path,
+                "auto",
+                document_detection,
+                args.endpoint,
+                args.model_id,
             )
-            started = time.perf_counter()
-            prompts: dict[str, Any]
-            model_requests: list[dict[str, Any]] = []
-
-            def request(prompt: dict[str, Any]) -> str:
-                content, request_record = granite_service_request_record(
-                    args.endpoint,
-                    args.model_id,
-                    Path(task["image"]),
-                    prompt,
-                )
-                validate_service_generation(content, request_record)
-                model_requests.append(request_record)
-                return content
-
-            if task["task_type"] == "chart":
-                csv_prompt, summary_prompt = chart_prompts(language)
-                chart_data = strip_markdown_code_fence(
-                    request(csv_prompt)
-                ) or ""
-                chart_data = normalize_chart_csv(chart_data)
-                summary = request(summary_prompt)
-                write_text_secure(output_folder / "chart_data.csv", chart_data + "\n")
-                write_text_secure(output_folder / "chart_data.txt", chart_data + "\n")
-                prompts = {"chart_csv": csv_prompt, "chart_summary": summary_prompt}
-            else:
-                photo_prompt = photograph_prompt(language)
-                summary_prompt = photo_prompt
-                summary = normalize_granite_photo_description(request(photo_prompt))
-                validate_photo_description(summary)
-                prompts = {"photograph": photo_prompt}
-            summary_attempts = [summary]
-            response_validation = response_language_validation(summary, language)
-            retry_outcome = "not_required"
-            if response_validation["confident_mismatch"]:
-                retry_prompt = stronger_language_prompt(summary_prompt, language)
-                summary = request(retry_prompt)
-                if task["task_type"] == "photograph":
-                    summary = normalize_granite_photo_description(summary)
-                    validate_photo_description(summary)
-                summary_attempts.append(summary)
-                response_validation = response_language_validation(summary, language)
-                retry_outcome = (
-                    "language_corrected"
-                    if response_validation["publishable"]
-                    else "language_mismatch"
-                )
-            for attempt_number, raw_summary in enumerate(summary_attempts, start=1):
-                write_text_secure(
-                    output_folder / f"raw_summary_attempt_{attempt_number}.txt",
-                    raw_summary.strip() + "\n",
-                )
-            published_summary = summary.strip() if response_validation["publishable"] else ""
-            if published_summary:
-                summary_name = (
-                    "chart_summary.txt"
-                    if task["task_type"] == "chart"
-                    else "picture_summary.txt"
-                )
-                write_text_secure(output_folder / summary_name, published_summary + "\n")
-            write_json(output_folder / "granite_metadata.json", {
-                "schema_version": PICTURE_RESULT_SCHEMA_VERSION,
-                "status": "success" if published_summary else "language_mismatch",
-                "model_id": args.model_id,
-                "task_type": task["task_type"],
-                "page_number": task["page_number"],
-                "picture_number": task["picture_number"],
-                "classification": task["classification"],
-                "classification_confidence": task.get("classification_confidence"),
-                "expected_output_language": language,
-                "output_language": language,
-                "language_source": language_source,
-                "language_detection": task.get("language_detection"),
-                "response_language_validation": response_validation,
-                "response_language_retry_outcome": retry_outcome,
-                "published_language": (
-                    response_validation["detected_language"]
-                    if published_summary else "none"
-                ),
-                "model_requests": model_requests,
-                "prompt_version": GRANITE_PROMPT_VERSION,
-                "prompts": prompts,
-                "generation_settings": {"temperature": 0},
-                "inference_seconds": round(time.perf_counter() - started, 4),
-            })
+            write_json(output_folder / "granite_metadata.json", metadata)
         except Exception as error:
             raise RuntimeError(
                 f"Granite service task failed at line {line_number}: {error}"
@@ -5458,6 +5601,11 @@ def normalized_page_box(
         except (KeyError, TypeError, ValueError):
             return None
         top, bottom = sorted((first_y, second_y))
+        if str(box.get("coord_origin") or "").upper() == "BOTTOMLEFT":
+            coordinate_height = 1.0 if max(abs(top), abs(bottom)) <= 1.0 else page_height
+            if coordinate_height <= 0:
+                return None
+            top, bottom = coordinate_height - bottom, coordinate_height - top
         values = [left, top, right, bottom]
     elif isinstance(box, (list, tuple)) and len(box) == 4:
         try:
@@ -5560,11 +5708,14 @@ def reconcile_chandra_page_blocks(
         })
 
     chandra_blocks = result.get("layout_blocks") or []
-    matched_chandra: set[int] = set()
+    matched_chandra_indices: set[int] = set()
     for block in authoritative:
         if not block["bounding_box"]:
             continue
-        for candidate in chandra_blocks:
+        best_match: tuple[float, int, dict[str, Any]] | None = None
+        for candidate_index, candidate in enumerate(chandra_blocks):
+            if candidate_index in matched_chandra_indices:
+                continue
             candidate_label = str(candidate.get("label") or "").casefold()
             structurally_compatible = (
                 "table" in candidate_label
@@ -5579,12 +5730,17 @@ def reconcile_chandra_page_blocks(
             candidate_box = normalized_page_box(
                 candidate.get("bounding_box"), 1.0, 1.0
             )
-            if candidate_box and box_overlap_ratio(
-                block["bounding_box"], candidate_box
-            ) >= 0.3:
-                matched_chandra.add(int(candidate.get("block_number", 0) or 0))
-                block["matched_chandra_block"] = candidate.get("block_number")
-                break
+            overlap = (
+                box_overlap_ratio(block["bounding_box"], candidate_box)
+                if candidate_box
+                else 0.0
+            )
+            if overlap >= 0.3 and (best_match is None or overlap > best_match[0]):
+                best_match = (overlap, candidate_index, candidate)
+        if best_match:
+            _, candidate_index, candidate = best_match
+            matched_chandra_indices.add(candidate_index)
+            block["matched_chandra_block"] = candidate.get("block_number")
 
     lines = chandra_markdown.splitlines()
     for block in sorted(
@@ -5604,19 +5760,25 @@ def reconcile_chandra_page_blocks(
 
     unmatched_chandra = [
         int(block.get("block_number", 0) or 0)
-        for block in chandra_blocks
-        if int(block.get("block_number", 0) or 0) not in matched_chandra
+        for index, block in enumerate(chandra_blocks)
+        if index not in matched_chandra_indices
     ]
     partial_reasons = []
     if any(block["bounding_box"] is None for block in authoritative):
         partial_reasons.append("authoritative_block_missing_bbox")
     if authoritative and not chandra_blocks:
         partial_reasons.append("chandra_layout_blocks_unavailable")
+    if any(
+        block["bounding_box"] is not None
+        and "matched_chandra_block" not in block
+        for block in authoritative
+    ):
+        partial_reasons.append("authoritative_block_unmatched")
     metadata = {
         "status": "merge_partial" if partial_reasons else "merged",
         "method": "page_bbox_overlap_and_vertical_order",
         "authoritative_block_count": len(authoritative),
-        "matched_chandra_block_count": len(matched_chandra),
+        "matched_chandra_block_count": len(matched_chandra_indices),
         "unmatched_chandra_blocks_retained": unmatched_chandra,
         "partial_reasons": partial_reasons,
         "authoritative_blocks": [

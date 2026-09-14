@@ -96,7 +96,7 @@ corresponding root.
 Its current version is:
 
 ```text
-final-2.0
+final-2.1
 ```
 
 ---
@@ -1520,7 +1520,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-2.0"
+PIPELINE_VERSION = "final-2.1"
 ```
 
 ---
@@ -1974,7 +1974,7 @@ Use PyMuPDF for fast native signals and interactive widgets.
         ↓
 Use Docling for layout, OCR, tables, pictures, and document structure.
         ↓
-Use Chandra at scale where visual semantics are necessary: charts and photographs.
+Use Granite at scale where visual semantics are necessary: charts and photographs.
         ↓
 Record selective Chandra decisions for difficult pages; submit them only in enabled mode.
         ↓
@@ -2038,46 +2038,25 @@ restricted to the experiment's read-only successful-run list and each run's
 decoded pixels have explicit limits.
 # Selective Chandra OCR cascade
 
-The active pipeline defaults to `--chandra-routing-mode shadow`. Shadow mode
-calculates and stores page decisions in `routing_decisions.jsonl` but does not
-publish automatic Chandra work. Use `enabled` only after the reviewed
-calibration set reaches at least 99 percent recall for handwriting and pages
-where Chandra materially corrects Docling. `off` disables automatic and shadow
-decisions. Explicit `--force-chandra-pages` values are intended for controlled
-tests.
+The active pipeline and scale controller default to `--chandra-routing-mode
+shadow`. Shadow mode calculates and stores page decisions in
+`routing_decisions.jsonl` but does not publish automatic Chandra work. `off`
+disables automatic and shadow decisions. Explicit `--force-chandra-pages`
+values are intended for controlled tests.
 
-The 20-character PyMuPDF threshold remains an initial scan signal. It is not a
-Chandra trigger. Blank and photograph-only pages are excluded, flattened scan
-forms and extraction failures are prioritized, and other scan candidates use
-cheap Docling/native-text quality features. Production routing never reads
-ground truth.
+The 20-character PyMuPDF threshold remains an initial scan signal rather than a
+Chandra trigger. Blank and photograph-only pages are excluded. Formula pages,
+handwriting, flattened forms, manual overrides, and extraction failures use
+their specialized routes. Other printed scans are probed with Tesseract at 300
+DPI and evaluated using confidence, completeness, lexicality, suspicious output,
+and cross-output agreement.
 
-The current policy is `selective-chandra-1.1-page-local-provenance` with a
-score threshold of 5. Manual overrides and failed or partial Docling extraction
-are always selected unless routing mode is `off`. A form gets the always-route
-treatment only when inspection marks the page as a scan candidate, the generic
-form detector accepts it, and it has no interactive widgets. Blank and
-photograph-only pages are excluded unless an earlier always-route condition
-applies. Remaining pages can be selected only when they are scan candidates.
-Their additive score is:
-
-- 8 points for a nonblank page with no usable Docling text.
-- 3 points when Docling has fewer than 40 visible characters or fewer than 8
-  words.
-- 3 points when replacement characters are at least 1 percent.
-- 2 points when suspicious characters are at least 12 percent.
-- 3 points when repeated OCR patterns are at least 10 percent.
-- 3 points when text-like layout covers at least 8 percent of the page but
-  Docling returns fewer than 100 characters.
-- 2 points when native text has at least 100 characters and native/Docling
-  character-count agreement is below 25 percent.
-- 1 point for a page rotated 90 or 270 degrees.
-
-Mode changes publication, not the underlying policy. `off` records no selected
-pages; `shadow` records qualifying pages with `selected=true` and
-`submit=false`; `enabled` also writes their tasks to `chandra_tasks.jsonl`.
-The router treats interactive widget values as authoritative metadata rather
-than a reason to send a page by itself.
+The bundled `routing-policy-v2.json` is a shadow baseline. Even when the CLI
+mode is `enabled`, an ordinary Tesseract quality-gate failure cannot publish a
+Chandra task unless the selected policy has `deployment_status: production`.
+Specialized and manual routes do not depend on calibrated Tesseract thresholds.
+This central check prevents a launcher from accidentally deploying an
+uncalibrated ordinary-page policy. Production routing never reads ground truth.
 
 Each run retains these auditable files:
 
@@ -2125,7 +2104,8 @@ its own document.
 
 For one enabled PDF run, set `GPU_TARGET=a100`,
 `CHANDRA_ROUTING_MODE=enabled`, and `CHANDRA_MODEL_ENDPOINT=host:port` before
-calling `submit_final_pipeline.sh`. For the multicluster queue, create a plain
+calling `submit_final_pipeline.sh`. Ordinary quality-gate escalation also
+requires an explicitly selected production policy. For the multicluster queue, create a plain
 text `CHANDRA_ENDPOINT_FILE` containing one ready `host:port` per line, then set
 that path with `CHANDRA_ROUTING_MODE=enabled`. The service readiness files use
 `host:port<TAB>job_id`; collect only their first fields while the owning jobs
@@ -2137,11 +2117,11 @@ the shared environment. The Python clients also use an explicit empty proxy
 handler. This prevents vLLM requests and image payloads from entering an HTTP
 proxy tunnel.
 
-Until placement-aware page merging is implemented, finalization keeps the
-Docling page and marks the document incomplete when a selected Chandra page
-also contains a table, Granite picture placeholder, native widget, or detected
-form structure. This guard prevents OCR replacement from discarding
-authoritative non-text content.
+Finalization reconciles selected Chandra pages by block position. Chandra prose
+and equations remain primary, CSV-derived Docling tables stay authoritative,
+Docling picture placeholders retain their anchors, and PyMuPDF widget values
+remain authoritative. A page is marked `merge_partial`, and the document stays
+incomplete, when those blocks cannot be reconciled confidently.
 
 Recommended calibration reporting includes router recall, clean-scan false
 escalations, Chandra arrival rate, pages per hour by stage, queue arrival and

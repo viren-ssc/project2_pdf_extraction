@@ -118,6 +118,7 @@ def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
     confidences: list[float] = []
     word_areas = 0
     page_area = 0
+    words_by_line: dict[tuple[str, str, str, str], list[str]] = {}
     occupied_lines: set[tuple[str, str, str, str]] = set()
     candidate_lines: set[tuple[str, str, str, str]] = set()
     if tsv_text.strip():
@@ -148,12 +149,20 @@ def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
                 confidence = -1.0
             if word:
                 words.append(word)
+                words_by_line.setdefault(line_key, []).append(word)
                 word_areas += width * height
                 occupied_lines.add(line_key)
                 if confidence >= 0:
                     confidences.append(confidence)
 
-    text = plain_text if plain_text else " ".join(words)
+    structured_lines: list[str] = []
+    previous_line: tuple[str, str, str, str] | None = None
+    for line_key, line_words in words_by_line.items():
+        if previous_line is not None and line_key[:3] != previous_line[:3]:
+            structured_lines.append("")
+        structured_lines.append(" ".join(line_words))
+        previous_line = line_key
+    text = plain_text if plain_text else "\n".join(structured_lines)
     tokens = [token.casefold() for token in WORD_PATTERN.findall(text)]
     lexical_hits = sum(token in COMMON_ENGLISH or token in COMMON_FRENCH for token in tokens)
     token_counts = Counter(tokens)
@@ -234,22 +243,30 @@ def compute_image_quality(
         border.extend(gray.crop((width - border_width, 0, width, height)).getdata())
         border_noise = _ratio(sum(value < 180 for value in border), len(border))
 
-        # Estimate skew from the slope of foreground centroids in horizontal bands.
+        # Estimate skew on a small copy so the probe remains cheap at scale.
+        skew_image = gray.copy()
+        skew_image.thumbnail((300, 300))
+        skew_pixels = list(skew_image.getdata())
+        skew_width, skew_height = skew_image.size
         centroids: list[tuple[float, float]] = []
         bands = 16
         for band_index in range(bands):
-            top = band_index * height // bands
-            bottom = max((band_index + 1) * height // bands, top + 1)
-            points = [
-                (x, y)
-                for y in range(top, bottom)
-                for x in range(width)
-                if gray.getpixel((x, y)) < 180
-            ]
-            if len(points) >= 10:
+            top = band_index * skew_height // bands
+            bottom = max((band_index + 1) * skew_height // bands, top + 1)
+            point_count = 0
+            x_sum = 0
+            y_sum = 0
+            for y in range(top, bottom):
+                row_offset = y * skew_width
+                for x in range(skew_width):
+                    if skew_pixels[row_offset + x] < 180:
+                        point_count += 1
+                        x_sum += x
+                        y_sum += y
+            if point_count >= 10:
                 centroids.append((
-                    sum(x for x, _ in points) / len(points),
-                    sum(y for _, y in points) / len(points),
+                    x_sum / point_count,
+                    y_sum / point_count,
                 ))
         if len(centroids) >= 2:
             mean_x = statistics.fmean(point[0] for point in centroids)
@@ -572,6 +589,7 @@ def route_page(
     reasons: list[str] = []
     selected_source = "native"
     policy_selected = False
+    requires_production_policy = False
     priority = "quality_fallback"
 
     if selected_class == "blank_or_photograph_only":
@@ -614,10 +632,18 @@ def route_page(
             reasons.append("tesseract_quality_acceptable")
         else:
             policy_selected = True
+            requires_production_policy = True
             selected_source = "chandra"
 
     selected = policy_selected and mode != "off"
-    submit = policy_selected and mode == "enabled"
+    policy_is_deployable = loaded_policy["deployment_status"] == "production"
+    submit = (
+        policy_selected
+        and mode == "enabled"
+        and (not requires_production_policy or policy_is_deployable)
+    )
+    if requires_production_policy and mode == "enabled" and not policy_is_deployable:
+        reasons.append("shadow_policy_not_deployable")
     shadow_selected_source = "chandra" if policy_selected else None
     if policy_selected and not submit:
         if int(features.get("native_character_count", 0) or 0) > 0:

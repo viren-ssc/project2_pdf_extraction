@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from ocr_routing import normalize_for_comparison
+from ocr_routing import normalize_for_comparison, tesseract_quality_gate
 
 
 LABEL_SCHEMA_VERSION = "ocr-page-label-1.0"
@@ -42,7 +42,7 @@ def read_labels(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
         }
         optional = {
             "corrected_text", "formula_page", "expected_language",
-            "expected_equations",
+            "expected_equations", "expected_formula_regions",
         }
         if not isinstance(row, dict) or set(row) - required - optional or required - set(row):
             raise ValueError(f"Invalid label fields at line {line_number}")
@@ -71,6 +71,15 @@ def read_labels(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
             or not all(isinstance(value, str) for value in row["expected_equations"])
         ):
             raise ValueError(f"expected_equations must be a text list at line {line_number}")
+        if "expected_formula_regions" in row:
+            regions = row["expected_formula_regions"]
+            if not isinstance(regions, list) or not all(
+                valid_normalized_box(region) for region in regions
+            ):
+                raise ValueError(
+                    "expected_formula_regions must contain normalized boxes "
+                    f"at line {line_number}"
+                )
         key = (str(row["document_id"]), int(row["page_number"]))
         if key in labels:
             raise ValueError(f"Duplicate page label: {key}")
@@ -117,6 +126,61 @@ def latex_token_error(actual: str, expected: str) -> float:
     return edit_distance(actual_tokens, expected_tokens) / max(
         len(expected_tokens), 1
     )
+
+
+def valid_normalized_box(value: Any) -> bool:
+    """Return whether a value is a nonempty normalized rectangle."""
+
+    return bool(
+        isinstance(value, list)
+        and len(value) == 4
+        and all(
+            not isinstance(number, bool)
+            and isinstance(number, (int, float))
+            and 0.0 <= float(number) <= 1.0
+            for number in value
+        )
+        and float(value[2]) > float(value[0])
+        and float(value[3]) > float(value[1])
+    )
+
+
+def expected_box_overlap(expected: list[float], actual: list[float]) -> float:
+    """Return intersection as a fraction of one expected equation region."""
+
+    width = max(0.0, min(expected[2], actual[2]) - max(expected[0], actual[0]))
+    height = max(0.0, min(expected[3], actual[3]) - max(expected[1], actual[1]))
+    expected_area = (expected[2] - expected[0]) * (expected[3] - expected[1])
+    return width * height / expected_area if expected_area else 0.0
+
+
+def recalled_formula_regions(
+    expected: list[list[float]], actual: list[list[float]]
+) -> int:
+    """Return the maximum number of distinct spatial equation matches."""
+
+    eligible_actual = [
+        [
+            actual_index
+            for actual_index, actual_box in enumerate(actual)
+            if expected_box_overlap(expected_box, actual_box) >= 0.5
+        ]
+        for expected_box in expected
+    ]
+    matched_expected_by_actual: dict[int, int] = {}
+
+    def assign(expected_index: int, visited: set[int]) -> bool:
+        for actual_index in eligible_actual[expected_index]:
+            if actual_index in visited:
+                continue
+            visited.add(actual_index)
+            previous = matched_expected_by_actual.get(actual_index)
+            if previous is None or assign(previous, visited):
+                matched_expected_by_actual[actual_index] = expected_index
+                return True
+        return False
+
+    return sum(assign(index, set()) for index in range(len(expected)))
 
 
 def selected_page_text(page: dict[str, Any], run_folder: Path) -> str:
@@ -207,6 +271,17 @@ def evaluate(
                 str(equation)
                 for equation in label.get("expected_equations", [])
             ]
+            expected_formula_regions = [
+                [float(number) for number in region]
+                for region in label.get("expected_formula_regions", [])
+            ]
+            actual_formula_regions = [
+                [float(number) for number in equation["bounding_box"]]
+                for equation in (page.get("chandra_result") or {}).get(
+                    "equations", []
+                )
+                if valid_normalized_box(equation.get("bounding_box"))
+            ]
             equation_errors = [
                 (
                     latex_token_error(actual_equations[index], expected)
@@ -220,6 +295,9 @@ def evaluate(
             )
             recalled_equation_count = min(
                 len(actual_equations), expected_equation_count
+            )
+            recalled_region_count = recalled_formula_regions(
+                expected_formula_regions, actual_formula_regions
             )
             rows.append({
                 "document_id": document_id,
@@ -237,9 +315,8 @@ def evaluate(
                 "expected_equation_count": expected_equation_count,
                 "equation_count": len(actual_equations),
                 "equation_regions_recalled_count": recalled_equation_count,
-                "equation_region_recalled": (
-                    recalled_equation_count == expected_equation_count
-                ),
+                "expected_formula_region_count": len(expected_formula_regions),
+                "formula_regions_recalled_count": recalled_region_count,
                 "latex_token_error": (
                     sum(equation_errors) / len(equation_errors)
                     if equation_errors else None
@@ -306,8 +383,11 @@ def evaluate(
     bad_pages = sum(not row["tesseract_acceptable"] for row in rows)
     acceptable_pages = sum(row["tesseract_acceptable"] for row in rows)
     formula_pages = sum(row["formula_expected"] for row in rows)
-    expected_equation_regions = sum(
+    expected_equation_count = sum(
         row["expected_equation_count"] for row in rows
+    )
+    expected_formula_region_count = sum(
+        row["expected_formula_region_count"] for row in rows
     )
     cer_values = [row["cer"] for row in rows if row["cer"] is not None]
     wer_values = [row["wer"] for row in rows if row["wer"] is not None]
@@ -346,11 +426,18 @@ def evaluate(
                 for row in rows
             ) / formula_pages if formula_pages else None
         ),
-        "equation_region_recall": (
+        "equation_count_recall": (
             sum(
                 row["equation_regions_recalled_count"]
                 for row in rows
-            ) / expected_equation_regions if expected_equation_regions else None
+            ) / expected_equation_count if expected_equation_count else None
+        ),
+        "equation_region_recall": (
+            sum(
+                row["formula_regions_recalled_count"]
+                for row in rows
+            ) / expected_formula_region_count
+            if expected_formula_region_count else None
         ),
         "mean_latex_token_error": (
             sum(latex_errors) / len(latex_errors) if latex_errors else None
@@ -382,35 +469,39 @@ def evaluate(
 
 
 def candidate_routes(row: dict[str, Any], thresholds: dict[str, Any]) -> bool:
-    """Apply a compact threshold candidate to an ordinary printed page."""
+    """Apply the production quality gate to a labeled ordinary page."""
 
-    if not row.get("tesseract_execution_succeeded", True):
-        return True
-    if int(row.get("tesseract_word_count", 0) or 0) == 0:
-        return True
-    failures = sum((
-        int(row["tesseract_word_count"] or 0)
-        < thresholds["minimum_word_count"],
-        float(row["tesseract_mean_confidence"] or 0.0)
-        < thresholds["minimum_mean_confidence"],
-        float(row["tesseract_median_confidence"] or 0.0)
-        < thresholds["minimum_median_confidence"],
-        float(row["tesseract_low_confidence_fraction"] or 0.0)
-        > thresholds["maximum_low_confidence_fraction"],
-        float(row.get("tesseract_empty_line_rate", 0.0) or 0.0)
-        > thresholds["maximum_empty_line_rate"],
-        float(row.get("tesseract_text_coverage", 1.0) or 0.0)
-        < thresholds["minimum_text_coverage"],
-        float(row["tesseract_lexicality"] or 0.0)
-        < thresholds["minimum_lexicality"],
-        float(row.get("tesseract_repeated_token_fraction", 0.0) or 0.0)
-        > thresholds["maximum_repeated_token_fraction"],
-        row.get("tesseract_cross_output_comparable", False)
-        and float(row.get("tesseract_cross_output_similarity", 1.0) or 0.0)
-        < thresholds["minimum_cross_output_similarity"],
-        bool(row["tesseract_suspicious_output"]),
-    ))
-    return failures > thresholds["maximum_failed_checks"]
+    tesseract = {
+        "execution_succeeded": row.get("tesseract_execution_succeeded", True),
+        "word_count": row.get("tesseract_word_count", 0),
+        "mean_confidence": row.get("tesseract_mean_confidence", 0.0),
+        "median_confidence": row.get("tesseract_median_confidence", 0.0),
+        "low_confidence_fraction": row.get(
+            "tesseract_low_confidence_fraction", 1.0
+        ),
+        "empty_line_rate": row.get("tesseract_empty_line_rate", 1.0),
+        "recognized_text_coverage": row.get("tesseract_text_coverage", 0.0),
+        "lexicality": row.get("tesseract_lexicality", 0.0),
+        "repeated_token_fraction": row.get(
+            "tesseract_repeated_token_fraction", 0.0
+        ),
+        "suspicious_output": row.get("tesseract_suspicious_output", False),
+    }
+    similarity = (
+        row.get("tesseract_cross_output_similarity")
+        if row.get("tesseract_cross_output_comparable", False)
+        else None
+    )
+    accepted, _ = tesseract_quality_gate(
+        tesseract,
+        {
+            "tesseract_docling_edit_similarity": similarity,
+            "tesseract_native_edit_similarity": None,
+        },
+        {"thresholds": thresholds},
+        nonblank=True,
+    )
+    return not accepted
 
 
 def candidate_metrics(
@@ -439,7 +530,8 @@ def calibrate_policy(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
     ordinary = [
         row for row in rows
-        if not row["formula_expected"]
+        if row.get("page_class") in {"printed_scan", "degraded_text_layer"}
+        and not row["formula_expected"]
         and row["expected_route"] not in {
             "formula", "handwriting", "flattened_form", "manual"
         }
@@ -451,14 +543,15 @@ def calibrate_policy(rows: list[dict[str, Any]]) -> dict[str, Any]:
             hashlib.sha256(document_id.encode("utf-8")).hexdigest()[:8], 16
         ) % 5 == 0
     }
-    if not validation_documents or validation_documents == set(document_ids):
+    if len(document_ids) >= 2 and (
+        not validation_documents or validation_documents == set(document_ids)
+    ):
         validation_documents = set(document_ids[-max(1, len(document_ids) // 5):])
+    if len(document_ids) < 2:
+        validation_documents = set()
     calibration = [row for row in ordinary if row["document_id"] not in validation_documents]
     validation = [row for row in ordinary if row["document_id"] in validation_documents]
-    if not calibration:
-        calibration = ordinary
-    if not validation:
-        validation = ordinary
+    split_is_valid = bool(calibration and validation)
     candidates = itertools.product(
         (1, 4, 8, 12),
         (55.0, 65.0, 72.0, 80.0),
@@ -491,24 +584,47 @@ def calibrate_policy(rows: list[dict[str, Any]]) -> dict[str, Any]:
         thresholds = load_routing_policy()["thresholds"]
         calibration_metrics = candidate_metrics(calibration, thresholds)
     validation_metrics = candidate_metrics(validation, thresholds)
-    passes = (
+    validation_has_bad_pages = any(
+        not row["tesseract_acceptable"] for row in validation
+    )
+    validation_has_acceptable_pages = any(
+        row["tesseract_acceptable"] for row in validation
+    )
+    validation_targets_are_measurable = (
+        validation_has_bad_pages and validation_has_acceptable_pages
+    )
+    passes = bool(split_is_valid and validation_targets_are_measurable and (
         validation_metrics["bad_page_recall"] >= 0.95
         and validation_metrics["false_escalation_rate"] <= 0.10
-    )
+    ))
     return {
         "schema_version": "ocr-routing-policy-1.0",
         "policy_version": "cpu-first-ocr-2.0-calibrated",
-        "deployment_status": "production" if eligible and passes else "shadow",
+        "deployment_status": (
+            "production" if split_is_valid and eligible and passes else "shadow"
+        ),
         "thresholds": thresholds,
         "calibration_report": {
             "document_split": {
-                "calibration": sorted(set(document_ids) - validation_documents),
-                "validation": sorted(validation_documents),
+                "calibration": sorted({str(row["document_id"]) for row in calibration}),
+                "validation": sorted({str(row["document_id"]) for row in validation}),
             },
             "calibration_metrics": calibration_metrics,
             "validation_metrics": validation_metrics,
             "eligible_rule_found": bool(eligible),
             "held_out_targets_passed": passes,
+            "split_is_valid": split_is_valid,
+            "validation_has_bad_pages": validation_has_bad_pages,
+            "validation_has_acceptable_pages": validation_has_acceptable_pages,
+            "shadow_reason": (
+                None if passes else (
+                    "at_least_two_labeled_documents_required"
+                    if not split_is_valid
+                    else "held_out_fold_requires_bad_and_acceptable_pages"
+                    if not validation_targets_are_measurable
+                    else "held_out_targets_not_met"
+                )
+            ),
         },
     }
 

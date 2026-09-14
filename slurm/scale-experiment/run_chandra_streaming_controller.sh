@@ -510,6 +510,10 @@ submit_phase() {
     local phase="$1" list="$2" pdf_root="$3" size="$4" generation="$5"
     local prefix="${RUN_FAMILY}_${phase}"
     local experiment_root="$PROJECT2_STATE_ROOT/$prefix" coordinator live_jobs state
+    local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"
+    if [[ "$phase" == "preflight" ]]; then
+        routing_mode="enabled"
+    fi
     if [[ "$phase" == "scale" ]]; then
         validate_service_jobs || { echo "Both vision services must be running before scale submission" >&2; return 1; }
     fi
@@ -520,7 +524,7 @@ submit_phase() {
         PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" PDF_ROOT="$pdf_root" RUN_PREFIX="$prefix" \
         RUN_GROUP="$prefix" REQUESTED_SAMPLE_SIZE="$size" V100_WORKERS=0 A100_WORKERS=0 \
         EXTERNAL_CHANDRA_SERVICES=1 SERVICE_SESSION_ROOT="$SERVICE_SESSION_ROOT" \
-        CHANDRA_ROUTING_MODE=enabled CHANDRA_FAILURE_FALLBACK=disabled \
+        CHANDRA_ROUTING_MODE="$routing_mode" CHANDRA_FAILURE_FALLBACK=disabled \
         CPU_MAX_ATTEMPTS=3 CPU_MEMORY_TIERS=7G,14G,28G \
         CPU_WALLTIME_TIERS=01:00:00,02:00:00,04:00:00 \
         PREFLIGHT_SUCCESS_FILE="$SERVICE_SESSION_ROOT/preflight_success.json" \
