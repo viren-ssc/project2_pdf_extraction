@@ -101,7 +101,7 @@ class ChandraWorkerTests(unittest.TestCase):
         )
         self.assertEqual(rendered.count("\\( x+1 \\)"), 2)
 
-    def test_formula_task_without_math_is_failed(self) -> None:
+    def test_formula_task_without_math_retains_readable_text(self) -> None:
         with test_directory() as run:
             task = self.make_task(run)
             task["route_class"] = "formula_page"
@@ -132,13 +132,18 @@ class ChandraWorkerTests(unittest.TestCase):
                     },
                 )
 
-            self.assertEqual(result["status"], "failed")
-            self.assertTrue(result["retryable"])
+            self.assertEqual(result["status"], "success")
+            self.assertFalse(result["retryable"])
+            self.assertEqual(result["parsed_markdown"], "Prose without math.")
             self.assertFalse(result["output_validation"]["formula_regions_satisfied"])
-            self.assertEqual(len(result["attempts"]), WORKER.MAX_ATTEMPTS)
+            self.assertEqual(
+                result["output_validation"]["formula_capture_status"],
+                "not_detected",
+            )
+            self.assertEqual(len(result["attempts"]), 1)
             self.assertTrue(all(attempt["raw_response"] for attempt in result["attempts"]))
 
-    def test_formula_task_with_whitespace_math_is_failed(self) -> None:
+    def test_formula_task_with_whitespace_math_retains_readable_text(self) -> None:
         with test_directory() as run:
             task = self.make_task(run)
             task["route_class"] = "formula_page"
@@ -168,10 +173,14 @@ class ChandraWorkerTests(unittest.TestCase):
                     },
                 )
 
-            self.assertEqual(result["status"], "failed")
-            self.assertTrue(result["retryable"])
+            self.assertEqual(result["status"], "success")
+            self.assertFalse(result["retryable"])
             self.assertEqual(result["output_validation"]["equation_count"], 0)
-            self.assertFalse(result["output_validation"]["formula_regions_satisfied"])
+            self.assertTrue(result["output_validation"]["formula_regions_satisfied"])
+            self.assertEqual(
+                result["output_validation"]["formula_capture_status"],
+                "not_detected",
+            )
 
     def test_generation_contract_and_success_metadata(self) -> None:
         with test_directory() as run:

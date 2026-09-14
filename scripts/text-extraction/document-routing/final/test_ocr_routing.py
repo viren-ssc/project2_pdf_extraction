@@ -283,6 +283,14 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertFalse(validation["publishable"])
         self.assertTrue(short["publishable"])
 
+    def test_picture_summary_validation_rejects_refusal_and_repetition(self) -> None:
+        with self.assertRaisesRegex(ValueError, "refusal"):
+            PIPELINE.validate_photo_description(
+                "I cannot analyze this chart because no image was provided."
+            )
+        with self.assertRaisesRegex(ValueError, "pathological repetition"):
+            PIPELINE.validate_photo_description("Repeated line\n" * 8)
+
     def test_endpoint_chart_retries_language_and_localizes_generic_headers(self) -> None:
         with test_directory() as run:
             output = run / "charts" / "page_001_picture_01"
@@ -341,6 +349,80 @@ class OcrRoutingTests(unittest.TestCase):
             )
             self.assertTrue((output / "raw_summary_attempt_1.txt").is_file())
             self.assertTrue((output / "raw_summary_attempt_2.txt").is_file())
+
+    def test_truncated_service_generation_is_retryable(self) -> None:
+        with self.assertRaises(PIPELINE.RetryableVisionOutputError) as raised:
+            PIPELINE.validate_service_generation(
+                "partial response",
+                {"finish_reason": "length"},
+            )
+
+        self.assertTrue(raised.exception.retryable)
+
+    def test_endpoint_retries_truncated_generation_with_larger_budget(self) -> None:
+        with test_directory() as run:
+            output = run / "charts" / "page_001_picture_01"
+            task = {
+                "task_type": "photograph",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "photograph",
+                "image": str(run / "assets" / "photo.png"),
+                "output_folder": str(output),
+                "expected_output_language": "en",
+                "language_detection": {
+                    "language": "en", "confidence": 1.0, "source": "test"
+                },
+            }
+            responses = [
+                ("The photograph shows", "length"),
+                ("The photograph shows a completed government building.", "stop"),
+            ]
+            observed_prompts: list[dict[str, object]] = []
+
+            def request(
+                endpoint: str,
+                model_id: str,
+                image: Path,
+                prompt: dict[str, object],
+            ) -> tuple[str, dict[str, object]]:
+                observed_prompts.append(prompt)
+                content, finish_reason = responses.pop(0)
+                return content, {
+                    "finish_reason": finish_reason,
+                    "prompt_version": prompt["prompt_version"],
+                }
+
+            with mock.patch.object(
+                PIPELINE,
+                "granite_service_request_record",
+                side_effect=request,
+            ):
+                metadata = PIPELINE.process_granite_endpoint_task(
+                    task,
+                    run / "picture_tasks.jsonl",
+                    "auto",
+                    task["language_detection"],
+                    "http://localhost/v1/chat/completions",
+                    "granite",
+                )
+
+            self.assertEqual(metadata["status"], "success")
+            self.assertEqual(len(metadata["model_requests"]), 2)
+            self.assertGreater(
+                int(observed_prompts[1]["max_tokens"]),
+                int(observed_prompts[0]["max_tokens"]),
+            )
+            self.assertTrue(
+                str(observed_prompts[1]["prompt_version"]).endswith(
+                    "-length-retry"
+                )
+            )
+            self.assertIn(
+                "completed government building",
+                (output / "picture_summary.txt").read_text(encoding="utf-8"),
+            )
 
     def test_endpoint_map_generates_grounded_picture_summary(self) -> None:
         with test_directory() as run:
@@ -522,7 +604,7 @@ class OcrRoutingTests(unittest.TestCase):
             )
         )
 
-    def test_endpoint_chart_withholds_persistent_language_mismatch(self) -> None:
+    def test_endpoint_chart_accepts_persistent_language_mismatch(self) -> None:
         with test_directory() as run:
             output = run / "charts" / "page_001_picture_01"
             task = {
@@ -563,9 +645,13 @@ class OcrRoutingTests(unittest.TestCase):
                     "granite",
                 )
 
-            self.assertEqual(metadata["status"], "language_mismatch")
-            self.assertEqual(metadata["published_language"], "none")
-            self.assertFalse((output / "chart_summary.txt").exists())
+            self.assertEqual(metadata["status"], "success")
+            self.assertEqual(
+                metadata["response_language_retry_outcome"],
+                "language_mismatch_accepted",
+            )
+            self.assertEqual(metadata["published_language"], "en")
+            self.assertTrue((output / "chart_summary.txt").is_file())
             self.assertTrue((output / "raw_summary_attempt_1.txt").is_file())
             self.assertTrue((output / "raw_summary_attempt_2.txt").is_file())
 

@@ -171,11 +171,6 @@ def validate_task_artifact(
             "nonempty", "nonrepetitive", "nontruncated"
         )):
             raise ValueError(f"OCR result failed validation: {output}")
-        if (
-            validation.get("formula_expected") is True
-            and validation.get("formula_regions_satisfied") is not True
-        ):
-            raise ValueError(f"OCR formula result failed validation: {output}")
         if metadata.get("prompt_version") != "chandra-packaged-ocr-layout-1":
             raise ValueError(f"OCR prompt version differs: {output}")
         if metadata.get("generation_settings", {}).get("max_tokens") != 12_384:

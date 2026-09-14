@@ -462,18 +462,6 @@ def process_task(
                 raise ValueError("Chandra parsed Markdown is empty")
             if refusal_detected(parsed_markdown):
                 raise ValueError("Chandra OCR response is a refusal")
-            formula_expected = (
-                task["route_class"] == "formula_page"
-                or bool(task["formula_region_hints"])
-            )
-            usable_equations = [
-                equation for equation in equations
-                if str(equation.get("latex") or "").strip()
-            ]
-            if formula_expected and not usable_equations:
-                raise RetryableOutputValidationError(
-                    "Chandra formula output has no nonempty math element"
-                )
             if (
                 "scanned_or_flattened_form" in task.get("routing_reasons", [])
                 and not form_structure_detected(parsed_markdown)
@@ -557,6 +545,19 @@ def process_task(
                     for equation in equations
                 )
             ) if status == "success" else False,
+            "formula_capture_status": (
+                "not_expected"
+                if not (
+                    task["route_class"] == "formula_page"
+                    or bool(task["formula_region_hints"])
+                )
+                else "captured"
+                if any(
+                    str(equation.get("latex") or "").strip()
+                    for equation in equations
+                )
+                else "not_detected"
+            ) if status == "success" else "processing_failed",
         },
         "attempts": attempts,
         "retryable": retryable if status == "failed" else False,

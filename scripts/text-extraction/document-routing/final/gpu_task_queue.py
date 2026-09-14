@@ -57,6 +57,8 @@ def failure_is_retryable(error: BaseException) -> bool:
 
     if isinstance(error, TaskProcessingError):
         return error.retryable
+    if getattr(error, "retryable", False) is True:
+        return True
     if isinstance(error, urllib.error.HTTPError):
         return error.code in {408, 429} or error.code >= 500
     return not isinstance(error, (ImportError, ValueError))
@@ -2955,6 +2957,27 @@ def worker_process(args: argparse.Namespace) -> int:
                                 runtime["model_path"],
                                 0.0,
                             )
+
+                        if metadata.get("status") != "success":
+                            error = TaskProcessingError(
+                                "Granite output was not publishable: "
+                                f"{metadata.get('status') or 'unknown'}",
+                                retryable=metadata.get("status") == "language_mismatch",
+                            )
+                            setattr(
+                                error,
+                                "model_requests",
+                                metadata.get("model_requests") or [],
+                            )
+                            raw_summaries = []
+                            for raw_path in sorted(
+                                temporary_output.glob("raw_summary_attempt_*.txt")
+                            ):
+                                raw_summaries.append(
+                                    raw_path.read_text(encoding="utf-8")
+                                )
+                            setattr(error, "raw_summary_attempts", raw_summaries)
+                            raise error
 
                     if heartbeat.lost_claim.is_set():
                         raise RuntimeError("Claim lease was lost during inference")

@@ -1178,11 +1178,17 @@ def refusal_detected(text: str) -> bool:
     ))
 
 
+class RetryableVisionOutputError(ValueError):
+    """A structurally valid request whose generated output should be retried."""
+
+    retryable = True
+
+
 def validate_service_generation(response: str, request: dict[str, Any]) -> None:
     """Reject truncated and pathological service responses."""
 
     if request.get("finish_reason") not in {"stop", "eos_token"}:
-        raise ValueError(
+        raise RetryableVisionOutputError(
             "Vision service generation may be truncated: "
             f"{request.get('finish_reason') or 'unknown'}"
         )
@@ -1196,10 +1202,15 @@ def validate_service_generation(response: str, request: dict[str, Any]) -> None:
 
 
 def validate_photo_description(response: str) -> None:
-    """Reject runaway or structured output from the photograph prompt."""
+    """Reject empty, refused, repetitive, or structured picture summaries."""
 
     if not response.strip():
         raise ValueError("Photograph description is empty")
+    if refusal_detected(response):
+        raise ValueError("Photograph description is a refusal")
+    normalized = [line.strip() for line in response.splitlines() if line.strip()]
+    if len(normalized) >= 8 and max(Counter(normalized).values()) >= 6:
+        raise ValueError("Photograph description contains pathological repetition")
     if len(response) > 2_000:
         raise ValueError("Photograph description exceeds 2000 characters")
     if re.search(
@@ -3472,8 +3483,9 @@ def process_granite_picture_task(
             picture_summary = normalize_granite_photo_description(
                 picture_summary
             )
-            validate_photo_description(picture_summary)
             chart_data = ""
+
+        validate_photo_description(picture_summary)
 
         summary_attempts = [picture_summary]
         response_validation = response_language_validation(
@@ -3490,7 +3502,7 @@ def process_granite_picture_task(
                 picture_summary = normalize_granite_photo_description(
                     picture_summary
                 )
-                validate_photo_description(picture_summary)
+            validate_photo_description(picture_summary)
             summary_attempts.append(picture_summary)
             response_validation = response_language_validation(
                 picture_summary, output_language
@@ -3498,7 +3510,7 @@ def process_granite_picture_task(
             retry_outcome = (
                 "language_corrected"
                 if response_validation["publishable"]
-                else "language_mismatch"
+                else "language_mismatch_accepted"
             )
 
     inference_seconds = time.perf_counter() - start_time
@@ -3515,16 +3527,14 @@ def process_granite_picture_task(
             output_folder / f"raw_summary_attempt_{attempt_number}.txt",
             raw_summary.strip() + "\n",
         )
-    published_summary = (
-        picture_summary.strip() if response_validation["publishable"] else ""
-    )
+    published_summary = picture_summary.strip()
     if published_summary:
         write_text_secure(
             output_folder / summary_filename, published_summary + "\n"
         )
     metadata = {
         "schema_version": PICTURE_RESULT_SCHEMA_VERSION,
-        "status": "success" if published_summary else "language_mismatch",
+        "status": "success" if published_summary else "empty_summary",
         "model_id": model_id,
         "model_snapshot": model_path,
         "image": str(image_path),
@@ -3727,6 +3737,22 @@ def process_granite_endpoint_task(
                 prompt,
             )
             model_requests.append(request_record)
+            if request_record.get("finish_reason") == "length":
+                expanded_prompt = {
+                    **prompt,
+                    "max_tokens": max(int(prompt["max_tokens"]) * 2, 1024),
+                    "prompt_version": (
+                        str(prompt.get("prompt_version") or "")
+                        + "-length-retry"
+                    ),
+                }
+                content, request_record = granite_service_request_record(
+                    endpoint,
+                    model_id,
+                    Path(task["image"]),
+                    expanded_prompt,
+                )
+                model_requests.append(request_record)
             validate_service_generation(content, request_record)
             return content
         except Exception as error:
@@ -3805,10 +3831,10 @@ def process_granite_endpoint_task(
         retry_outcome = (
             "language_corrected"
             if response_validation["publishable"]
-            else "language_mismatch"
+            else "language_mismatch_accepted"
         )
 
-    published_summary = summary.strip() if response_validation["publishable"] else ""
+    published_summary = summary.strip()
     if published_summary:
         postprocess(
             lambda: write_text_secure(
@@ -3817,7 +3843,7 @@ def process_granite_endpoint_task(
         )
     return {
         "schema_version": PICTURE_RESULT_SCHEMA_VERSION,
-        "status": "success" if published_summary else "language_mismatch",
+        "status": "success" if published_summary else "empty_summary",
         "model_id": model_id,
         "image": str(task["image"]),
         "task_type": task["task_type"],

@@ -88,6 +88,9 @@ class GpuTaskQueueTests(unittest.TestCase):
         self.assertTrue(
             QUEUE.failure_is_retryable(RuntimeError("claim lease was lost"))
         )
+        retryable_output = ValueError("truncated generation")
+        retryable_output.retryable = True
+        self.assertTrue(QUEUE.failure_is_retryable(retryable_output))
         self.assertTrue(
             QUEUE.failure_is_retryable(
                 QUEUE.TaskProcessingError("connection failed", retryable=True)
