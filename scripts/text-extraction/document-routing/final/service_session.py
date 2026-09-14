@@ -16,8 +16,13 @@ from typing import Any
 
 SCHEMA_VERSION = "vision-service-session-1.0"
 PREFLIGHT_SCHEMA_VERSION = "chandra-streaming-preflight-1.1"
-SLOTS = tuple(range(2))
-SLOT_MODEL_KINDS = {0: "chandra", 1: "granite"}
+SLOTS = tuple(range(4))
+SLOT_MODEL_KINDS = {
+    0: "chandra",
+    1: "chandra",
+    2: "granite",
+    3: "granite",
+}
 HEALTH_MAX_AGE_SECONDS = 60
 
 
@@ -127,7 +132,7 @@ def validate_detached_services(
 
 
 def validate_live_services(root: Path, now_epoch: int | None = None) -> list[dict[str, Any]]:
-    """Require two fresh, generation-matched services with no exit record."""
+    """Require four fresh, generation-matched services with no exit record."""
 
     now_epoch = now_epoch or int(time.time())
     services = []
@@ -142,7 +147,7 @@ def validate_live_services(root: Path, now_epoch: int | None = None) -> list[dic
             raise ValueError(f"Vision service slot {slot} is not currently healthy")
         services.append(accepted)
     if len({item.get("gpu_uuid") for item in services}) != len(SLOTS):
-        raise ValueError("Vision services do not use two distinct GPUs")
+        raise ValueError("Vision services do not use four distinct GPUs")
     if {
         int(item.get("slot", -1)): item.get("model_kind") for item in services
     } != SLOT_MODEL_KINDS:
@@ -196,7 +201,7 @@ def initialize(
 
 
 def validate_scale_fence(root: Path, now_epoch: int | None = None) -> None:
-    """Require both current services to acknowledge the durable scale fence."""
+    """Require all current services to acknowledge the durable scale fence."""
 
     if not (root / "scale-fence").is_file():
         raise ValueError("Scale fence has not been published")

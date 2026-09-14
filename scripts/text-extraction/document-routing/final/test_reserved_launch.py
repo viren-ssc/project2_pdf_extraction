@@ -88,7 +88,7 @@ class ReservedLaunchTests(unittest.TestCase):
                 "minimum_gpu_success_rate": PREFLIGHT.MIN_GPU_SUCCESS_RATE,
             },
             "successful_task_types": ["chart", "photograph", "chandra_ocr"],
-            "service_identities": ["a", "b"],
+            "service_identities": ["a", "b", "c", "d"],
             "launch_profile_sha256": PREFLIGHT.launch_profile_fingerprint(configuration),
         }
         read.side_effect = [artifact, configuration, artifact]
@@ -103,14 +103,16 @@ class ReservedLaunchTests(unittest.TestCase):
             }
             for index, (value, model_kind, model_id) in enumerate((
                 ("a", "chandra", "datalab-to/chandra-ocr-2"),
-                ("b", "granite", "ibm-granite/granite-vision-4.1-4b"),
+                ("b", "chandra", "datalab-to/chandra-ocr-2"),
+                ("c", "granite", "ibm-granite/granite-vision-4.1-4b"),
+                ("d", "granite", "ibm-granite/granite-vision-4.1-4b"),
             ))
         ]
         artifact["service_identities"] = [
             f"{value}:{index}:1"
-            for index, value in enumerate(("a", "b"))
+            for index, value in enumerate(("a", "b", "c", "d"))
         ]
-        artifact["gpu_uuids"] = [f"GPU-{index}" for index in range(2)]
+        artifact["gpu_uuids"] = [f"GPU-{index}" for index in range(4)]
         artifact["services"] = [
             {
                 "slot": index,
@@ -121,7 +123,9 @@ class ReservedLaunchTests(unittest.TestCase):
             }
             for index, (value, model_kind, model_id) in enumerate((
                 ("a", "chandra", "datalab-to/chandra-ocr-2"),
-                ("b", "granite", "ibm-granite/granite-vision-4.1-4b"),
+                ("b", "chandra", "datalab-to/chandra-ocr-2"),
+                ("c", "granite", "ibm-granite/granite-vision-4.1-4b"),
+                ("d", "granite", "ibm-granite/granite-vision-4.1-4b"),
             ))
         ]
         PREFLIGHT.verify_artifact(

@@ -44,7 +44,7 @@ def test_directory():
 
 
 class ChandraStreamingLaunchTests(unittest.TestCase):
-    def test_session_records_one_service_for_each_model(self) -> None:
+    def test_session_records_two_services_for_each_model(self) -> None:
         with test_directory() as root:
             SESSION.initialize(root, "chandra-id", "granite-id", "commit")
             session = json.loads((root / "session.json").read_text())
@@ -54,7 +54,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             )
             self.assertEqual(
                 [item["model_kind"] for item in session["slots"]],
-                ["chandra", "granite"],
+                ["chandra", "chandra", "granite", "granite"],
             )
 
     def test_preflight_accepts_granite_picture_artifacts(self) -> None:
@@ -155,10 +155,10 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                 + [{"status": "failed"} for _ in range(5)],
             )
 
-    def test_two_scalar_services_and_no_parent_gpu_allocation(self) -> None:
+    def test_four_scalar_services_and_no_parent_gpu_allocation(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
-        self.assertIn("for slot in 0 1", controller)
+        self.assertIn("for slot in 0 1 2 3", controller)
         self.assertNotIn("--array", service)
         self.assertIn("#SBATCH --partition=gpu_a100", service)
         self.assertIn("#SBATCH --gres=gpu:1", service)
@@ -169,11 +169,14 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertNotIn("#SBATCH --no-requeue", service)
         self.assertIn('root = Path(sys.argv[1]) / "accepted"', service)
         self.assertIn("print(max(generations, default=0))", service)
-        self.assertEqual(SESSION.SLOTS, (0, 1))
+        self.assertEqual(SESSION.SLOTS, (0, 1, 2, 3))
         self.assertEqual(
-            SESSION.SLOT_MODEL_KINDS, {0: "chandra", 1: "granite"}
+            SESSION.SLOT_MODEL_KINDS,
+            {0: "chandra", 1: "chandra", 2: "granite", 3: "granite"},
         )
-        self.assertIn("service_model_kinds=(chandra granite)", controller)
+        self.assertIn(
+            "service_model_kinds=(chandra chandra granite granite)", controller
+        )
         self.assertIn("SERVICE_MODEL_KIND=$service_model_kind", controller)
         self.assertIn('port="$(select_service_port)"', service)
         self.assertNotIn("port=$((8000 + SERVICE_SLOT))", service)
@@ -458,10 +461,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         with test_directory() as root:
             SESSION.initialize(root, "chandra-id", "granite-id", "commit")
             (root / "scale-fence").touch()
-            for slot, model_kind, model_id in (
-                (0, "chandra", "chandra-id"),
-                (1, "granite", "granite-id"),
-            ):
+            for slot, model_kind in SESSION.SLOT_MODEL_KINDS.items():
+                model_id = f"{model_kind}-id"
                 accepted = {
                     "status": "accepted",
                     "job_id": str(100 + slot),
@@ -491,7 +492,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             SESSION.validate_scale_fence(root, now_epoch=120)
             acknowledgement = (
                 root / "scale-fence-acks" /
-                "slot-1-generation-0003.json"
+                "slot-3-generation-0003.json"
             )
             value = SESSION.read_object(acknowledgement)
             value["model_id"] = "stale-model"
@@ -754,10 +755,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                     "model_kind": model_kind,
                     "model_id": model_id,
                 }
-                for index, (model_kind, model_id) in enumerate((
-                    ("chandra", "chandra-id"),
-                    ("granite", "granite-id"),
-                ))
+                for index, model_kind in SESSION.SLOT_MODEL_KINDS.items()
+                for model_id in (f"{model_kind}-id",)
             ]
             canonical = [SESSION.canonical_service(item) for item in services]
             artifact = {
@@ -845,10 +844,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
     def test_live_services_match_session_model_ids(self) -> None:
         with test_directory() as root:
             SESSION.initialize(root, "chandra-id", "granite-id", "commit")
-            for slot, model_kind, model_id in (
-                (0, "chandra", "chandra-id"),
-                (1, "granite", "granite-id"),
-            ):
+            for slot, model_kind in SESSION.SLOT_MODEL_KINDS.items():
+                model_id = f"{model_kind}-id"
                 accepted = {
                     "generation": 1,
                     "status": "accepted",
@@ -876,8 +873,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                     root / "health" / f"slot-{slot}.json", health
                 )
 
-            self.assertEqual(len(SESSION.validate_live_services(root, 120)), 2)
-            granite_path = root / "accepted" / "slot-1-generation-0001.json"
+            self.assertEqual(len(SESSION.validate_live_services(root, 120)), 4)
+            granite_path = root / "accepted" / "slot-3-generation-0001.json"
             granite = SESSION.read_object(granite_path)
             granite["model_id"] = "wrong-granite-id"
             SESSION.write_atomic(granite_path, granite)

@@ -13,6 +13,7 @@ PROJECT2_STATE_ROOT="${PROJECT2_STATE_ROOT:-/gpfs/fs7/ssc/ssc_dsai/.cache/projec
 CHANDRA_MODEL_ID="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
 GRANITE_MODEL_ID="${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}"
 CHANDRA_ROUTING_MODE="${CHANDRA_ROUTING_MODE:-shadow}"
+CPU_CONCURRENCY="${CPU_CONCURRENCY:-unlimited}"
 
 [[ "$RUN_FAMILY" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || {
     echo "RUN_FAMILY contains unsafe characters" >&2; exit 2;
@@ -33,17 +34,22 @@ for export_value in "$PROJECT_ROOT" "$PROJECT2_STATE_ROOT" \
     "$PREFLIGHT_PDF_LIST" "$SCALE_PDF_LIST" \
     "$PREFLIGHT_PDF_ROOT" "$SCALE_PDF_ROOT" "$RUN_FAMILY" \
     "$session_root" "$project_commit" "$CHANDRA_MODEL_ID" \
-    "$GRANITE_MODEL_ID" "$CHANDRA_ROUTING_MODE" "$HOME" "$PATH"
+    "$GRANITE_MODEL_ID" "$CHANDRA_ROUTING_MODE" "$CPU_CONCURRENCY" \
+    "$HOME" "$PATH"
 do
     if [[ "$export_value" == *','* || "$export_value" == *$'\n'* ]]; then
         echo "SLURM export values cannot contain commas or newlines." >&2
         exit 2
     fi
 done
+if [[ "$CPU_CONCURRENCY" != "unlimited" && ! "$CPU_CONCURRENCY" =~ ^[1-9][0-9]*$ ]]; then
+    echo "CPU_CONCURRENCY must be a positive integer or unlimited" >&2
+    exit 2
+fi
 mkdir -m 700 -p "$PROJECT_ROOT/logs/scale-experiment"
 
 submission="$(sbatch --parsable --clusters=gpsc5 \
-    --export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_STATE_ROOT=$PROJECT2_STATE_ROOT,PREFLIGHT_PDF_LIST=$PREFLIGHT_PDF_LIST,SCALE_PDF_LIST=$SCALE_PDF_LIST,PREFLIGHT_PDF_ROOT=$PREFLIGHT_PDF_ROOT,SCALE_PDF_ROOT=$SCALE_PDF_ROOT,RUN_FAMILY=$RUN_FAMILY,SERVICE_SESSION_ROOT=$session_root,EXPECTED_PROJECT_COMMIT=$project_commit,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,HOME=$HOME,PATH=$PATH" \
+    --export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_STATE_ROOT=$PROJECT2_STATE_ROOT,PREFLIGHT_PDF_LIST=$PREFLIGHT_PDF_LIST,SCALE_PDF_LIST=$SCALE_PDF_LIST,PREFLIGHT_PDF_ROOT=$PREFLIGHT_PDF_ROOT,SCALE_PDF_ROOT=$SCALE_PDF_ROOT,RUN_FAMILY=$RUN_FAMILY,SERVICE_SESSION_ROOT=$session_root,EXPECTED_PROJECT_COMMIT=$project_commit,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,CPU_CONCURRENCY=$CPU_CONCURRENCY,HOME=$HOME,PATH=$PATH" \
     "$PROJECT_ROOT/slurm/scale-experiment/run_chandra_streaming_controller.sh")"
 echo "Vision streaming controller: ${submission%%;*} on gpsc5"
 echo "Service session: $session_root"

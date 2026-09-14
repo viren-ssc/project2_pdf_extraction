@@ -510,8 +510,8 @@ PY
 service_tag="$(printf '%s' "$RUN_FAMILY" | sha256sum | cut -c1-12)"
 printf 'stage\tcluster\tjob_name\tstatus\tjob_id\n' > "$SERVICE_RESERVATIONS"
 
-service_model_kinds=(chandra granite)
-for slot in 0 1
+service_model_kinds=(chandra chandra granite granite)
+for slot in 0 1 2 3
 do
     service_model_kind="${service_model_kinds[$slot]}"
     service_export="PROJECT_ROOT=$PROJECT_ROOT,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,SERVICE_SLOT=$slot,SERVICE_MODEL_KIND=$service_model_kind,PROJECT_COMMIT=$project_commit,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,HOME=$HOME,PATH=$PATH"
@@ -543,7 +543,7 @@ submit_phase() {
         routing_mode="enabled"
     fi
     if [[ "$phase" == "scale" ]]; then
-        validate_service_jobs || { echo "Both vision services must be running before scale submission" >&2; return 1; }
+        validate_service_jobs || { echo "All vision services must be running before scale submission" >&2; return 1; }
     fi
     ACTIVE_EXPERIMENT_ROOT="$experiment_root"
     ACTIVE_PHASE="$phase"

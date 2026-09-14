@@ -1877,14 +1877,14 @@ CSV → deterministic embedded HTML for Markdown
 ### Charts
 
 ```text
-Docling detection/crop → one persistent Granite Vision service at scale
+Docling detection/crop → two persistent Granite Vision services at scale
 ```
 
 ### Large batches
 
 ```text
 Corresponding CPU, GPU, and finalize SLURM arrays
-with bounded concurrency
+with scheduler-limited CPU concurrency
 ```
 
 ---
@@ -2134,21 +2134,24 @@ service rates, p50 and p90 latency, GPU utilization, failures, repetitions,
 truncations, and peak memory. Ground-truth labels stay under evaluation data
 and must never be copied into routing policy or extraction inputs.
 
-## Maximum-concurrency CPU benchmark
+## Maximum-concurrency CPU execution
 
 The multicluster submitter accepts per-PDF CPU resources without changing GPU,
-coordinator, or finalization allocations. For a 1,000-PDF experiment that makes
-every array element eligible while requesting one CPU and 7 GB per PDF, use:
+coordinator, or finalization allocations. CPU concurrency defaults to
+`unlimited`, which makes every array element eligible while SLURM enforces
+physical capacity, account, QOS, partition, and priority limits. To apply an
+explicit cap, set `CPU_CONCURRENCY` to a positive integer:
 
 ```bash
-CPU_CONCURRENCY=1000 \
+CPU_CONCURRENCY=500 \
 CPU_CPUS_PER_TASK=1 \
 CPU_MEMORY=7G \
 bash slurm/scale-experiment/submit_multicluster_experiment.sh
 ```
 
-SLURM still enforces physical capacity, account, QOS, partition, and priority
-limits. The exact request is stored in
+The four persistent A100 service jobs use two Chandra workers and two Granite
+workers. Corpora larger than the site's maximum SLURM array size must be split
+into separate immutable manifests and run families. The exact request is stored in
 `resource_configuration.json` and copied into `multicluster_summary.json`.
 Use `sacct` to compare requested resources with `AllocCPUS`, `MaxRSS`, job
 states, start times, and elapsed times.

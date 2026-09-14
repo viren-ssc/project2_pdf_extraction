@@ -242,8 +242,13 @@ def create_artifact(
     services = validate_live_services(service_session_root)
     if session.get("project_commit") != project_commit:
         raise ValueError("Service session uses a different project commit")
-    services_by_model = {
-        str(item.get("model_kind")): item for item in services
+    services_by_identity = {
+        (
+            f"{item.get('job_id')}:{item.get('slot')}:"
+            f"{item.get('generation')}:{item.get('model_kind')}:"
+            f"{item.get('gpu_uuid')}"
+        ): item
+        for item in services
     }
     queue_root = experiment_root / "gpu-queue"
     terminals = [
@@ -255,9 +260,10 @@ def create_artifact(
         record for record in terminals if record.get("status") == "success"
     ]
     for terminal in successful_terminals:
-        task_type = terminal.get("task_type")
-        model_kind = "chandra" if task_type == "chandra_ocr" else "granite"
-        validate_task_artifact(terminal, services_by_model[model_kind])
+        service_identity = str(terminal.get("service_identity", ""))
+        if service_identity not in services_by_identity:
+            raise ValueError("GPU task provenance does not match a live service")
+        validate_task_artifact(terminal, services_by_identity[service_identity])
     successful_types = {
         str(record.get("task_type")) for record in successful_terminals
     }
@@ -273,9 +279,9 @@ def create_artifact(
         for item in services
     }
     if len(services) != len(SLOTS) or len(identities) != len(SLOTS):
-        raise ValueError("Preflight requires two distinct validated services")
+        raise ValueError("Preflight requires four distinct validated services")
     if len({item.get("gpu_uuid") for item in services}) != len(SLOTS):
-        raise ValueError("Preflight requires two distinct GPU UUIDs")
+        raise ValueError("Preflight requires four distinct GPU UUIDs")
     accepted_models = {
         str(item.get("model_kind")): str(item.get("model_id"))
         for item in services
@@ -375,7 +381,7 @@ def verify_artifact(
     if not {"chart", "photograph", "chandra_ocr"}.issubset(task_types):
         raise ValueError("Preflight artifact lacks a vision task type")
     if len(set(value.get("service_identities", []))) != len(SLOTS):
-        raise ValueError("Preflight artifact lacks two service identities")
+        raise ValueError("Preflight artifact lacks four service identities")
     services = validate_live_services(service_session_root)
     current_identities = {
         f"{item.get('job_id')}:{item.get('slot')}:{item.get('generation')}"
