@@ -535,7 +535,11 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         ).read_text()
         self.assertIn('expected_model_kind="chandra"', service)
         self.assertIn(
-            '[[ "$SERVICE_SLOT" == "1" ]] && expected_model_kind="granite"',
+            '[[ "$SERVICE_SLOT" =~ ^[0-3]$ ]]',
+            service,
+        )
+        self.assertIn(
+            '(( SERVICE_SLOT >= 2 )) && expected_model_kind="granite"',
             service,
         )
         self.assertIn('GRANITE_PYTHON', service)
