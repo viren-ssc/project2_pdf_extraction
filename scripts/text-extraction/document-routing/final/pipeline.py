@@ -6030,7 +6030,9 @@ def run_finalize(args: argparse.Namespace) -> None:
             chandra_successful_pages += 1
             if reconciliation["status"] == "merge_partial":
                 chandra_merge_partial_pages += 1
-                chandra_complete = False
+                # Partial geometric matching is uncertainty metadata. The page
+                # remains complete when readable Chandra text was inserted and
+                # authoritative Docling structures were retained.
             if not replaced:
                 succeeded = False
                 chandra_complete = False

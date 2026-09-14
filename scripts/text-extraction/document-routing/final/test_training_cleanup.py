@@ -572,6 +572,84 @@ class TrainingCleanupTests(unittest.TestCase):
                 (output / "training_text.md").read_text(encoding="utf-8"),
             )
 
+    def test_finalize_keeps_partial_chandra_merge_complete(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            output = Path(temporary_folder)
+            chandra_folder = output / "chandra" / "page_001"
+            chandra_folder.mkdir(parents=True)
+            (output / "document.md").write_text(
+                "Original Docling text.\n", encoding="utf-8"
+            )
+            (output / "document_pages.md").write_text(
+                "<!-- page-boundary:start:1 -->\n"
+                "Original Docling text.\n"
+                "<!-- page-boundary:end:1 -->\n",
+                encoding="utf-8",
+            )
+            (chandra_folder / "result.json").write_text(
+                json.dumps({
+                    "status": "success",
+                    "parsed_markdown": "Readable Chandra text.",
+                    "layout_blocks": [],
+                }),
+                encoding="utf-8",
+            )
+            manifest = {
+                "pipeline_version": PIPELINE.PIPELINE_VERSION,
+                "source_pdf": "/public/partial-merge.pdf",
+                "output_folder": str(output),
+                "document_language": {"language": "en"},
+                "document_is_scanned_candidate": True,
+                "inspection_runtime_seconds": 0.0,
+                "docling_runtime_seconds": 0.0,
+                "page_count": 1,
+                "table_count": 0,
+                "picture_count": 1,
+                "chart_task_count": 0,
+                "photograph_task_count": 0,
+                "map_task_count": 0,
+                "informative_picture_task_count": 0,
+                "picture_crop_failure_count": 0,
+                "widget_count": 0,
+                "chandra_task_count": 1,
+                "pages": [{
+                    "page_number": 1,
+                    "routes": ["chandra_pending"],
+                    "tables": [],
+                    "pictures": [{
+                        "global_picture_number": 1,
+                        "classification": {"is_excluded": True},
+                        "bounding_box": None,
+                        "image_file": "excluded.png",
+                    }],
+                }],
+            }
+            (output / "routing_manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+
+            PIPELINE.run_finalize(argparse.Namespace(
+                output_folder=output,
+                trusted_output_root=output.parent,
+            ))
+
+            result = json.loads(
+                (output / "document_result.json").read_text(encoding="utf-8")
+            )
+            summary = json.loads(
+                (output / "run_summary.json").read_text(encoding="utf-8")
+            )
+            page = result["pages"][0]
+            self.assertTrue(result["pipeline_complete"])
+            self.assertTrue(summary["pipeline_complete"])
+            self.assertEqual(summary["chandra_merge_partial_pages"], 1)
+            self.assertEqual(page["merge_status"], "merge_partial")
+            self.assertIn("chandra_merge_partial", page["routes"])
+            self.assertIn(
+                "authoritative_block_missing_bbox",
+                page["block_reconciliation"]["partial_reasons"],
+            )
+
     def test_finalize_aggregates_mixed_picture_outcomes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_folder:
             output = Path(temporary_folder)
