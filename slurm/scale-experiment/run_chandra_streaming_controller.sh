@@ -37,6 +37,8 @@ PHASE_ABORT_HANDLED=0
 SIGNAL_CLEANUP_SECONDS=90
 SIGNAL_CLEANUP_DEADLINE=0
 ACTIVE_COMMAND_TIMEOUT_SECONDS=60
+SCHEDULER_QUERY_ATTEMPTS=5
+SCHEDULER_QUERY_RETRY_SECONDS=5
 SERVICE_RESERVATIONS="$SERVICE_SESSION_ROOT/service_submission_reservations.tsv"
 ACTIVE_SUBMITTER_PID=""
 
@@ -75,6 +77,35 @@ sleep_with_cleanup_deadline() {
     (( remaining > 0 )) || return 124
     (( requested < remaining )) || requested="$remaining"
     sleep "$requested"
+}
+
+scheduler_query() {
+    local attempt output error_output status=1
+    local error_file
+    error_file="$(mktemp)"
+    for attempt in $(seq 1 "$SCHEDULER_QUERY_ATTEMPTS"); do
+        if output="$(timeout --signal=KILL \
+            "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" "$@" 2>"$error_file")"; then
+            if [[ -s "$error_file" ]]; then
+                cat "$error_file" >&2
+            fi
+            rm -f "$error_file"
+            printf '%s\n' "$output"
+            return 0
+        else
+            status=$?
+        fi
+        error_output="$(<"$error_file")"
+        echo "Scheduler query attempt $attempt/$SCHEDULER_QUERY_ATTEMPTS failed: $error_output" >&2
+        if (( attempt < SCHEDULER_QUERY_ATTEMPTS )); then
+            if ! sleep_with_cleanup_deadline "$SCHEDULER_QUERY_RETRY_SECONDS"; then
+                rm -f "$error_file"
+                return 1
+            fi
+        fi
+    done
+    rm -f "$error_file"
+    return "$status"
 }
 
 cleanup() {
@@ -117,8 +148,8 @@ validate_service_jobs() {
     while IFS=$'\t' read -r slot job
     do
         [[ "$job" =~ ^[0-9]+$ ]] || return 1
-        state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
-            squeue -h -M gpsc7 -j "$job" -o '%T' | awk 'NF {print; exit}')"
+        state="$(scheduler_query squeue -h -M gpsc7 -j "$job" -o '%T' |
+            awk 'NF {print; exit}')" || return 1
         [[ "$state" == "RUNNING" ]] || return 1
         running=$((running + 1))
     done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
@@ -128,8 +159,7 @@ service_failure() {
     local slot job live_state state
     while IFS=$'\t' read -r slot job
     do
-        if ! live_state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
-            squeue -h -M gpsc7 -j "$job" -o '%T' 2>/dev/null |
+        if ! live_state="$(scheduler_query squeue -h -M gpsc7 -j "$job" -o '%T' |
             awk 'NF {print; exit}')"; then
             echo "Could not query live vision service slot $slot job $job" >&2
             return 2
@@ -137,8 +167,7 @@ service_failure() {
         if [[ -n "$live_state" ]]; then
             continue
         fi
-        if ! state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
-            sacct -M gpsc7 -X -j "$job" -n -P -o State 2>/dev/null |
+        if ! state="$(scheduler_query sacct -M gpsc7 -X -j "$job" -n -P -o State |
             awk -F '|' 'NF {print $1; exit}')"; then
             echo "Could not query vision service slot $slot job $job" >&2
             return 2
@@ -149,8 +178,7 @@ service_failure() {
         fi
         case "$state" in
             COMPLETED*|FAILED*|CANCELLED*|TIMEOUT*|OUT_OF_MEMORY*|NODE_FAIL*|BOOT_FAIL*|PREEMPTED*|DEADLINE*|REVOKED*)
-                if ! live_state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
-                    squeue -h -M gpsc7 -j "$job" -o '%T' 2>/dev/null |
+                if ! live_state="$(scheduler_query squeue -h -M gpsc7 -j "$job" -o '%T' |
                     awk 'NF {print; exit}')"; then
                     echo "Could not confirm vision service slot $slot job $job termination" >&2
                     return 2
@@ -558,8 +586,7 @@ submit_phase() {
     fi
     coordinator="$(awk -F '\t' '$1 == "coordinator" {print $3}' "$experiment_root/job_ids.tsv")"
     while true; do
-        if ! live_jobs="$(timeout --signal=KILL \
-            "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" squeue \
+        if ! live_jobs="$(scheduler_query squeue \
             -h -M gpsc5 -r -u "$controller_user" -o '%A')"; then
             abort_phase "$experiment_root" "$phase" \
                 "coordinator status query failed" || return 2
@@ -580,8 +607,8 @@ submit_phase() {
         fi
         sleep 30
     done
-    if ! state="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
-        sacct -M gpsc5 -X -j "$coordinator" -n -P -o State |
+    if ! state="$(scheduler_query sacct \
+        -M gpsc5 -X -j "$coordinator" -n -P -o State |
         awk -F '|' 'NF {print $1; exit}')"; then
         abort_phase "$experiment_root" "$phase" \
             "coordinator accounting query failed" || return 2

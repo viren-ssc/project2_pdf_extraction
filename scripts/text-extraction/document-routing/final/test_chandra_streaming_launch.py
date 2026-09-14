@@ -655,13 +655,34 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertEqual(service_failure_block.count("squeue -h -M gpsc7"), 2)
         self.assertIn("Could not confirm vision service slot", service_failure_block)
         self.assertIn('if [[ -n "$live_state" ]]', service_failure_block)
-        self.assertIn('if ! state="$(timeout --signal=KILL', service_failure_block)
+        self.assertIn('if ! state="$(scheduler_query sacct', service_failure_block)
         self.assertIn('sacct -M gpsc7', service_failure_block)
         self.assertIn("return 2", service_failure_block)
         self.assertIn('if [[ -z "$state" ]]', service_failure_block)
         self.assertIn("service_status=$?", controller)
         self.assertIn("service_status == 2", controller)
         self.assertIn("Vision service accounting query failed", controller)
+        self.assertIn("SCHEDULER_QUERY_ATTEMPTS=5", controller)
+        self.assertIn("SCHEDULER_QUERY_RETRY_SECONDS=5", controller)
+        self.assertIn("scheduler_query()", controller)
+        scheduler_query_block = controller[
+            controller.index("scheduler_query()") :
+            controller.index("validate_service_jobs()")
+        ]
+        self.assertIn('2>"$error_file"', scheduler_query_block)
+        self.assertNotIn("2>&1", scheduler_query_block)
+        self.assertLess(
+            scheduler_query_block.index('rm -f "$error_file"'),
+            scheduler_query_block.index("return 0"),
+        )
+        self.assertIn(
+            'live_jobs="$(scheduler_query squeue',
+            controller,
+        )
+        self.assertIn(
+            'state="$(scheduler_query sacct',
+            controller,
+        )
         submit_phase_block = controller[controller.index("submit_phase()"):]
         self.assertNotIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" env', submit_phase_block)
         self.assertIn('setsid bash "$submitter" &', submit_phase_block)
@@ -676,8 +697,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('kill -KILL -- "-$ACTIVE_SUBMITTER_PID"', signal_block)
         self.assertIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s"', submit_phase_block)
         self.assertIn('python3 "$session_tool" bind', submit_phase_block)
-        self.assertIn('"${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" squeue', submit_phase_block)
-        self.assertIn('sacct -M gpsc5', submit_phase_block)
+        self.assertIn('scheduler_query squeue', submit_phase_block)
+        self.assertIn('scheduler_query sacct', submit_phase_block)
 
         for state in (
             "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY",
