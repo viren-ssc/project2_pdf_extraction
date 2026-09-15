@@ -412,8 +412,8 @@ ensure_health_sampler() {
 }
 
 restart_server() {
-    if (( active_binding == 2 )) || [[ -f "$SERVICE_SESSION_ROOT/scale-fence" ]]; then
-        echo "Scale service cannot restart outside the preflight generation fence." >&2
+    if (( active_binding >= 1 )); then
+        echo "A bound scale service cannot restart without changing its identity." >&2
         exit 1
     fi
     terminate_process "${metrics_pid:-}" 0 5
@@ -510,14 +510,13 @@ do
 import json, sys
 v=json.load(open(sys.argv[1], encoding="utf-8"))
 if v["project_commit"] != sys.argv[2]: raise SystemExit("binding commit differs")
-expected = {1: "preflight", 2: "scale"}
+expected = {1: "scale"}
 if expected.get(v["binding_generation"]) != v["phase"]: raise SystemExit("binding phase differs")
-if v["binding_generation"] == 2:
-    slot = int(sys.argv[4])
-    matches = [item for item in v.get("expected_services", []) if item.get("slot") == slot]
-    identity = f"{sys.argv[3]}:{slot}:{sys.argv[5]}"
-    if len(matches) != 1 or matches[0].get("identity") != identity or matches[0].get("gpu_uuid") != sys.argv[6]:
-        raise SystemExit("service identity was not authorized by preflight")
+slot = int(sys.argv[4])
+matches = [item for item in v.get("expected_services", []) if item.get("slot") == slot]
+identity = f"{sys.argv[3]}:{slot}:{sys.argv[5]}"
+if len(matches) != 1 or matches[0].get("identity") != identity or matches[0].get("gpu_uuid") != sys.argv[6]:
+    raise SystemExit("service identity was not authorized by the controller")
 print(v["binding_generation"]); print(v["gpu_queue_root"]); print(v["expected_producer_count"])
 print(v["experiment_root"]); print(v["configuration_sha256"])
 PY

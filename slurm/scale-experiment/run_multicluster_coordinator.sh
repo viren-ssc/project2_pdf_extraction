@@ -467,7 +467,7 @@ fi
 if (( EXTERNAL_CHANDRA_SERVICES == 1 )); then
     SERVICE_SESSION_ROOT="${SERVICE_SESSION_ROOT:?SERVICE_SESSION_ROOT was not supplied}"
     GPU_POOL_SUBMISSIONS=1
-    printf 'vision_services\tgpsc7\ta100\texternal\t2\t%s\tsuccess\t\n' \
+    printf 'vision_services\tgpsc7\ta100\texternal\t4\t%s\tsuccess\t\n' \
         "$(date +%s)" >> "$GPU_SUBMISSION_REPORT"
 fi
 chmod 0600 "$GPU_SUBMISSION_REPORT"
@@ -1245,16 +1245,7 @@ do
             --queue-root "$GPU_QUEUE_ROOT" --reason queue_complete > /dev/null
 
         if (( EXTERNAL_CHANDRA_SERVICES == 1 )); then
-            if (( NUM_PDFS == 25 )); then
-                touch "$SERVICE_SESSION_ROOT/scale-fence"
-                if python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py" \
-                    verify-preflight-detached --root "$SERVICE_SESSION_ROOT" \
-                    2>/dev/null; then
-                    GPU_WORKERS_STOPPED=1
-                fi
-            else
-                GPU_WORKERS_STOPPED=1
-            fi
+            GPU_WORKERS_STOPPED=1
         elif (( RESERVED_MODE == 1 )); then
             if [[ -f "$SERVICE_SESSION_ROOT/supervisor.success" ]]; then
                 if wait "$RESERVED_SUPERVISOR_PID"; then
@@ -1325,26 +1316,5 @@ python3 "$FINALIZATION_QUEUE_SCRIPT" write-failure-report \
 chmod 0400 "$FINAL_FAILURE_REPORT"
 
 write_summary
-
-if (( EXTERNAL_CHANDRA_SERVICES == 1 && NUM_PDFS == 25 )); then
-    python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" create \
-        --experiment-root "$EXPERIMENT_ROOT" \
-        --artifact "$EXPERIMENT_ROOT/preflight_success.json" \
-        --service-session-root "$SERVICE_SESSION_ROOT" \
-        --project-commit "$PROJECT_COMMIT"
-    cp -- "$EXPERIMENT_ROOT/preflight_success.json" "$SERVICE_SESSION_ROOT/preflight_success.json"
-    chmod 0400 "$EXPERIMENT_ROOT/preflight_success.json" "$SERVICE_SESSION_ROOT/preflight_success.json"
-elif (( RESERVED_MODE == 1 && NUM_PDFS == 25 )); then
-    [[ -f "$SERVICE_SESSION_ROOT/supervisor.success" ]] || {
-        echo "Reserved supervisor did not complete cleanly; preflight rejected." >&2
-        exit 1
-    }
-    python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" create \
-        --experiment-root "$EXPERIMENT_ROOT" \
-        --artifact "$EXPERIMENT_ROOT/preflight_success.json" \
-        --service-session-root "$SERVICE_SESSION_ROOT" \
-        --project-commit "$PROJECT_COMMIT"
-    chmod 0400 "$EXPERIMENT_ROOT/preflight_success.json"
-fi
 
 echo "Multi-cluster experiment complete: $EXPERIMENT_ROOT"

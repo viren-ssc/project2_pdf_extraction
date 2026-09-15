@@ -73,27 +73,27 @@ scripts/text-extraction/document-routing/final/pipeline.py
 
 The maintained scale entry point is
 `slurm/scale-experiment/submit_chandra_streaming_pipeline.sh`. It submits a
-CPU-only controller plus one Chandra A100 service and one Granite A100 service
-on gpsc7. Chandra handles page OCR, while Granite handles chart, photograph, and map
-crops. Each allocated service loads its model once, attaches to the 25-PDF
-preflight queue, waits while retaining its allocation, and then attaches to
-the 1,000-PDF queue only after the strict preflight gate passes. Historical
+CPU-only controller plus two Chandra A100 services and two Granite A100 services
+on gpsc7. Chandra handles page OCR, while Granite handles chart, photograph, and
+map crops. Each allocated service loads its model once and attaches directly to
+the 1,000-PDF queue after the controller validates all four service identities.
+Historical
 Granite and reserved-allocation scripts remain in the repository for result
 comparison, but are not launched by this entry point.
 
-The streaming submitter requires separate manifests and source roots because the
-curated preflight PDFs and scale corpus may be stored in different directories:
+The streaming submitter requires the 1,000-PDF manifest and its source root:
 
 ```bash
-PREFLIGHT_PDF_LIST=/path/to/preflight-list.txt \
-PREFLIGHT_PDF_ROOT=/path/to/preflight-pdfs \
 SCALE_PDF_LIST=/path/to/scale-list.txt \
 SCALE_PDF_ROOT=/path/to/scale-pdfs \
+CPU_CONCURRENCY=unlimited \
 bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```
 
-Both roots must be readable directories. Manifest entries remain relative to their
-corresponding root.
+The root must be a readable directory. Manifest entries remain relative to it.
+The generated multicluster summary includes throughput, latency percentiles,
+component timing, makespan, and observed and bottleneck-normalized projections
+for 8,000,000 PDFs.
 
 Its current version is:
 

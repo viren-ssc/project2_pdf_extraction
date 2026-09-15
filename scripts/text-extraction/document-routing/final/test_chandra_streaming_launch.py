@@ -207,23 +207,23 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('"chandra_max_num_batched_tokens": 4096', submitter)
         self.assertIn('"chandra_multimodal_pixel_bounds"', submitter)
         self.assertIn(
-            "vision_services\\tgpsc7\\ta100\\texternal\\t2", coordinator
+            "vision_services\\tgpsc7\\ta100\\texternal\\t4", coordinator
         )
         self.assertNotIn(
             "chandra_services\\tgpsc7\\ta100\\texternal\\t4", coordinator
         )
 
-    def test_preflight_and_scale_use_separate_pdf_roots(self) -> None:
+    def test_direct_scale_uses_only_the_1000_pdf_inputs(self) -> None:
         submitter = (ROOT / "slurm/scale-experiment/submit_chandra_streaming_pipeline.sh").read_text()
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
-        self.assertIn("PREFLIGHT_PDF_ROOT", submitter)
         self.assertIn("SCALE_PDF_ROOT", submitter)
-        self.assertIn("PREFLIGHT_PDF_ROOT=$PREFLIGHT_PDF_ROOT", submitter)
         self.assertIn("SCALE_PDF_ROOT=$SCALE_PDF_ROOT", submitter)
-        self.assertIn('[[ -d "$pdf_root" && -r "$pdf_root" ]]', submitter)
+        self.assertNotIn("PREFLIGHT_PDF_ROOT", submitter)
+        self.assertNotIn("PREFLIGHT_PDF_LIST", submitter)
         self.assertIn('PDF_ROOT="$pdf_root"', controller)
-        self.assertIn('"$PREFLIGHT_PDF_ROOT" 25 1', controller)
-        self.assertIn('"$SCALE_PDF_ROOT" 1000 2', controller)
+        self.assertIn('"$SCALE_PDF_ROOT" 1000 1', controller)
+        self.assertNotIn("submit_phase preflight", controller)
+        self.assertNotIn('preflight_gate.py" verify', controller)
 
     def test_initial_submissions_are_reserved_before_sbatch(self) -> None:
         submitter = (ROOT / "slurm/scale-experiment/submit_multicluster_experiment.sh").read_text()
@@ -273,7 +273,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             controller.index(service_reservation),
             controller.index('sbatch --parsable --clusters=gpsc7'),
         )
-        self.assertIn('preflight_gate.py" verify', controller)
+        self.assertNotIn('preflight_gate.py" verify', controller)
         self.assertIn('PHASE_ABORT_HANDLED=0', controller)
         recovery_block = controller[
             controller.index("recover_initial_submissions()") :
@@ -284,7 +284,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn("settle_deadline", recovery_block)
         self.assertIn("run_with_cleanup_deadline squeue", recovery_block)
         self.assertIn("sleep_with_cleanup_deadline 2", recovery_block)
-        abort_block = controller[controller.index("abort_phase()") : controller.index("preflight_sha=")]
+        abort_block = controller[controller.index("abort_phase()") : controller.index("scale_sha=")]
         self.assertIn("if (( settle_deadline != 0 ));", abort_block)
         self.assertIn('cancel_signal_phase "$experiment_root"', abort_block)
         self.assertIn("coordinator_submission_reservations.tsv", controller)
@@ -416,17 +416,14 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         restart_function = service[
             service.index("restart_server()") : service.index("server_healthy()")
         ]
-        fence_condition = (
-            'if (( active_binding == 2 )) || '
-            '[[ -f "$SERVICE_SESSION_ROOT/scale-fence" ]]; then'
-        )
+        fence_condition = 'if (( active_binding >= 1 )); then'
         self.assertIn(fence_condition, restart_function)
         self.assertLess(
             restart_function.index(fence_condition),
             restart_function.index('terminate_process "${server_pid:-}" 1 20'),
         )
         self.assertIn(
-            "outside the preflight generation fence", restart_function
+            "cannot restart without changing its identity", restart_function
         )
         post_restart = restart_block[restart_block.index("restart_server"):]
         self.assertIn("inference_probe_failures=0", post_restart)
@@ -594,7 +591,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
 
-    def test_preflight_coordinator_waits_for_exact_service_detachment(self) -> None:
+    def test_direct_scale_completion_stops_external_workers(self) -> None:
         coordinator = (
             ROOT / "slurm/scale-experiment/run_multicluster_coordinator.sh"
         ).read_text()
@@ -609,12 +606,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                 queue_complete,
             )
         ]
-        self.assertIn('touch "$SERVICE_SESSION_ROOT/scale-fence"', completion)
-        self.assertIn("verify-preflight-detached", completion)
-        self.assertLess(
-            completion.index("verify-preflight-detached"),
-            completion.index("GPU_WORKERS_STOPPED=1"),
-        )
+        self.assertIn("GPU_WORKERS_STOPPED=1", completion)
+        self.assertNotIn("verify-preflight-detached", completion)
 
     def test_cleanup_skips_unregistered_service_generation(self) -> None:
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
@@ -698,8 +691,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertNotIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" env', submit_phase_block)
         self.assertIn('setsid bash "$submitter" &', submit_phase_block)
         self.assertIn('local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"', submit_phase_block)
-        self.assertIn('if [[ "$phase" == "preflight" ]]', submit_phase_block)
-        self.assertIn('routing_mode="enabled"', submit_phase_block)
+        self.assertNotIn('if [[ "$phase" == "preflight" ]]', submit_phase_block)
         self.assertIn('CHANDRA_ROUTING_MODE="$routing_mode"', submit_phase_block)
         self.assertIn('ACTIVE_SUBMITTER_PID=$!', submit_phase_block)
         self.assertIn('wait "$ACTIVE_SUBMITTER_PID"', submit_phase_block)
@@ -741,18 +733,13 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('getattr(error, "model_requests", None)', queue)
         self.assertIn('getattr(error, "raw_summary_attempts", None)', queue)
 
-    def test_scale_binding_has_strict_preflight_checks(self) -> None:
-        SESSION.validate_binding_identity(1, "preflight")
-        SESSION.validate_binding_identity(2, "scale")
-        for generation, phase in ((1, "scale"), (2, "preflight")):
+    def test_direct_scale_binding_has_strict_identity(self) -> None:
+        SESSION.validate_binding_identity(1, "scale")
+        for generation, phase in ((1, "preflight"), (2, "scale"), (2, "preflight")):
             with self.assertRaises(ValueError):
                 SESSION.validate_binding_identity(generation, phase)
 
-    def test_verified_preflight_schema_can_bind_scale(self) -> None:
-        self.assertEqual(
-            PREFLIGHT.PREFLIGHT_SCHEMA_VERSION,
-            SESSION.PREFLIGHT_SCHEMA_VERSION,
-        )
+    def test_direct_scale_binding_seals_live_services(self) -> None:
         with test_directory() as root:
             configuration = root / "configuration.json"
             configuration.write_text("{}", encoding="utf-8")
@@ -768,51 +755,12 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                 for index, model_kind in SESSION.SLOT_MODEL_KINDS.items()
                 for model_id in (f"{model_kind}-id",)
             ]
-            canonical = [SESSION.canonical_service(item) for item in services]
-            artifact = {
-                "schema_version": SESSION.PREFLIGHT_SCHEMA_VERSION,
-                "passed": True,
-                "service_session_root": str(root),
-                "project_commit": "abc123",
-                "valid_pdfs": 25,
-                "cpu_successes": 25,
-                "completed_pdfs": 25,
-                "successful_gpu_tasks": 3,
-                "failed_gpu_tasks": 0,
-                "terminal_gpu_tasks": 3,
-                "gpu_tasks_published": 3,
-                "gpu_success_rate": 1.0,
-                "gpu_queue_complete": True,
-                "successful_task_types": ["chart", "photograph", "chandra_ocr"],
-                "service_identities": [
-                    f"{item['job_id']}:{item['slot']}:{item['generation']}"
-                    for item in services
-                ],
-                "gpu_uuids": [item["gpu_uuid"] for item in services],
-                "services": canonical,
-                "thresholds": {
-                    "minimum_cpu_successes": PREFLIGHT.MIN_CPU_SUCCESSES,
-                    "minimum_completed_pdfs": PREFLIGHT.MIN_PIPELINE_COMPLETE,
-                    "minimum_gpu_success_rate": PREFLIGHT.MIN_GPU_SUCCESS_RATE,
-                },
-                "launch_profile_sha256": PREFLIGHT.launch_profile_fingerprint({}),
-            }
-            SESSION.write_atomic(root / "preflight_success.json", artifact)
-            with mock.patch.object(
-                PREFLIGHT, "validate_live_services", return_value=services
-            ):
-                PREFLIGHT.verify_artifact(
-                    root / "preflight_success.json",
-                    root,
-                    "abc123",
-                    configuration,
-                )
             with mock.patch.object(
                 SESSION, "validate_live_services", return_value=services
-            ), mock.patch.object(SESSION, "validate_detached_services"):
+            ):
                 binding = SESSION.publish_binding(
                     root,
-                    2,
+                    1,
                     "scale",
                     root / "experiment",
                     root / "queue",
@@ -821,6 +769,11 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                     configuration,
                 )
             self.assertTrue(binding.is_file())
+            value = SESSION.read_object(binding)
+            self.assertEqual(
+                value["expected_services"],
+                [SESSION.canonical_service(item) for item in services],
+            )
 
     def test_service_health_is_fresh_and_generation_matched(self) -> None:
         accepted = {

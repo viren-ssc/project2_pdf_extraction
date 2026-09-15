@@ -27,8 +27,8 @@ HEALTH_MAX_AGE_SECONDS = 60
 
 
 def validate_binding_identity(generation: int, phase: str) -> None:
-    if (generation, phase) not in {(1, "preflight"), (2, "scale")}:
-        raise ValueError("Bindings are generation 1 preflight or generation 2 scale")
+    if (generation, phase) != (1, "scale"):
+        raise ValueError("The direct scale binding must be generation 1")
 
 
 def service_is_current(
@@ -235,26 +235,8 @@ def publish_binding(
     configuration: Path,
 ) -> Path:
     validate_binding_identity(generation, phase)
-    if generation == 2:
-        gate = root / "preflight_success.json"
-        if not gate.is_file():
-            raise ValueError("A verified preflight artifact is required for scale")
-        artifact = read_object(gate)
-        if (
-            artifact.get("schema_version") != PREFLIGHT_SCHEMA_VERSION
-            or not artifact.get("passed")
-        ):
-            raise ValueError("A verified preflight artifact is required for scale")
-        expected_services = artifact.get("services")
-        if not isinstance(expected_services, list):
-            raise ValueError("Preflight artifact has no canonical services")
-        validate_detached_services(root, expected_services, 1)
-        live_services = validate_live_services(root)
-        current_services = [canonical_service(item) for item in live_services]
-        if expected_services != current_services:
-            raise ValueError("Live vision services differ from the preflight artifact")
-    else:
-        expected_services = []
+    live_services = validate_live_services(root)
+    expected_services = [canonical_service(item) for item in live_services]
     binding = {
         "schema_version": SCHEMA_VERSION,
         "binding_generation": generation,

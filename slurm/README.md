@@ -90,17 +90,17 @@ printf '%s\n' "$INVALID_PDF_NAME" \
   >> "$MANIFEST_ROOT/picture_scale_100_v2_records.txt"
 ```
 
-The active submission path requires separate preflight and scale manifests and
-source roots. It starts one persistent Chandra A100 service and one persistent
-Granite Vision A100 service, runs the strict 25-PDF preflight, and submits scale
-work only after both services pass the gate:
+The active submission path starts two persistent Chandra A100 services and two
+persistent Granite Vision A100 services, then submits the 1,000-PDF workload
+directly. CPU array concurrency defaults to unlimited eligibility on each of
+the four clusters, while SLURM account, QOS, and hardware limits still control
+the number that run concurrently:
 
 ```bash
-PREFLIGHT_PDF_LIST=/path/to/preflight-list.txt \
-PREFLIGHT_PDF_ROOT=/path/to/preflight-pdfs \
 SCALE_PDF_LIST=/path/to/scale-list.txt \
 SCALE_PDF_ROOT=/path/to/scale-pdfs \
-RUN_FAMILY=split_vision_run_name \
+CPU_CONCURRENCY=unlimited \
+RUN_FAMILY=direct_1000_run_name \
 bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```
 

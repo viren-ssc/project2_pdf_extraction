@@ -17,8 +17,8 @@
 set -euo pipefail
 umask 0077
 
-for name in PROJECT_ROOT PROJECT2_STATE_ROOT PREFLIGHT_PDF_LIST SCALE_PDF_LIST \
-    PREFLIGHT_PDF_ROOT SCALE_PDF_ROOT RUN_FAMILY \
+for name in PROJECT_ROOT PROJECT2_STATE_ROOT SCALE_PDF_LIST \
+    SCALE_PDF_ROOT RUN_FAMILY \
     SERVICE_SESSION_ROOT EXPECTED_PROJECT_COMMIT CHANDRA_MODEL_ID \
     GRANITE_MODEL_ID
 do
@@ -153,7 +153,7 @@ validate_service_jobs() {
         [[ "$state" == "RUNNING" ]] || return 1
         running=$((running + 1))
     done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
-    (( running == 2 ))
+    (( running == 4 ))
 }
 service_failure() {
     local slot job live_state state
@@ -489,7 +489,6 @@ abort_phase() {
     (( recovery_status == 0 )) || status=1
     return "$status"
 }
-preflight_sha="$(manifest_sha "$PREFLIGHT_PDF_LIST")"
 scale_sha="$(manifest_sha "$SCALE_PDF_LIST")"
 timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
     python3 "$session_tool" init --root "$SERVICE_SESSION_ROOT" \
@@ -498,12 +497,11 @@ timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
     --project-commit "$project_commit"
 timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
     python3 - "$SERVICE_SESSION_ROOT/manifests.json" \
-    "$PREFLIGHT_PDF_LIST" "$preflight_sha" "$SCALE_PDF_LIST" "$scale_sha" <<'PY'
+    "$SCALE_PDF_LIST" "$scale_sha" <<'PY'
 import json, sys
 from pathlib import Path
 Path(sys.argv[1]).write_text(json.dumps({
-    "preflight": {"path": sys.argv[2], "sha256": sys.argv[3], "expected": 25},
-    "scale": {"path": sys.argv[4], "sha256": sys.argv[5], "expected": 1000},
+    "scale": {"path": sys.argv[2], "sha256": sys.argv[3], "expected": 1000},
 }, indent=2) + "\n", encoding="utf-8")
 PY
 
@@ -539,9 +537,6 @@ submit_phase() {
     local prefix="${RUN_FAMILY}_${phase}"
     local experiment_root="$PROJECT2_STATE_ROOT/$prefix" coordinator live_jobs state
     local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"
-    if [[ "$phase" == "preflight" ]]; then
-        routing_mode="enabled"
-    fi
     if [[ "$phase" == "scale" ]]; then
         validate_service_jobs || { echo "All vision services must be running before scale submission" >&2; return 1; }
     fi
@@ -555,7 +550,6 @@ submit_phase() {
         CHANDRA_ROUTING_MODE="$routing_mode" CHANDRA_FAILURE_FALLBACK=disabled \
         CPU_MAX_ATTEMPTS=3 CPU_MEMORY_TIERS=7G,14G,28G \
         CPU_WALLTIME_TIERS=01:00:00,02:00:00,04:00:00 \
-        PREFLIGHT_SUCCESS_FILE="$SERVICE_SESSION_ROOT/preflight_success.json" \
         setsid bash "$submitter" &
     ACTIVE_SUBMITTER_PID=$!
     if ! wait "$ACTIVE_SUBMITTER_PID"; then
@@ -623,30 +617,4 @@ submit_phase() {
     ACTIVE_PHASE=""
 }
 
-submit_phase preflight "$PREFLIGHT_PDF_LIST" "$PREFLIGHT_PDF_ROOT" 25 1
-touch "$SERVICE_SESSION_ROOT/scale-fence"
-scale_fence_ready=0
-for _ in $(seq 1 24)
-do
-    if timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
-        python3 "$session_tool" verify-scale-fence \
-        --root "$SERVICE_SESSION_ROOT" 2>/dev/null; then
-        scale_fence_ready=1
-        break
-    fi
-    if service_failure; then
-        echo "A vision service terminated before acknowledging the scale fence." >&2
-        exit 1
-    fi
-    sleep 5
-done
-(( scale_fence_ready == 1 )) || {
-    echo "Vision services did not acknowledge the scale fence." >&2
-    exit 1
-}
-timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
-    python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" verify \
-    --artifact "$SERVICE_SESSION_ROOT/preflight_success.json" \
-    --service-session-root "$SERVICE_SESSION_ROOT" --project-commit "$project_commit" \
-    --configuration "$PROJECT2_STATE_ROOT/${RUN_FAMILY}_preflight/resource_configuration.json"
-submit_phase scale "$SCALE_PDF_LIST" "$SCALE_PDF_ROOT" 1000 2
+submit_phase scale "$SCALE_PDF_LIST" "$SCALE_PDF_ROOT" 1000 1

@@ -156,18 +156,17 @@ Never use ground-truth text as extraction input. Preserve raw outputs before cle
 
 ## Large-scale active workflow
 
-The active workflow runs a strict 25-PDF preflight followed by the 1,000-PDF
-scale phase. It keeps exactly two persistent A100 jobs: slot 0 runs Chandra for
-page OCR and slot 1 runs Granite Vision for chart, photograph, and map crops. Both
-services must pass model-specific artifact and provenance checks before scale
-work can start.
+The active workflow runs a 1,000-PDF experiment directly. It keeps four
+persistent A100 jobs: slots 0 and 1 run Chandra for page OCR, while slots 2 and
+3 run Granite Vision for chart, photograph, and map crops. The controller
+requires four healthy services on distinct GPUs and seals their identities into
+the queue binding before document work can use them.
 
 ```bash
-PREFLIGHT_PDF_LIST=/path/to/preflight-list.txt \
-PREFLIGHT_PDF_ROOT=/path/to/preflight-pdfs \
 SCALE_PDF_LIST=/path/to/scale-list.txt \
 SCALE_PDF_ROOT=/path/to/scale-pdfs \
-RUN_FAMILY=split_vision_run_name \
+CPU_CONCURRENCY=unlimited \
+RUN_FAMILY=direct_1000_run_name \
 bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```
 
@@ -178,7 +177,11 @@ failures rotate to another cluster, memory failures advance through configured
 memory tiers, and timeouts advance through configured walltime tiers. One
 terminal document failure does not block successful documents, but aggregate
 success remains false unless every recoverable document completes its required
-work.
+work. The final summary reports observed PDF and page throughput, CPU and
+end-to-end latency percentiles, scheduler and GPU wait time, GPU service time,
+finalization time, total makespan, and an 8,000,000-PDF projection. The
+projection describes this workload and allocation only; it is not a general
+production guarantee.
 
 `submit_multicluster_experiment.sh` remains an internal phase submitter and a
 historical direct worker-pool entry point. Do not use it directly for the active

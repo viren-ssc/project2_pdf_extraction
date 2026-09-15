@@ -53,7 +53,6 @@ MAX_ARCHIVE_TOTAL_BYTES="${MAX_ARCHIVE_TOTAL_BYTES:-1073741824}"
 MAX_ARCHIVE_MEMBERS="${MAX_ARCHIVE_MEMBERS:-1000}"
 MAX_ARCHIVE_COMPRESSION_RATIO="${MAX_ARCHIVE_COMPRESSION_RATIO:-100}"
 REQUESTED_SAMPLE_SIZE="${REQUESTED_SAMPLE_SIZE:-1000}"
-PREFLIGHT_SUCCESS_FILE="${PREFLIGHT_SUCCESS_FILE:-}"
 PROJECT_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
 
 if [[ -n "$RESERVED_ALLOCATION_ID" ]]; then
@@ -238,7 +237,7 @@ CLUSTERS=(gpsc5 gpsc6 gpsc7 gpsc8)
 for export_value in "$PROJECT_ROOT" "$SOURCE_PDF_LIST" "$PDF_ROOT" \
     "$PROJECT2_OUTPUT_ROOT" "$RUN_GROUP" "$EXPERIMENT_ROOT" \
     "$IMMUTABLE_SOURCE_LIST" "$CHANDRA_ENDPOINT_FILE" \
-    "$SERVICE_SESSION_ROOT" "$PREFLIGHT_SUCCESS_FILE" \
+    "$SERVICE_SESSION_ROOT" \
     "$GRANITE_MODEL_ID" "$CHANDRA_MODEL_ID" \
     "$HOME" "$PATH"
 do
@@ -364,11 +363,6 @@ if memory_gb < 256:
 if not gpu or int(gpu.group(1)) != 4:
     raise SystemExit("Reserved allocation needs exactly four A100 GPUs")
 PY
-    if (( REQUESTED_SAMPLE_SIZE == 1000 )); then
-        [[ -f "$PREFLIGHT_SUCCESS_FILE" ]] || {
-            echo "The 1,000-PDF run requires PREFLIGHT_SUCCESS_FILE." >&2; exit 2;
-        }
-    fi
 fi
 
 for cluster in "${CLUSTERS[@]}"
@@ -451,7 +445,7 @@ configuration = {
         "rebalancing_min_dwell_seconds": int("$REBALANCE_MIN_DWELL_SECONDS"),
         "granite_model_id": "$GRANITE_MODEL_ID",
         "chandra_model_id": "$CHANDRA_MODEL_ID",
-        "service_layout": {"slot_0": "chandra", "slot_1": "granite"},
+        "service_layout": {"slot_0": "chandra", "slot_1": "chandra", "slot_2": "granite", "slot_3": "granite"},
         "max_num_seqs": {"chandra": 2, "granite": 2},
         "max_model_length": {"chandra": 18000, "granite": 16384},
         "chandra_max_num_batched_tokens": 4096,
@@ -480,14 +474,6 @@ Path("$EXPERIMENT_ROOT/resource_configuration.json").write_text(
 )
 PY
 chmod 0400 "$EXPERIMENT_ROOT/resource_configuration.json"
-
-if [[ "$EXTERNAL_CHANDRA_SERVICES" == "1" && "$REQUESTED_SAMPLE_SIZE" == "1000" ]]; then
-    python3 "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/preflight_gate.py" verify \
-        --artifact "$PREFLIGHT_SUCCESS_FILE" \
-        --service-session-root "$SERVICE_SESSION_ROOT" \
-        --project-commit "$PROJECT_COMMIT" \
-        --configuration "$EXPERIMENT_ROOT/resource_configuration.json"
-fi
 
 python3 "$CPU_LEDGER_SCRIPT" initialize \
     --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
