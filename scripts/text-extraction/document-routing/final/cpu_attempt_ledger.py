@@ -161,6 +161,23 @@ def parse_memory_gb(value: str | int) -> int:
     return int(match.group(1))
 
 
+def parse_max_rss_gb(value: str | int | None) -> float | None:
+    """Convert Slurm MaxRSS values such as ``7340032K`` to gigabytes."""
+
+    if value is None or isinstance(value, int):
+        return float(value) if value else None
+    match = re.fullmatch(
+        r"\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT])(?:i?B)?\s*",
+        value,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    amount = float(match.group(1))
+    multiplier = {"K": 1 / 1024**2, "M": 1 / 1024, "G": 1.0, "T": 1024.0}
+    return amount * multiplier[match.group(2).upper()]
+
+
 def parse_walltime_seconds(value: str | int) -> int:
     if isinstance(value, int):
         return value
@@ -541,12 +558,19 @@ class CpuAttemptLedger:
                         updated_epoch=ended_epoch,
                     )
             else:
-                self._apply_retry_policy(document, str(cause), ended_epoch)
+                self._apply_retry_policy(
+                    document, str(cause), ended_epoch, max_rss=attempt.get("max_rss")
+                )
             write_json_atomically(self.document_path(document_id), document)
             return {"attempt": attempt, "document": document}
 
     def _apply_retry_policy(
-        self, document: dict[str, Any], cause: str, now_epoch: int
+        self,
+        document: dict[str, Any],
+        cause: str,
+        now_epoch: int,
+        *,
+        max_rss: str | None = None,
     ) -> None:
         attempts = int(document["attempt_count"])
         profile = dict(document["resource_profile"])
@@ -558,15 +582,36 @@ class CpuAttemptLedger:
             document.update(status="failed", terminal=True, updated_epoch=now_epoch)
             return
 
-        if cause in {
-            "out_of_memory", "timeout",
-            "docling_timeout_with_missing_page_images", "extraction_error",
-        }:
-            # Every real extraction failure advances to the next complete
-            # benchmark profile. Submission failures never reach ledger begin.
-            profile_index = min(attempts, len(self.configuration.memory_tiers_gb) - 1)
-            profile["memory_gb"] = self.configuration.memory_tiers_gb[profile_index]
-            profile["walltime_seconds"] = self.configuration.walltime_tiers_seconds[profile_index]
+        if cause in {"out_of_memory", "timeout", "docling_timeout_with_missing_page_images"}:
+            # Resource failures advance only the dimension that caused the
+            # failure. OOM sizing uses observed RSS when Slurm reported it.
+            if cause == "out_of_memory":
+                profile_index = min(attempts, len(self.configuration.memory_tiers_gb) - 1)
+                observed_gb = parse_max_rss_gb(max_rss)
+                if observed_gb is not None:
+                    required_gb = observed_gb * 1.25
+                    profile_index = next(
+                        (
+                            index
+                            for index, tier in enumerate(self.configuration.memory_tiers_gb)
+                            if tier >= required_gb and tier > int(profile["memory_gb"])
+                        ),
+                        len(self.configuration.memory_tiers_gb) - 1,
+                    )
+                profile["memory_gb"] = self.configuration.memory_tiers_gb[profile_index]
+                profile["walltime_seconds"] = self.configuration.walltime_tiers_seconds[
+                    profile_index
+                ]
+            else:
+                walltime_index = min(
+                    attempts, len(self.configuration.walltime_tiers_seconds) - 1
+                )
+                profile["walltime_seconds"] = self.configuration.walltime_tiers_seconds[
+                    walltime_index
+                ]
+        elif cause == "extraction_error":
+            # Application-level failures are not evidence that more memory is
+            # needed. Retry with the same profile before Chandra fallback.
             document["clean_docling_retry"] = True
         elif cause == "transient_environment":
             environment_clusters = {

@@ -77,6 +77,7 @@ class CpuAttemptLedgerTests(unittest.TestCase):
         cause: str,
         cluster: str = "gpsc5",
         attempt_job: str = "1",
+        max_rss: str | None = None,
     ) -> dict[str, object]:
         ledger.begin_attempt("doc-1", cluster, attempt_job, "0", started_epoch=100)
         return ledger.complete_attempt(
@@ -86,6 +87,7 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             exit_code="1:0",
             error=cause,
             failure_cause=cause,
+            max_rss=max_rss,
             ended_epoch=101,
             allocation_terminal_confirmed=True,
         )["document"]
@@ -129,12 +131,37 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             self.assertEqual(document["resource_profile"]["walltime_seconds"], 7200)
 
             document = self.fail_attempt(ledger, "timeout", "gpsc6", "2")
-            self.assertEqual(document["resource_profile"]["memory_gb"], 28)
+            self.assertEqual(document["resource_profile"]["memory_gb"], 14)
             self.assertEqual(document["resource_profile"]["walltime_seconds"], 14400)
 
             document = self.fail_attempt(ledger, "out_of_memory", "gpsc7", "3")
             self.assertEqual(document["resource_profile"]["memory_gb"], 56)
             self.assertEqual(document["resource_profile"]["walltime_seconds"], 28800)
+
+    def test_oom_uses_observed_rss_to_skip_insufficient_tiers(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            document = self.fail_attempt(ledger, "out_of_memory", max_rss="13G")
+
+            self.assertEqual(document["resource_profile"]["memory_gb"], 28)
+            self.assertEqual(document["resource_profile"]["walltime_seconds"], 14400)
+
+    def test_timeout_increases_walltime_without_increasing_memory(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            ledger.begin_attempt("doc-1", "gpsc5", "1", "0", started_epoch=100)
+            document = ledger.complete_attempt(
+                "doc-1",
+                success=False,
+                state="TIMEOUT",
+                exit_code="0:0",
+                failure_cause="timeout",
+                ended_epoch=101,
+                allocation_terminal_confirmed=True,
+            )["document"]
+
+            self.assertEqual(document["resource_profile"]["memory_gb"], 7)
+            self.assertEqual(document["resource_profile"]["walltime_seconds"], 7200)
 
     def test_node_failures_have_an_extended_infrastructure_budget(self) -> None:
         with test_directory() as root:
