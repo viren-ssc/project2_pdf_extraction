@@ -16,12 +16,16 @@ from typing import Any
 
 SCHEMA_VERSION = "vision-service-session-1.0"
 PREFLIGHT_SCHEMA_VERSION = "chandra-streaming-preflight-1.1"
-SLOTS = tuple(range(4))
+SLOTS = tuple(range(8))
 SLOT_MODEL_KINDS = {
     0: "chandra",
     1: "chandra",
-    2: "granite",
-    3: "granite",
+    2: "chandra",
+    3: "chandra",
+    4: "granite",
+    5: "granite",
+    6: "granite",
+    7: "granite",
 }
 HEALTH_MAX_AGE_SECONDS = 60
 
@@ -132,7 +136,7 @@ def validate_detached_services(
 
 
 def validate_live_services(root: Path, now_epoch: int | None = None) -> list[dict[str, Any]]:
-    """Require four fresh, generation-matched services with no exit record."""
+    """Require eight fresh, generation-matched services with no exit record."""
 
     now_epoch = now_epoch or int(time.time())
     services = []
@@ -147,7 +151,7 @@ def validate_live_services(root: Path, now_epoch: int | None = None) -> list[dic
             raise ValueError(f"Vision service slot {slot} is not currently healthy")
         services.append(accepted)
     if len({item.get("gpu_uuid") for item in services}) != len(SLOTS):
-        raise ValueError("Vision services do not use four distinct GPUs")
+        raise ValueError("Vision services do not use eight distinct GPUs")
     if {
         int(item.get("slot", -1)): item.get("model_kind") for item in services
     } != SLOT_MODEL_KINDS:

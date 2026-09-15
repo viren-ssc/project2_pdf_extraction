@@ -156,10 +156,10 @@ Never use ground-truth text as extraction input. Preserve raw outputs before cle
 
 ## Large-scale active workflow
 
-The active workflow runs a 1,000-PDF experiment directly. It keeps four
-persistent A100 jobs: slots 0 and 1 run Chandra for page OCR, while slots 2 and
-3 run Granite Vision for chart, photograph, and map crops. The controller
-requires four healthy services on distinct GPUs and seals their identities into
+The active workflow runs a 1,000-PDF experiment directly. It keeps eight
+persistent A100 jobs: slots 0 through 3 run Chandra for page OCR, while slots 4
+through 7 run Granite Vision for chart, photograph, and map crops. The controller
+requires eight healthy services on distinct GPUs and seals their identities into
 the queue binding before document work can use them.
 
 ```bash

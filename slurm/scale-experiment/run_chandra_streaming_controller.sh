@@ -155,7 +155,7 @@ validate_service_jobs() {
         [[ "$state" == "RUNNING" ]] || return 1
         running=$((running + 1))
     done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
-    (( running == 4 ))
+    (( running == 8 ))
 }
 wait_for_services() {
     local deadline service_status
@@ -165,7 +165,7 @@ wait_for_services() {
            timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
                python3 "$session_tool" verify-live \
                --root "$SERVICE_SESSION_ROOT" 2>/dev/null; then
-            echo "All four vision services are running and healthy."
+            echo "All eight vision services are running and healthy."
             return 0
         fi
         if service_failure; then
@@ -536,12 +536,12 @@ PY
 service_tag="$(printf '%s' "$RUN_FAMILY" | sha256sum | cut -c1-12)"
 printf 'stage\tcluster\tjob_name\tstatus\tjob_id\n' > "$SERVICE_RESERVATIONS"
 
-service_model_kinds=(chandra chandra granite granite)
-for slot in 0 1 2 3
+service_model_kinds=(chandra chandra chandra chandra granite granite granite granite)
+for slot in 0 1 2 3 4 5 6 7
 do
     service_model_kind="${service_model_kinds[$slot]}"
     service_export="PROJECT_ROOT=$PROJECT_ROOT,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,SERVICE_SLOT=$slot,SERVICE_MODEL_KIND=$service_model_kind,PROJECT_COMMIT=$project_commit,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,HOME=$HOME,PATH=$PATH"
-    service_job_name="p2-${service_tag}-${service_model_kind}"
+    service_job_name="p2-${service_tag}-${service_model_kind}-${slot}"
     printf 'vision_service\tgpsc7\t%s\tsubmitting\t-\n' \
         "$service_job_name" >> "$SERVICE_RESERVATIONS"
     job="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \

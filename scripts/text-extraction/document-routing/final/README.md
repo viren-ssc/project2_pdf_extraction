@@ -73,10 +73,10 @@ scripts/text-extraction/document-routing/final/pipeline.py
 
 The maintained scale entry point is
 `slurm/scale-experiment/submit_chandra_streaming_pipeline.sh`. It submits a
-CPU-only controller plus two Chandra A100 services and two Granite A100 services
+CPU-only controller plus four Chandra A100 services and four Granite A100 services
 on gpsc7. Chandra handles page OCR, while Granite handles chart, photograph, and
 map crops. Each allocated service loads its model once and attaches directly to
-the 1,000-PDF queue after the controller validates all four service identities.
+the 1,000-PDF queue after the controller validates all eight service identities.
 Historical
 Granite and reserved-allocation scripts remain in the repository for result
 comparison, but are not launched by this entry point.
@@ -2149,7 +2149,7 @@ CPU_MEMORY=7G \
 bash slurm/scale-experiment/submit_multicluster_experiment.sh
 ```
 
-The four persistent A100 service jobs use two Chandra workers and two Granite
+The eight persistent A100 service jobs use four Chandra workers and four Granite
 workers. Corpora larger than the site's maximum SLURM array size must be split
 into separate immutable manifests and run families. The exact request is stored in
 `resource_configuration.json` and copied into `multicluster_summary.json`.

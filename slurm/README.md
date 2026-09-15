@@ -90,7 +90,7 @@ printf '%s\n' "$INVALID_PDF_NAME" \
   >> "$MANIFEST_ROOT/picture_scale_100_v2_records.txt"
 ```
 
-The active submission path starts two persistent Chandra A100 services and two
+The active submission path starts four persistent Chandra A100 services and four
 persistent Granite Vision A100 services, then submits the 1,000-PDF workload
 directly. CPU array concurrency defaults to unlimited eligibility on each of
 the four clusters, while SLURM account, QOS, and hardware limits still control

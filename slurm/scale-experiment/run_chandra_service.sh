@@ -22,11 +22,11 @@ for name in PROJECT_ROOT SERVICE_SESSION_ROOT SERVICE_SLOT SERVICE_MODEL_KIND \
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
 done
-[[ "$SERVICE_SLOT" =~ ^[0-3]$ ]] || { echo "SERVICE_SLOT must be from 0 to 3" >&2; exit 2; }
+[[ "$SERVICE_SLOT" =~ ^[0-7]$ ]] || { echo "SERVICE_SLOT must be from 0 to 7" >&2; exit 2; }
 
 source "$HOME/shared_cache_env.sh"
 expected_model_kind="chandra"
-(( SERVICE_SLOT >= 2 )) && expected_model_kind="granite"
+(( SERVICE_SLOT >= 4 )) && expected_model_kind="granite"
 [[ "$SERVICE_MODEL_KIND" == "$expected_model_kind" ]] || {
     echo "Service slot $SERVICE_SLOT requires model kind $expected_model_kind" >&2
     exit 2

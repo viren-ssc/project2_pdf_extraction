@@ -44,7 +44,7 @@ def test_directory():
 
 
 class ChandraStreamingLaunchTests(unittest.TestCase):
-    def test_session_records_two_services_for_each_model(self) -> None:
+    def test_session_records_four_services_for_each_model(self) -> None:
         with test_directory() as root:
             SESSION.initialize(root, "chandra-id", "granite-id", "commit")
             session = json.loads((root / "session.json").read_text())
@@ -54,7 +54,10 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             )
             self.assertEqual(
                 [item["model_kind"] for item in session["slots"]],
-                ["chandra", "chandra", "granite", "granite"],
+                [
+                    "chandra", "chandra", "chandra", "chandra",
+                    "granite", "granite", "granite", "granite",
+                ],
             )
 
     def test_preflight_accepts_granite_picture_artifacts(self) -> None:
@@ -155,10 +158,10 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                 + [{"status": "failed"} for _ in range(5)],
             )
 
-    def test_four_scalar_services_and_no_parent_gpu_allocation(self) -> None:
+    def test_eight_scalar_services_and_no_parent_gpu_allocation(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
-        self.assertIn("for slot in 0 1 2 3", controller)
+        self.assertIn("for slot in 0 1 2 3 4 5 6 7", controller)
         self.assertNotIn("--array", service)
         self.assertIn("#SBATCH --partition=gpu_a100", service)
         self.assertIn("#SBATCH --gres=gpu:1", service)
@@ -169,15 +172,23 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertNotIn("#SBATCH --no-requeue", service)
         self.assertIn('root = Path(sys.argv[1]) / "accepted"', service)
         self.assertIn("print(max(generations, default=0))", service)
-        self.assertEqual(SESSION.SLOTS, (0, 1, 2, 3))
+        self.assertEqual(SESSION.SLOTS, tuple(range(8)))
         self.assertEqual(
             SESSION.SLOT_MODEL_KINDS,
-            {0: "chandra", 1: "chandra", 2: "granite", 3: "granite"},
+            {
+                0: "chandra", 1: "chandra", 2: "chandra", 3: "chandra",
+                4: "granite", 5: "granite", 6: "granite", 7: "granite",
+            },
         )
         self.assertIn(
-            "service_model_kinds=(chandra chandra granite granite)", controller
+            "service_model_kinds=(chandra chandra chandra chandra "
+            "granite granite granite granite)", controller
         )
         self.assertIn("SERVICE_MODEL_KIND=$service_model_kind", controller)
+        self.assertIn(
+            'service_job_name="p2-${service_tag}-${service_model_kind}-${slot}"',
+            controller,
+        )
         self.assertIn('port="$(select_service_port)"', service)
         self.assertNotIn("port=$((8000 + SERVICE_SLOT))", service)
         self.assertIn('"SLURM_JOB_ID"', service)
@@ -207,7 +218,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('"chandra_max_num_batched_tokens": 4096', submitter)
         self.assertIn('"chandra_multimodal_pixel_bounds"', submitter)
         self.assertIn(
-            "vision_services\\tgpsc7\\ta100\\texternal\\t4", coordinator
+            "vision_services\\tgpsc7\\ta100\\texternal\\t8", coordinator
         )
         self.assertNotIn(
             "chandra_services\\tgpsc7\\ta100\\texternal\\t4", coordinator
@@ -274,7 +285,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             controller.index("wait_for_services\n"),
             controller.index("submit_phase scale"),
         )
-        self.assertIn("All four vision services are running and healthy", controller)
+        self.assertIn("All eight vision services are running and healthy", controller)
         self.assertIn("service_submission_reservations.tsv", controller)
         service_reservation = "printf 'vision_service\\tgpsc7\\t%s\\tsubmitting\\t-\\n'"
         self.assertLess(
@@ -540,11 +551,11 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         ).read_text()
         self.assertIn('expected_model_kind="chandra"', service)
         self.assertIn(
-            '[[ "$SERVICE_SLOT" =~ ^[0-3]$ ]]',
+            '[[ "$SERVICE_SLOT" =~ ^[0-7]$ ]]',
             service,
         )
         self.assertIn(
-            '(( SERVICE_SLOT >= 2 )) && expected_model_kind="granite"',
+            '(( SERVICE_SLOT >= 4 )) && expected_model_kind="granite"',
             service,
         )
         self.assertIn('GRANITE_PYTHON', service)
@@ -844,8 +855,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                     root / "health" / f"slot-{slot}.json", health
                 )
 
-            self.assertEqual(len(SESSION.validate_live_services(root, 120)), 4)
-            granite_path = root / "accepted" / "slot-3-generation-0001.json"
+            self.assertEqual(len(SESSION.validate_live_services(root, 120)), 8)
+            granite_path = root / "accepted" / "slot-7-generation-0001.json"
             granite = SESSION.read_object(granite_path)
             granite["model_id"] = "wrong-granite-id"
             SESSION.write_atomic(granite_path, granite)

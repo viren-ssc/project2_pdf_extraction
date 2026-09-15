@@ -274,9 +274,9 @@ def create_artifact(
         for item in services
     }
     if len(services) != len(SLOTS) or len(identities) != len(SLOTS):
-        raise ValueError("Preflight requires four distinct validated services")
+        raise ValueError("Preflight requires eight distinct validated services")
     if len({item.get("gpu_uuid") for item in services}) != len(SLOTS):
-        raise ValueError("Preflight requires four distinct GPU UUIDs")
+        raise ValueError("Preflight requires eight distinct GPU UUIDs")
     accepted_models = {
         str(item.get("model_kind")): str(item.get("model_id"))
         for item in services
@@ -376,7 +376,7 @@ def verify_artifact(
     if not {"chart", "photograph", "chandra_ocr"}.issubset(task_types):
         raise ValueError("Preflight artifact lacks a vision task type")
     if len(set(value.get("service_identities", []))) != len(SLOTS):
-        raise ValueError("Preflight artifact lacks four service identities")
+        raise ValueError("Preflight artifact lacks eight service identities")
     services = validate_live_services(service_session_root)
     current_identities = {
         f"{item.get('job_id')}:{item.get('slot')}:{item.get('generation')}"

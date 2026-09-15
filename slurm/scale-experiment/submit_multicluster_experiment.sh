@@ -445,7 +445,7 @@ configuration = {
         "rebalancing_min_dwell_seconds": int("$REBALANCE_MIN_DWELL_SECONDS"),
         "granite_model_id": "$GRANITE_MODEL_ID",
         "chandra_model_id": "$CHANDRA_MODEL_ID",
-        "service_layout": {"slot_0": "chandra", "slot_1": "chandra", "slot_2": "granite", "slot_3": "granite"},
+        "service_layout": {"slot_0": "chandra", "slot_1": "chandra", "slot_2": "chandra", "slot_3": "chandra", "slot_4": "granite", "slot_5": "granite", "slot_6": "granite", "slot_7": "granite"},
         "max_num_seqs": {"chandra": 2, "granite": 2},
         "max_model_length": {"chandra": 18000, "granite": 16384},
         "chandra_max_num_batched_tokens": 4096,

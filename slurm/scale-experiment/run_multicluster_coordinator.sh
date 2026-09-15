@@ -467,7 +467,7 @@ fi
 if (( EXTERNAL_CHANDRA_SERVICES == 1 )); then
     SERVICE_SESSION_ROOT="${SERVICE_SESSION_ROOT:?SERVICE_SESSION_ROOT was not supplied}"
     GPU_POOL_SUBMISSIONS=1
-    printf 'vision_services\tgpsc7\ta100\texternal\t4\t%s\tsuccess\t\n' \
+    printf 'vision_services\tgpsc7\ta100\texternal\t8\t%s\tsuccess\t\n' \
         "$(date +%s)" >> "$GPU_SUBMISSION_REPORT"
 fi
 chmod 0600 "$GPU_SUBMISSION_REPORT"
