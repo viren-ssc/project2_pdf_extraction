@@ -39,6 +39,8 @@ SIGNAL_CLEANUP_DEADLINE=0
 ACTIVE_COMMAND_TIMEOUT_SECONDS=60
 SCHEDULER_QUERY_ATTEMPTS=5
 SCHEDULER_QUERY_RETRY_SECONDS=5
+SERVICE_STARTUP_TIMEOUT_SECONDS=3600
+SERVICE_STARTUP_POLL_SECONDS=10
 SERVICE_RESERVATIONS="$SERVICE_SESSION_ROOT/service_submission_reservations.tsv"
 ACTIVE_SUBMITTER_PID=""
 
@@ -154,6 +156,32 @@ validate_service_jobs() {
         running=$((running + 1))
     done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
     (( running == 4 ))
+}
+wait_for_services() {
+    local deadline service_status
+    deadline=$(($(date +%s) + SERVICE_STARTUP_TIMEOUT_SECONDS))
+    while (( $(date +%s) < deadline )); do
+        if validate_service_jobs && \
+           timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+               python3 "$session_tool" verify-live \
+               --root "$SERVICE_SESSION_ROOT" 2>/dev/null; then
+            echo "All four vision services are running and healthy."
+            return 0
+        fi
+        if service_failure; then
+            echo "A vision service terminated during startup." >&2
+            return 1
+        else
+            service_status=$?
+            if (( service_status == 2 )); then
+                echo "Vision service accounting query failed during startup." >&2
+                return 1
+            fi
+        fi
+        sleep "$SERVICE_STARTUP_POLL_SECONDS"
+    done
+    echo "Vision services did not become healthy within ${SERVICE_STARTUP_TIMEOUT_SECONDS} seconds." >&2
+    return 1
 }
 service_failure() {
     local slot job live_state state
@@ -531,6 +559,8 @@ do
     printf 'vision_service\tgpsc7\t%s\taccepted\t%s\n' \
         "$service_job_name" "$job" >> "$SERVICE_RESERVATIONS"
 done
+
+wait_for_services
 
 submit_phase() {
     local phase="$1" list="$2" pdf_root="$3" size="$4" generation="$5"

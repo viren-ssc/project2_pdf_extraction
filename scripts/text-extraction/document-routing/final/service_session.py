@@ -285,6 +285,8 @@ def parse_args() -> argparse.Namespace:
     verify_fence.add_argument("--root", type=Path, required=True)
     verify_detached = commands.add_parser("verify-preflight-detached")
     verify_detached.add_argument("--root", type=Path, required=True)
+    verify_live = commands.add_parser("verify-live")
+    verify_live.add_argument("--root", type=Path, required=True)
     for command in ("accept", "detach", "exit", "fence"):
         child = commands.add_parser(command)
         child.add_argument("--root", type=Path, required=True)
@@ -312,6 +314,8 @@ def main() -> None:
         validate_scale_fence(args.root)
     elif args.command == "verify-preflight-detached":
         validate_preflight_detached(args.root)
+    elif args.command == "verify-live":
+        validate_live_services(args.root)
     else:
         category = {
             "accept": "accepted",

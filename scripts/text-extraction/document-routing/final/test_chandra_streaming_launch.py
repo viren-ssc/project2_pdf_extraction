@@ -267,6 +267,14 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('squeue -h -M gpsc7 -j "$job"', controller)
         self.assertIn('python3 "$session_tool" init', controller)
         self.assertIn('sbatch --parsable --clusters=gpsc7', controller)
+        self.assertIn("SERVICE_STARTUP_TIMEOUT_SECONDS=3600", controller)
+        self.assertIn("wait_for_services()", controller)
+        self.assertIn('python3 "$session_tool" verify-live', controller)
+        self.assertLess(
+            controller.index("wait_for_services\n"),
+            controller.index("submit_phase scale"),
+        )
+        self.assertIn("All four vision services are running and healthy", controller)
         self.assertIn("service_submission_reservations.tsv", controller)
         service_reservation = "printf 'vision_service\\tgpsc7\\t%s\\tsubmitting\\t-\\n'"
         self.assertLess(
