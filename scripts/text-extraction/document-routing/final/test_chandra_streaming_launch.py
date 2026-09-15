@@ -564,6 +564,12 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('"Invalid job id specified"', block)
         self.assertIn('queue_output=""', block)
         self.assertLess(block.index('queue_output=""'), block.index('sacct -M "$cluster"'))
+        timeout_start = block.index(
+            '--reason "slurm_accounting_settlement_timeout"'
+        )
+        timeout_end = block.index("continue", timeout_start)
+        timeout_block = block[timeout_start:timeout_end]
+        self.assertNotIn("PARTIAL_REPORT=1", timeout_block)
         settlement = coordinator[
             coordinator.index("settle_recorded_jobs()") :
             coordinator.index("write_summary()")

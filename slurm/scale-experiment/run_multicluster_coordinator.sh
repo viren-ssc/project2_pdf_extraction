@@ -600,7 +600,9 @@ PY
                 --reason "slurm_accounting_settlement_timeout" > /dev/null
             printf '%s\n' "$now_epoch" > "${settled_marker}.tmp.${SLURM_JOB_ID}"
             mv -- "${settled_marker}.tmp.${SLURM_JOB_ID}" "$settled_marker"
-            PARTIAL_REPORT=1
+            # Queue terminal records are authoritative for completed
+            # finalization. Preserve the SLURM accounting timeout in the
+            # submission record without rejecting an otherwise complete run.
             continue
         fi
         python3 "$FINALIZATION_QUEUE_SCRIPT" release-submission \
