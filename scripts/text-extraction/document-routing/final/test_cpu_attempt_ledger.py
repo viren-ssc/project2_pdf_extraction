@@ -132,6 +132,25 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             self.assertEqual(document["resource_profile"]["memory_gb"], 28)
             self.assertEqual(document["resource_profile"]["walltime_seconds"], 14400)
 
+            document = self.fail_attempt(ledger, "out_of_memory", "gpsc7", "3")
+            self.assertEqual(document["resource_profile"]["memory_gb"], 56)
+            self.assertEqual(document["resource_profile"]["walltime_seconds"], 28800)
+
+    def test_node_failures_have_an_extended_infrastructure_budget(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, max_attempts=8)
+            for attempt in range(1, 4):
+                document = self.fail_attempt(
+                    ledger,
+                    "node_failure",
+                    f"gpsc{4 + attempt}",
+                    str(attempt),
+                )
+
+            self.assertEqual(document["status"], "retry_pending")
+            self.assertFalse(document["terminal"])
+            self.assertEqual(document["resource_profile"]["memory_gb"], 7)
+
     def test_environment_failure_requires_preflight_and_three_clusters(self) -> None:
         with test_directory() as root:
             ledger = self.make_ledger(root)

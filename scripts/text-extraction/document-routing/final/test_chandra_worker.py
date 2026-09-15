@@ -341,6 +341,42 @@ class ChandraWorkerTests(unittest.TestCase):
             self.assertFalse(result["retryable"])
             self.assertFalse(result["output_validation"]["nontruncated"])
 
+    def test_readable_form_text_survives_missing_field_structure(self) -> None:
+        with test_directory() as run:
+            task = self.make_task(run)
+            task["routing_reasons"] = ["scanned_or_flattened_form"]
+            with mock.patch.object(
+                WORKER, "load_packaged_ocr_layout_prompt", return_value="prompt"
+            ), mock.patch.object(
+                WORKER,
+                "prepare_image",
+                return_value=(b"png", {"input_width": 1, "input_height": 1}),
+            ), mock.patch.dict(
+                sys.modules,
+                {"chandra.output": types.SimpleNamespace(parse_markdown=lambda value: value)},
+            ):
+                result = WORKER.process_task(
+                    task,
+                    {run},
+                    endpoint="http://localhost/v1/chat/completions",
+                    model_id="chandra",
+                    sender=lambda *args: {
+                        "choices": [{
+                            "message": {"content": "Readable unstructured form text"},
+                            "finish_reason": "stop",
+                        }]
+                    },
+                    max_attempts=1,
+                )
+
+            self.assertEqual(result["status"], "success")
+            self.assertEqual(result["output_quality"], "partial")
+            self.assertFalse(result["output_validation"]["form_structure_detected"])
+            self.assertEqual(
+                result["output_warnings"][0]["code"],
+                "form_structure_not_detected",
+            )
+
     def test_transport_failure_remains_retryable_for_queue_owner(self) -> None:
         with test_directory() as run:
             task = self.make_task(run)

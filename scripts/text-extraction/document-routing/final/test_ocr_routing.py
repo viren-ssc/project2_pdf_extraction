@@ -359,6 +359,63 @@ class OcrRoutingTests(unittest.TestCase):
 
         self.assertTrue(raised.exception.retryable)
 
+    def test_readable_truncated_generation_can_be_retained(self) -> None:
+        PIPELINE.validate_service_generation(
+            "The photograph shows a government building.",
+            {"finish_reason": "length"},
+            allow_truncated=True,
+        )
+
+    def test_chart_summary_survives_malformed_csv(self) -> None:
+        with test_directory() as run:
+            output = run / "charts" / "page_001_picture_01"
+            task = {
+                "task_type": "chart",
+                "source_run_folder": str(run),
+                "page_number": 1,
+                "picture_number": 1,
+                "classification": "chart",
+                "image": str(run / "assets" / "chart.png"),
+                "output_folder": str(output),
+                "expected_output_language": "en",
+                "language_detection": {
+                    "language": "en", "confidence": 1.0, "source": "test"
+                },
+            }
+            responses = iter((
+                "not valid chart data",
+                "The chart visibly compares two categories.",
+            ))
+
+            def request(*args: object) -> tuple[str, dict[str, object]]:
+                return next(responses), {
+                    "finish_reason": "stop",
+                    "prompt_version": "test",
+                }
+
+            with mock.patch.object(
+                PIPELINE,
+                "granite_service_request_record",
+                side_effect=request,
+            ):
+                metadata = PIPELINE.process_granite_endpoint_task(
+                    task,
+                    run / "picture_tasks.jsonl",
+                    "auto",
+                    task["language_detection"],
+                    "http://localhost/v1/chat/completions",
+                    "granite",
+                )
+
+            self.assertEqual(metadata["status"], "success")
+            self.assertEqual(metadata["output_quality"], "partial")
+            self.assertEqual(
+                metadata["output_warnings"][0]["code"], "chart_csv_rejected"
+            )
+            self.assertTrue((output / "chart_summary.txt").is_file())
+            self.assertTrue((output / "raw_chart_data.txt").is_file())
+            self.assertFalse((output / "chart_data.csv").exists())
+
     def test_endpoint_retries_truncated_generation_with_larger_budget(self) -> None:
         with test_directory() as run:
             output = run / "charts" / "page_001_picture_01"

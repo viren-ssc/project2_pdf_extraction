@@ -1184,10 +1184,18 @@ class RetryableVisionOutputError(ValueError):
     retryable = True
 
 
-def validate_service_generation(response: str, request: dict[str, Any]) -> None:
+def validate_service_generation(
+    response: str,
+    request: dict[str, Any],
+    *,
+    allow_truncated: bool = False,
+) -> None:
     """Reject truncated and pathological service responses."""
 
-    if request.get("finish_reason") not in {"stop", "eos_token"}:
+    if (
+        request.get("finish_reason") not in {"stop", "eos_token"}
+        and not allow_truncated
+    ):
         raise RetryableVisionOutputError(
             "Vision service generation may be truncated: "
             f"{request.get('finish_reason') or 'unknown'}"
@@ -3698,6 +3706,7 @@ def process_granite_endpoint_task(
     )
     started = time.perf_counter()
     model_requests: list[dict[str, Any]] = []
+    output_warnings: list[dict[str, str]] = []
 
     summary_attempts: list[str] = []
 
@@ -3753,7 +3762,20 @@ def process_granite_endpoint_task(
                     expanded_prompt,
                 )
                 model_requests.append(request_record)
-            validate_service_generation(content, request_record)
+            finish_reason = str(request_record.get("finish_reason") or "unknown")
+            if finish_reason == "length":
+                # The expanded request already used the larger token budget. A
+                # readable final response is useful even when the server again
+                # reaches that bound, so publish it with explicit uncertainty.
+                validate_service_generation(
+                    content, request_record, allow_truncated=True
+                )
+                output_warnings.append({
+                    "code": "truncated_generation_accepted",
+                    "detail": f"finish_reason={finish_reason}",
+                })
+            else:
+                validate_service_generation(content, request_record)
             return content
         except Exception as error:
             error_text = f"{type(error).__name__}: {error}"
@@ -3774,26 +3796,36 @@ def process_granite_endpoint_task(
     if task["task_type"] == "chart":
         csv_prompt, summary_prompt = chart_prompts(language)
         raw_chart_data = request(csv_prompt)
-        chart_data = postprocess(
-            lambda: localize_generic_csv_headers(
+        chart_data = ""
+        try:
+            chart_data = localize_generic_csv_headers(
                 normalize_chart_csv(
                     strip_markdown_code_fence(raw_chart_data) or ""
                 ),
                 language,
             )
-        )
+        except ValueError as error:
+            output_warnings.append({
+                "code": "chart_csv_rejected",
+                "detail": str(error),
+            })
+            postprocess(lambda: write_text_secure(
+                destination / "raw_chart_data.txt",
+                raw_chart_data.strip() + "\n",
+            ))
         summary = request(summary_prompt)
         retain_raw_summary(summary)
-        postprocess(
-            lambda: write_text_secure(
-                destination / "chart_data.csv", chart_data + "\n"
+        if chart_data:
+            postprocess(
+                lambda: write_text_secure(
+                    destination / "chart_data.csv", chart_data + "\n"
+                )
             )
-        )
-        postprocess(
-            lambda: write_text_secure(
-                destination / "chart_data.txt", chart_data + "\n"
+            postprocess(
+                lambda: write_text_secure(
+                    destination / "chart_data.txt", chart_data + "\n"
+                )
             )
-        )
         summary_name = "chart_summary.txt"
         prompts = {"chart_csv": csv_prompt, "chart_summary": summary_prompt}
     else:
@@ -3862,6 +3894,8 @@ def process_granite_endpoint_task(
             if published_summary else "none"
         ),
         "model_requests": model_requests,
+        "output_quality": "partial" if output_warnings else "complete",
+        "output_warnings": output_warnings,
         "prompt_version": GRANITE_PROMPT_VERSION,
         "prompt_versions": sorted({
             str(prompt["prompt_version"])

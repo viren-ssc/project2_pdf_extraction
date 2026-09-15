@@ -427,6 +427,7 @@ def process_task(
     parsed_markdown = ""
     layout_blocks: list[dict[str, Any]] = []
     equations: list[dict[str, Any]] = []
+    output_warnings: list[dict[str, str]] = []
     for attempt_number in range(1, max_attempts + 1):
         attempt_started = time.perf_counter()
         request_started_epoch = int(time.time() * 1000) / 1000
@@ -466,7 +467,12 @@ def process_task(
                 "scanned_or_flattened_form" in task.get("routing_reasons", [])
                 and not form_structure_detected(parsed_markdown)
             ):
-                raise ValueError("Chandra form output has no field structure")
+                output_warnings.append({
+                    "code": "form_structure_not_detected",
+                    "detail": (
+                        "Readable OCR was preserved without inferred form fields"
+                    ),
+                })
             repeated = repetition_detected(parsed_markdown)
             attempts.append({
                 "attempt": attempt_number,
@@ -530,6 +536,11 @@ def process_task(
             "nonempty": bool(parsed_markdown) and status == "success",
             "nonrepetitive": status == "success",
             "nontruncated": status == "success",
+            "form_structure_detected": (
+                form_structure_detected(parsed_markdown)
+                if status == "success"
+                else False
+            ),
             "formula_hint_count": len(task["formula_region_hints"]),
             "formula_expected": (
                 task["route_class"] == "formula_page"
@@ -559,6 +570,8 @@ def process_task(
                 else "not_detected"
             ) if status == "success" else "processing_failed",
         },
+        "output_quality": "partial" if output_warnings else "complete",
+        "output_warnings": output_warnings,
         "attempts": attempts,
         "retryable": retryable if status == "failed" else False,
         "runtime_seconds": round(time.perf_counter() - started, 4),
