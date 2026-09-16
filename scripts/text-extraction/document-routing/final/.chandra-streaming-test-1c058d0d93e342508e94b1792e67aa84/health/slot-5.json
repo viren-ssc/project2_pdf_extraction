@@ -1,0 +1,8 @@
+{
+  "service_generation": 1,
+  "sampled_epoch": 100,
+  "vllm_metrics_ok": true,
+  "port": 20005,
+  "server_pid": 205,
+  "model_kind": "granite"
+}

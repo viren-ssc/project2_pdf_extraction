@@ -95,10 +95,20 @@ echo "Output folder: $OUTPUT_FOLDER"
 cp -- "$PDF_PATH" "$OUTPUT_FOLDER/source.pdf"
 
 # PyMuPDF lives in canai-rag.
-"$RAG_PYTHON" "$PIPELINE_SCRIPT" inspect \
-    --pdf "$PDF_PATH" \
-    --output-folder "$OUTPUT_FOLDER" \
+INSPECT_COMMAND=(
+    "$RAG_PYTHON"
+    "$PIPELINE_SCRIPT"
+    inspect
+    --pdf "$PDF_PATH"
+    --output-folder "$OUTPUT_FOLDER"
     --trusted-output-root "$OUTPUT_ROOT"
+)
+
+if [[ -n "${PAGE_CHECKPOINT_ROOT:-}" ]]; then
+    INSPECT_COMMAND+=(--page-checkpoint-root "$PAGE_CHECKPOINT_ROOT")
+fi
+
+"${INSPECT_COMMAND[@]}"
 
 EXTRACT_COMMAND=(
     "$DOCLING_PYTHON"
@@ -112,5 +122,13 @@ EXTRACT_COMMAND=(
     --chandra-routing-mode "${CHANDRA_ROUTING_MODE:-shadow}"
     --docling-timeout-seconds "${DOCLING_TIMEOUT_SECONDS:-600}"
 )
+
+if [[ -n "${PAGE_CHECKPOINT_ROOT:-}" ]]; then
+    EXTRACT_COMMAND+=(
+        --page-checkpoint-root "$PAGE_CHECKPOINT_ROOT"
+        --page-checkpoint-schema-version
+        "${PAGE_CHECKPOINT_SCHEMA_VERSION:-page-checkpoint-1.0}"
+    )
+fi
 
 "${EXTRACT_COMMAND[@]}"

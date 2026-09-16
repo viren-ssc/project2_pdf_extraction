@@ -1595,6 +1595,7 @@ OUTPUT_FOLDER="$OUTPUT_ROOT/$RUN_NAME"
 RAG_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python"
 DOCLING_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
 GRANITE_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-granite-v100/bin/python"
+CHECKPOINT_ROOT="$OUTPUT_ROOT/page-checkpoints"
 
 rm -rf "$OUTPUT_FOLDER"
 mkdir -p "$OUTPUT_FOLDER"
@@ -1607,7 +1608,8 @@ cp -- "$PDF" "$OUTPUT_FOLDER/source.pdf"
 "$RAG_PYTHON" "$PIPELINE" inspect \
   --pdf "$PDF" \
   --output-folder "$OUTPUT_FOLDER" \
-  --trusted-output-root "$OUTPUT_ROOT"
+  --trusted-output-root "$OUTPUT_ROOT" \
+  --page-checkpoint-root "$CHECKPOINT_ROOT"
 ```
 
 ### Stage 2: extract
@@ -1618,8 +1620,22 @@ cp -- "$PDF" "$OUTPUT_FOLDER/source.pdf"
   --output-folder "$OUTPUT_FOLDER" \
   --trusted-output-root "$OUTPUT_ROOT" \
   --inspection-json "$OUTPUT_FOLDER/pymupdf_inspection.json" \
-  --languages eng fra
+  --languages eng fra \
+  --page-checkpoint-root "$CHECKPOINT_ROOT"
 ```
+
+The scale runner sets `CHECKPOINT_ROOT` to the experiment's durable
+`page-checkpoints` folder. A retry first validates the source hash, extraction
+configuration, schema version, and every artifact hash. It then reuses valid
+one-page generations without changing their files or modification times. A
+partial or invalid generation remains available for diagnosis, but is never
+used as input. PyMuPDF inspection outputs use the same durable root and are
+also reused when their source and configuration still match.
+
+After all pages are available, the pipeline merges them in source order and
+writes `page_checkpoint_summary.json`. This records how many pages were reused
+and reprocessed. The experiment status includes the aggregate counts under
+`cpu.page_checkpointing`.
 
 ### Stage 3: charts
 

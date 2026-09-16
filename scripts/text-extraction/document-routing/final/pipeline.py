@@ -1349,6 +1349,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=20,
         help="Pages below this non-space character count are scan candidates.",
     )
+    inspect_parser.add_argument(
+        "--page-checkpoint-root",
+        type=Path,
+        help="Durable root used to reuse a valid PyMuPDF inspection.",
+    )
 
     extract_parser = subparsers.add_parser(
         "extract",
@@ -1391,6 +1396,15 @@ def build_parser() -> argparse.ArgumentParser:
             "Versioned OCR routing policy JSON. The bundled shadow policy is "
             "used when this option is omitted."
         ),
+    )
+    extract_parser.add_argument(
+        "--page-checkpoint-root",
+        type=Path,
+        help="Durable root for one-page extraction checkpoints.",
+    )
+    extract_parser.add_argument(
+        "--page-checkpoint-schema-version",
+        default="page-checkpoint-1.0",
     )
     extract_parser.add_argument(
         "--docling-timeout-seconds", type=int, default=600,
@@ -1526,6 +1540,22 @@ def run_inspection(args: argparse.Namespace) -> None:
     )
     require_files(pdf_path)
 
+    checkpoint_configuration = {
+        "pipeline_version": PIPELINE_VERSION,
+        "native_text_threshold": args.native_text_threshold,
+    }
+    if args.page_checkpoint_root is not None:
+        from page_checkpoints import restore_inspection_checkpoint
+
+        if restore_inspection_checkpoint(
+            args.page_checkpoint_root,
+            pdf_path,
+            output_folder,
+            checkpoint_configuration,
+        ):
+            print("Reused valid PyMuPDF inspection checkpoint.")
+            return
+
     native_text_folder = output_folder / "pages" / "native-text"
     forms_folder = output_folder / "forms"
     native_text_folder.mkdir(parents=True, exist_ok=True)
@@ -1625,6 +1655,15 @@ def run_inspection(args: argparse.Namespace) -> None:
 
     write_json(output_folder / "pymupdf_inspection.json", result)
     write_json(forms_folder / "native_widgets.json", all_widgets)
+    if args.page_checkpoint_root is not None:
+        from page_checkpoints import commit_inspection_checkpoint
+
+        commit_inspection_checkpoint(
+            args.page_checkpoint_root,
+            pdf_path,
+            output_folder,
+            checkpoint_configuration,
+        )
 
     print("PyMuPDF inspection completed.")
     print(f"Pages: {len(pages)}")
@@ -2091,6 +2130,7 @@ def run_docling_extraction(
     handwriting_pages: set[int] | None = None,
     routing_policy_path: Path | None = None,
     docling_timeout_seconds: int = 600,
+    page_range: tuple[int, int] | None = None,
 ) -> None:
     """Run Docling, save extracted assets, and create the routing manifest."""
 
@@ -2186,7 +2226,10 @@ def run_docling_extraction(
     )
 
     start_time = time.perf_counter()
-    conversion_result = converter.convert(pdf_path)
+    conversion_arguments: dict[str, Any] = {}
+    if page_range is not None:
+        conversion_arguments["page_range"] = page_range
+    conversion_result = converter.convert(pdf_path, **conversion_arguments)
     document = conversion_result.document
     docling_runtime = time.perf_counter() - start_time
 
@@ -2394,7 +2437,20 @@ def run_docling_extraction(
     chandra_tasks: list[dict[str, Any]] = []
     page_markdown_parts: list[str] = []
 
-    for page_number in range(1, document.num_pages() + 1):
+    if page_range is None:
+        processed_page_numbers = list(range(1, document.num_pages() + 1))
+    else:
+        processed_page_numbers = [page_range[0]]
+        if page_range[0] != page_range[1]:
+            raise ValueError("Checkpoint extraction accepts one-page ranges only")
+        available_pages = {int(value) for value in document.pages}
+        if page_range[0] not in available_pages:
+            raise RuntimeError(
+                "Docling did not preserve the requested source page number: "
+                f"requested={page_range[0]} available={sorted(available_pages)}"
+            )
+
+    for page_number in processed_page_numbers:
         inspection_page = inspection_pages.get(page_number, {})
         is_scanned = bool(
             inspection_page.get("is_scanned_candidate", False)
@@ -2838,7 +2894,8 @@ def run_docling_extraction(
             "inspection_runtime_seconds", 0.0
         ),
         "docling_runtime_seconds": round(docling_runtime, 4),
-        "page_count": document.num_pages(),
+        "page_count": len(processed_page_numbers),
+        "source_page_numbers": processed_page_numbers,
         "table_count": len(document.tables),
         "picture_count": len(document.pictures),
         "chart_task_count": sum(
@@ -2909,7 +2966,7 @@ def run_docling_extraction(
     )
 
     print("Docling extraction completed.")
-    print(f"Pages: {document.num_pages()}")
+    print(f"Pages: {len(processed_page_numbers)}")
     print(f"Tables: {len(document.tables)}")
     print(f"Pictures: {len(document.pictures)}")
     print(
@@ -3327,20 +3384,152 @@ def run_extraction(args: argparse.Namespace) -> None:
     )
     inspection_path = args.inspection_json.expanduser().resolve()
 
-    run_docling_extraction(
-        pdf_path=pdf_path,
-        output_folder=output_folder,
-        inspection_path=inspection_path,
-        languages=args.languages,
-        chandra_routing_mode=args.chandra_routing_mode,
-        force_chandra_pages=set(args.force_chandra_pages),
-        handwriting_pages=set(args.handwriting_pages),
-        routing_policy_path=args.routing_policy,
-        docling_timeout_seconds=args.docling_timeout_seconds,
-    )
+    if args.page_checkpoint_root is None:
+        run_docling_extraction(
+            pdf_path=pdf_path,
+            output_folder=output_folder,
+            inspection_path=inspection_path,
+            languages=args.languages,
+            chandra_routing_mode=args.chandra_routing_mode,
+            force_chandra_pages=set(args.force_chandra_pages),
+            handwriting_pages=set(args.handwriting_pages),
+            routing_policy_path=args.routing_policy,
+            docling_timeout_seconds=args.docling_timeout_seconds,
+        )
+    else:
+        run_checkpointed_docling_extraction(
+            args=args,
+            pdf_path=pdf_path,
+            output_folder=output_folder,
+            inspection_path=inspection_path,
+        )
     run_form_processing(output_folder=output_folder)
 
     print(f"Output folder: {output_folder}")
+
+
+def run_checkpointed_docling_extraction(
+    args: argparse.Namespace,
+    pdf_path: Path,
+    output_folder: Path,
+    inspection_path: Path,
+) -> None:
+    """Reuse valid pages and commit new one-page Docling generations."""
+
+    from importlib.metadata import PackageNotFoundError, version
+
+    from page_checkpoints import PageCheckpointStore, merge_page_generations
+
+    inspection = read_json(inspection_path)
+    page_count = int(inspection.get("page_count", 0))
+    if page_count < 1:
+        raise ValueError("Inspection does not contain a positive page count")
+    try:
+        docling_version = version("docling")
+    except PackageNotFoundError:
+        docling_version = "unknown"
+    routing_policy_sha256 = None
+    if args.routing_policy is not None:
+        routing_policy_sha256 = hashlib.sha256(
+            args.routing_policy.expanduser().resolve(strict=True).read_bytes()
+        ).hexdigest()
+    configuration = {
+        "pipeline_version": PIPELINE_VERSION,
+        "docling_version": docling_version,
+        "languages": list(args.languages),
+        "images_scale": 2.0,
+        "chandra_routing_mode": args.chandra_routing_mode,
+        "force_chandra_pages": sorted(set(args.force_chandra_pages)),
+        "handwriting_pages": sorted(set(args.handwriting_pages)),
+        "routing_policy_sha256": routing_policy_sha256,
+        "granite_prompt_version": GRANITE_PROMPT_VERSION,
+        "chandra_prompt_version": "chandra-packaged-ocr-layout-1",
+        "project_commit": os.environ.get("PROJECT_COMMIT", "unknown"),
+    }
+    store = PageCheckpointStore(
+        root=args.page_checkpoint_root,
+        source_pdf=pdf_path,
+        page_count=page_count,
+        configuration=configuration,
+        schema_version=args.page_checkpoint_schema_version,
+    )
+    page_generations: list[tuple[Path, dict[str, Any]]] = []
+    reused_pages = 0
+    for page_number in range(1, page_count + 1):
+        reusable = store.reusable_generation(page_number)
+        if reusable is not None:
+            generation, record = reusable
+            page_generations.append((generation, {**record, "reused": True}))
+            reused_pages += 1
+            continue
+
+        def extract_page(page_output: Path, selected_page: int) -> None:
+            run_docling_extraction(
+                pdf_path=pdf_path,
+                output_folder=page_output,
+                inspection_path=inspection_path,
+                languages=args.languages,
+                chandra_routing_mode=args.chandra_routing_mode,
+                force_chandra_pages=set(args.force_chandra_pages),
+                handwriting_pages=set(args.handwriting_pages),
+                routing_policy_path=args.routing_policy,
+                docling_timeout_seconds=args.docling_timeout_seconds,
+                page_range=(selected_page, selected_page),
+            )
+
+        generation, record = store.commit_page(
+            page_number,
+            extract_page,
+        )
+        page_generations.append((generation, {**record, "reused": False}))
+
+    merged_manifest = merge_page_generations(
+        output_folder,
+        page_generations,
+        pdf_path,
+        inspection,
+    )
+    reliable_document_parts: list[str] = []
+    for page in merged_manifest.get("pages", []):
+        source = page.get("selected_text_source")
+        if source == "native":
+            page_number = int(page["page_number"])
+            source_path = next(
+                (
+                    item.get("native_text_file")
+                    for item in inspection.get("pages", [])
+                    if int(item.get("page_number", 0)) == page_number
+                ),
+                None,
+            )
+        elif source == "tesseract":
+            source_path = page.get("tesseract_quality", {}).get("raw_text_file")
+        else:
+            source_path = page.get("docling_text_file")
+        source_text = (
+            read_optional_text(Path(str(source_path))) if source_path else ""
+        ) or ""
+        if source_text.strip():
+            reliable_document_parts.append(source_text)
+    aggregate_detection = detect_english_french_language(
+        surrounding_language_text("\n".join(reliable_document_parts))
+    )
+    document_language = preferred_language(
+        aggregate_detection, aggregate_detection
+    )
+    document_language["source"] = "selected_page_text_aggregate"
+    merged_manifest["document_language"] = document_language
+    write_json(output_folder / "routing_manifest.json", merged_manifest)
+    write_json(output_folder / "page_checkpoint_summary.json", {
+        "schema_version": args.page_checkpoint_schema_version,
+        "checkpoint_root": str(store.root),
+        "source_sha256": store.configuration.source_sha256,
+        "configuration_sha256": store.configuration.configuration_sha256,
+        "page_count": page_count,
+        "pages_reused": reused_pages,
+        "pages_reprocessed": page_count - reused_pages,
+        "avoided_page_fraction": round(reused_pages / page_count, 6),
+    })
 
 
 # ---------------------------------------------------------------------------

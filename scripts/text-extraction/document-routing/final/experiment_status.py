@@ -310,6 +310,27 @@ def routing_counts(run_folders: list[Path]) -> Counter[str]:
     return counts
 
 
+def page_checkpoint_counts(run_folders: list[Path]) -> dict[str, int]:
+    """Summarize durable page reuse reported by completed CPU outputs."""
+
+    reused = 0
+    reprocessed = 0
+    documents = 0
+    for run_folder in run_folders:
+        summary = optional_json(run_folder / "page_checkpoint_summary.json")
+        if not summary:
+            continue
+        documents += 1
+        reused += int(summary.get("pages_reused", 0) or 0)
+        reprocessed += int(summary.get("pages_reprocessed", 0) or 0)
+    return {
+        "documents_reporting": documents,
+        "pages_reused": reused,
+        "pages_reprocessed": reprocessed,
+        "page_attempts_avoided": reused,
+    }
+
+
 def sum_attempt_runtime(ledger: CpuAttemptLedger) -> float:
     total = 0.0
     for path in ledger.root.glob("attempts/*/*.json"):
@@ -435,6 +456,7 @@ def build_status(experiment_root: Path, query_slurm: bool = False) -> dict[str, 
     except (FileNotFoundError, OSError):
         pass
     route_counts = routing_counts(run_folders)
+    checkpoint_counts = page_checkpoint_counts(run_folders)
     fallback_task_count = 0
     for record in task_records:
         task = record.get("task") if isinstance(record.get("task"), dict) else {}
@@ -528,7 +550,7 @@ def build_status(experiment_root: Path, query_slurm: bool = False) -> dict[str, 
         "recovered_pdf_members": recovered_members,
         "invalid_sources": source_classes["invalid_source"],
         "unique_documents": len(documents),
-        "cpu": cpu_status,
+        "cpu": {**cpu_status, "page_checkpointing": checkpoint_counts},
         "gpu": {
             **gpu_status,
             "granite_charts": type_counts["chart"],
