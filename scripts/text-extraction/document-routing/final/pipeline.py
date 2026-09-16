@@ -2133,6 +2133,51 @@ def chandra_system_prompt(page_class: str, reasons: list[str]) -> str:
     return " ".join(instructions)
 
 
+def create_docling_converter(
+    languages: list[str],
+    document_is_scanned: bool,
+    docling_timeout_seconds: int,
+) -> Any:
+    """Build one Docling converter for reuse across compatible page tasks."""
+
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import (
+        PdfPipelineOptions,
+        TableStructureOptions,
+        TesseractCliOcrOptions,
+    )
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+
+    artifacts_value = os.environ.get("DOCLING_ARTIFACTS_PATH")
+    if not artifacts_value:
+        raise RuntimeError(
+            "DOCLING_ARTIFACTS_PATH is not set. "
+            "Run: source $HOME/shared_cache_env.sh"
+        )
+    pipeline_options = PdfPipelineOptions(
+        artifacts_path=Path(artifacts_value),
+        do_ocr=True,
+        ocr_options=TesseractCliOcrOptions(
+            lang=languages,
+            force_full_page_ocr=document_is_scanned,
+        ),
+        do_table_structure=True,
+        table_structure_options=TableStructureOptions(do_cell_matching=True),
+        do_picture_classification=True,
+        generate_page_images=True,
+        generate_picture_images=True,
+        images_scale=2.0,
+        do_chart_extraction=False,
+        do_picture_description=False,
+        document_timeout=docling_timeout_seconds,
+    )
+    return DocumentConverter(
+        format_options={
+            InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options)
+        }
+    )
+
+
 def run_docling_extraction(
     pdf_path: Path,
     output_folder: Path,
@@ -2144,19 +2189,13 @@ def run_docling_extraction(
     routing_policy_path: Path | None = None,
     docling_timeout_seconds: int = 600,
     page_range: tuple[int, int] | None = None,
+    converter: Any | None = None,
 ) -> None:
     """Run Docling, save extracted assets, and create the routing manifest."""
 
     # These imports are intentionally inside this function. The inspect and
     # chart environments do not contain Docling, but they can still import the
     # same pipeline.py file and run their own stages.
-    from docling.datamodel.base_models import InputFormat
-    from docling.datamodel.pipeline_options import (
-        PdfPipelineOptions,
-        TableStructureOptions,
-        TesseractCliOcrOptions,
-    )
-    from docling.document_converter import DocumentConverter, PdfFormatOption
     from ocr_routing import (
         CHANDRA_TASK_SCHEMA_VERSION,
         classify_page,
@@ -2171,14 +2210,6 @@ def run_docling_extraction(
     require_files(pdf_path, inspection_path)
     routing_policy = load_routing_policy(routing_policy_path)
     handwriting_pages = handwriting_pages or set()
-
-    artifacts_value = os.environ.get("DOCLING_ARTIFACTS_PATH")
-
-    if not artifacts_value:
-        raise RuntimeError(
-            "DOCLING_ARTIFACTS_PATH is not set. "
-            "Run: source $HOME/shared_cache_env.sh"
-        )
 
     tables_folder = output_folder / "tables"
     assets_folder = output_folder / "assets"
@@ -2208,34 +2239,8 @@ def run_docling_extraction(
         inspection.get("document_is_scanned_candidate")
     )
 
-    pipeline_options = PdfPipelineOptions(
-        artifacts_path=Path(artifacts_value),
-        do_ocr=True,
-        ocr_options=TesseractCliOcrOptions(
-            lang=languages,
-            force_full_page_ocr=document_is_scanned,
-        ),
-        do_table_structure=True,
-        table_structure_options=TableStructureOptions(
-            do_cell_matching=True
-        ),
-        do_picture_classification=True,
-        generate_page_images=True,
-        generate_picture_images=True,
-        images_scale=2.0,
-        # Granite performs chart understanding later. Docling is used here to
-        # find and crop charts, not to interpret their values.
-        do_chart_extraction=False,
-        do_picture_description=False,
-        document_timeout=docling_timeout_seconds,
-    )
-
-    converter = DocumentConverter(
-        format_options={
-            InputFormat.PDF: PdfFormatOption(
-                pipeline_options=pipeline_options
-            )
-        }
+    converter = converter or create_docling_converter(
+        languages, document_is_scanned, docling_timeout_seconds
     )
 
     start_time = time.perf_counter()
@@ -3512,6 +3517,7 @@ def run_checkpointed_docling_extraction(
     )
     page_generations: list[tuple[Path, dict[str, Any]]] = []
     reused_pages = 0
+    converter = None
     for page_number in range(1, page_count + 1):
         reusable = store.reusable_generation(page_number)
         if reusable is not None:
@@ -3520,6 +3526,13 @@ def run_checkpointed_docling_extraction(
             reused_pages += 1
         else:
             def extract_page(page_output: Path, selected_page: int) -> None:
+                nonlocal converter
+                if converter is None:
+                    converter = create_docling_converter(
+                        args.languages,
+                        bool(inspection.get("document_is_scanned_candidate")),
+                        args.docling_timeout_seconds,
+                    )
                 run_docling_extraction(
                     pdf_path=pdf_path,
                     output_folder=page_output,
@@ -3531,6 +3544,7 @@ def run_checkpointed_docling_extraction(
                     routing_policy_path=args.routing_policy,
                     docling_timeout_seconds=args.docling_timeout_seconds,
                     page_range=(selected_page, selected_page),
+                    converter=converter,
                 )
 
             generation, record = store.commit_page(

@@ -459,6 +459,73 @@ class DoclingPageRangeTests(unittest.TestCase):
                 output / "assets" / "page_001.png",
             )
 
+    def test_checkpoint_pages_reuse_one_docling_converter(self) -> None:
+        with test_directory() as root:
+            source = root / "source.pdf"
+            source.write_bytes(b"synthetic pdf")
+            inspection_path = root / "inspection.json"
+            write_json(inspection_path, {"page_count": 2, "pages": []})
+            output = root / "output"
+            output.mkdir()
+            fake_store = unittest.mock.Mock()
+            fake_store.configuration.source_sha256 = "a" * 64
+            fake_store.configuration.configuration_sha256 = "b" * 64
+            fake_store.reusable_generation.return_value = None
+            generations = []
+
+            def commit_page(page_number, extract_page):
+                generation = root / f"generation-{page_number}"
+                generation.mkdir()
+                extract_page(generation, page_number)
+                generations.append(generation)
+                return generation, {"page_number": page_number}
+
+            fake_store.commit_page.side_effect = commit_page
+            args = SimpleNamespace(
+                gpu_queue_root=None,
+                document_index=None,
+                run_folder_list=None,
+                producer_cluster=None,
+                producer_job_id=None,
+                producer_worker_id=None,
+                routing_policy=None,
+                languages=["eng", "fra"],
+                chandra_routing_mode="shadow",
+                force_chandra_pages=[],
+                handwriting_pages=[],
+                docling_timeout_seconds=600,
+                page_checkpoint_root=root / "checkpoints",
+                page_checkpoint_schema_version="test",
+            )
+            converter = object()
+
+            with (
+                patch.object(
+                    sys.modules["page_checkpoints"],
+                    "PageCheckpointStore",
+                    return_value=fake_store,
+                ),
+                patch.object(
+                    PIPELINE, "create_docling_converter", return_value=converter
+                ) as create_converter,
+                patch.object(PIPELINE, "run_docling_extraction") as extract,
+                patch.object(
+                    sys.modules["page_checkpoints"],
+                    "merge_page_generations",
+                    return_value={"pages": []},
+                ),
+                patch.object(PIPELINE, "write_json"),
+            ):
+                PIPELINE.run_checkpointed_docling_extraction(
+                    args, source, output, inspection_path
+                )
+
+            create_converter.assert_called_once()
+            self.assertEqual(extract.call_count, 2)
+            self.assertTrue(
+                all(call.kwargs["converter"] is converter for call in extract.call_args_list)
+            )
+
     def test_producer_closes_after_form_processing(self) -> None:
         with test_directory() as root:
             source = root / "source.pdf"

@@ -26,7 +26,10 @@ DEFAULT_MAX_TOTAL_BYTES = 1024 * 1024 * 1024
 DEFAULT_MAX_MEMBERS = 1000
 DEFAULT_MAX_COMPRESSION_RATIO = 100.0
 COPY_CHUNK_BYTES = 1024 * 1024
-SCHEMA_VERSION = "pdf-input-preparation-1.0"
+SCHEMA_VERSION = "pdf-input-preparation-1.1"
+RESOURCE_INSPECTION_VERSION = "bounded-pymupdf-1.0"
+RESOURCE_SAMPLE_PAGES = 32
+NATIVE_TEXT_THRESHOLD = 20
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,52 @@ def validate_pdf(path: Path, header_bytes: int) -> tuple[bool, str, int | None]:
         return False, f"invalid_pdf:{type(error).__name__}", header_offset
 
     return True, "", header_offset
+
+
+def evenly_spaced_page_indices(page_count: int, limit: int) -> list[int]:
+    """Choose deterministic page indices spanning the complete document."""
+
+    if page_count <= limit:
+        return list(range(page_count))
+    return sorted({round(index * (page_count - 1) / (limit - 1)) for index in range(limit)})
+
+
+def inspect_resource_features(path: Path) -> dict[str, Any]:
+    """Collect bounded PyMuPDF features used for initial CPU sizing."""
+
+    import pymupdf
+
+    with pymupdf.open(path) as document:
+        page_count = document.page_count
+        sample_indices = evenly_spaced_page_indices(page_count, RESOURCE_SAMPLE_PAGES)
+        sampled_pages = []
+        for page_index in sample_indices:
+            page = document.load_page(page_index)
+            native_characters = len("".join(page.get_text("text").split()))
+            sampled_pages.append({
+                "page_number": page_index + 1,
+                "native_text_characters": native_characters,
+                "image_count": len(page.get_images(full=True)),
+                "widget_count": len(list(page.widgets() or [])),
+                "is_scanned_candidate": native_characters < NATIVE_TEXT_THRESHOLD,
+            })
+
+    scale = page_count / len(sampled_pages) if sampled_pages else 0.0
+    return {
+        "schema_version": RESOURCE_INSPECTION_VERSION,
+        "page_count": page_count,
+        "sampled_page_count": len(sampled_pages),
+        "sampled_pages": sampled_pages,
+        "estimated_scanned_page_count": round(
+            sum(page["is_scanned_candidate"] for page in sampled_pages) * scale
+        ),
+        "estimated_image_count": round(
+            sum(page["image_count"] for page in sampled_pages) * scale
+        ),
+        "estimated_widget_count": round(
+            sum(page["widget_count"] for page in sampled_pages) * scale
+        ),
+    }
 
 
 def sha256_file(path: Path) -> str:
@@ -526,6 +575,8 @@ def prepare_inputs(
         audits.append(audit)
 
     normalized = list(documents.values())
+    from cpu_attempt_ledger import RetryConfiguration, predict_cpu_resources
+
     for record in normalized:
         record["source_indices"] = sorted(set(record["source_indices"]))
         record["archive_member_names"] = list(
@@ -533,6 +584,33 @@ def prepare_inputs(
         )
         record["recovery_methods"] = list(dict.fromkeys(record["recovery_methods"]))
         record["recovery_method"] = record["recovery_methods"][0]
+        try:
+            features = inspect_resource_features(Path(record["effective_path"]))
+        except Exception as error:
+            features = {
+                "schema_version": RESOURCE_INSPECTION_VERSION,
+                "status": "failed",
+                "error": f"{type(error).__name__}: {error}",
+                "page_count": 0,
+                "sampled_page_count": 0,
+                "sampled_pages": [],
+                "estimated_scanned_page_count": 0,
+                "estimated_image_count": 0,
+                "estimated_widget_count": 0,
+            }
+        record["resource_inspection"] = features
+        record["resource_recommendation"] = predict_cpu_resources(
+            {
+                "page_count": features["page_count"],
+                "estimated_scanned_page_count": features[
+                    "estimated_scanned_page_count"
+                ],
+                "estimated_image_count": features["estimated_image_count"],
+                "estimated_widget_count": features["estimated_widget_count"],
+            },
+            int(record["size_bytes"]),
+            RetryConfiguration(),
+        )
 
     write_jsonl_atomically(audit_path, audits)
     write_jsonl_atomically(documents_path, normalized)

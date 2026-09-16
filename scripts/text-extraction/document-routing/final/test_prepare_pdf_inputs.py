@@ -45,6 +45,17 @@ def pdf_bytes(text: str = "test") -> bytes:
     return value
 
 
+def scanned_pdf_bytes(page_count: int) -> bytes:
+    import pymupdf
+
+    document = pymupdf.open()
+    for _ in range(page_count):
+        document.new_page()
+    value = document.tobytes()
+    document.close()
+    return value
+
+
 class PreparePdfInputsTests(unittest.TestCase):
     def prepare(
         self,
@@ -111,6 +122,45 @@ class PreparePdfInputsTests(unittest.TestCase):
             recovered = Path(str(documents[0]["effective_path"]))
             self.assertEqual(recovered.read_bytes(), changed)
             self.assertEqual(documents[0]["sha256"], PREPARE.sha256_file(recovered))
+
+    def test_bounded_resource_inspection_predicts_large_scanned_pdf(self) -> None:
+        with writable_temporary_directory() as folder:
+            root = Path(folder)
+            (root / "scanned.pdf").write_bytes(scanned_pdf_bytes(120))
+
+            _, documents = self.prepare(root, ["scanned.pdf"])
+
+            inspection = documents[0]["resource_inspection"]
+            recommendation = documents[0]["resource_recommendation"]
+            self.assertEqual(inspection["page_count"], 120)
+            self.assertEqual(inspection["sampled_page_count"], 32)
+            self.assertEqual(inspection["estimated_scanned_page_count"], 120)
+            self.assertEqual(recommendation["recommended_profile"]["memory_gb"], 28)
+            self.assertEqual(
+                recommendation["recommended_profile"]["walltime_seconds"], 7200
+            )
+
+    def test_resource_inspection_failure_keeps_document_at_baseline(self) -> None:
+        with writable_temporary_directory() as folder:
+            root = Path(folder)
+            (root / "one.pdf").write_bytes(pdf_bytes())
+
+            with mock.patch.object(
+                PREPARE,
+                "inspect_resource_features",
+                side_effect=RuntimeError("inspection failed"),
+            ):
+                _, documents = self.prepare(root, ["one.pdf"])
+
+            self.assertEqual(documents[0]["resource_inspection"]["status"], "failed")
+            self.assertIn(
+                "RuntimeError: inspection failed",
+                documents[0]["resource_inspection"]["error"],
+            )
+            self.assertEqual(
+                documents[0]["resource_recommendation"]["recommended_profile"],
+                {"cpus": 1, "memory_gb": 7, "walltime_seconds": 3600},
+            )
 
     def test_zip_recovers_all_pdf_members_and_preserves_relationships(self) -> None:
         with writable_temporary_directory() as folder:

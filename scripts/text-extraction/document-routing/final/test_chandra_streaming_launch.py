@@ -302,21 +302,38 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertNotIn("PREFLIGHT_PDF_ROOT", submitter)
         self.assertNotIn("PREFLIGHT_PDF_LIST", submitter)
         self.assertIn('PDF_ROOT="$pdf_root"', controller)
-        self.assertIn('"$SCALE_PDF_ROOT" 1000 1', controller)
+        self.assertIn('EXPERIMENT_PHASE="${EXPERIMENT_PHASE:-optimized}"', submitter)
+        self.assertIn('canary) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-100}"', submitter)
+        self.assertIn('baseline|optimized) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-1000}"', submitter)
+        self.assertIn('"$EXPECTED_DOCUMENTS" 1', controller)
+        self.assertIn('EXPERIMENT_PHASE="$phase"', controller)
+        self.assertIn('canary_readiness.json', controller)
+        self.assertIn('Canary readiness gate failed', controller)
         self.assertNotIn("submit_phase preflight", controller)
         self.assertNotIn('preflight_gate.py" verify', controller)
 
     def test_initial_submissions_are_reserved_before_sbatch(self) -> None:
         submitter = (ROOT / "slurm/scale-experiment/submit_multicluster_experiment.sh").read_text()
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
+        coordinator = (ROOT / "slurm/scale-experiment/run_multicluster_coordinator.sh").read_text()
         self.assertIn("initial_submission_reservations.tsv", submitter)
         preparation_reservation = "printf 'input_preparation\\tgpsc5\\t%s\\tsubmitting\\t-\\n'"
         self.assertLess(
             submitter.index(preparation_reservation),
             submitter.index('if ! preparation_submission="$(sbatch'),
         )
-        cpu_reservation = "printf 'cpu\\t%s\\t%s\\tsubmitting\\t-\\n'"
+        cpu_reservation = "printf '%s\\t%s\\t%s\\tsubmitting\\t-\\n'"
         self.assertLess(submitter.index(cpu_reservation), submitter.index('if submission="$(sbatch'))
+        self.assertIn('stage="cpu_initial_m${memory_gb}_t${walltime_seconds}"', submitter)
+        self.assertIn('cpu-initial-${cluster}-${profile_key}.txt', submitter)
+        self.assertIn('--mem="${memory_gb}G"', submitter)
+        self.assertIn('--time="$walltime"', submitter)
+        self.assertIn('^cpu_initial_m([0-9]+)_t([0-9]+)$', coordinator)
+        self.assertIn(
+            'cpu-initial-${cluster}-m${BASH_REMATCH[1]}-t${BASH_REMATCH[2]}.txt',
+            coordinator,
+        )
+        self.assertIn('"initial_resource_prediction": {', submitter)
         coordinator_reservation = "printf 'coordinator\\tgpsc5\\t%s\\tsubmitting\\t-\\n'"
         self.assertLess(
             submitter.index(coordinator_reservation),
@@ -353,7 +370,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('python3 "$session_tool" verify-live', controller)
         self.assertLess(
             controller.index("wait_for_services\n"),
-            controller.index("submit_phase scale"),
+            controller.index('submit_phase "$EXPERIMENT_PHASE"'),
         )
         self.assertIn("All eight vision services are running and healthy", controller)
         self.assertIn("service_submission_reservations.tsv", controller)
@@ -834,7 +851,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('reservation_status" == "accepted"', controller)
         self.assertIn('-M "$cluster" "$job" || query_failed=1', controller)
         self.assertIn("service queue binding failed", controller)
-        self.assertIn("a vision service stopped before scale binding", controller)
+        self.assertIn("a vision service stopped before phase binding", controller)
         self.assertNotIn("cancel_phase_jobs \"$experiment_root/job_ids.tsv\" \"$phase\" || true", controller)
 
     def test_queue_archives_granite_failure_attempt_metadata(self) -> None:

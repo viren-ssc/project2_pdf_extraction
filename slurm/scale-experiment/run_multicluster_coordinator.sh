@@ -691,8 +691,8 @@ reconcile_cpu_allocations() {
     do
         [[ "$job_id" =~ ^[0-9]+$ ]] || continue
         index_list=""
-        if [[ "$stage" == "cpu" ]]; then
-            index_list="$INDEX_FOLDER/$cluster.txt"
+        if [[ "$stage" =~ ^cpu_initial_m([0-9]+)_t([0-9]+)$ ]]; then
+            index_list="$INDEX_FOLDER/cpu-initial-${cluster}-m${BASH_REMATCH[1]}-t${BASH_REMATCH[2]}.txt"
         elif [[ "$stage" == cpu_retry_* ]]; then
             reservation_id="${stage#cpu_retry_}"
             index_list="$CPU_ATTEMPT_LEDGER_ROOT/retry-batches/$reservation_id/document_indices.txt"
@@ -818,7 +818,7 @@ submit_chandra_fallback_batch() {
 submit_cpu_retry_batches() {
     while IFS=$'\t' read -r reservation_id cluster memory_gb walltime \
         index_list dependency_preflight batch_status submission_job_name \
-        submission_lease_expires
+        submission_lease_expires excluded_nodes
     do
         assert_coordinator_ownership
         [[ -n "$reservation_id" ]] || continue
@@ -856,6 +856,14 @@ submit_cpu_retry_batches() {
         esac
         retry_export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=${CHANDRA_ROUTING_MODE:-shadow},CHANDRA_FAILURE_FALLBACK=${CHANDRA_FAILURE_FALLBACK:-disabled},DOCLING_TIMEOUT_SECONDS=$docling_timeout,DEPENDENCY_PREFLIGHT=$preflight,PAGE_CHECKPOINT_SCHEMA_VERSION=${PAGE_CHECKPOINT_SCHEMA_VERSION:-page-checkpoint-1.0},PROJECT_COMMIT=$PROJECT_COMMIT,ARRAY_OFFSET=0,INDEX_LIST=$index_list,HOME=$HOME,PATH=$PATH"
         reserve_dynamic_submission "cpu_retry_$reservation_id" "$cluster" "$job_name"
+        exclude_arguments=()
+        if [[ -n "$excluded_nodes" ]]; then
+            [[ "$excluded_nodes" =~ ^[A-Za-z0-9._,-]+$ ]] || {
+                echo "Invalid retry node exclusion list: $excluded_nodes" >&2
+                continue
+            }
+            [[ -z "$excluded_nodes" ]] || exclude_arguments=(--exclude="$excluded_nodes")
+        fi
         if submission="$(sbatch --parsable \
             --clusters="$cluster" \
             --job-name="$job_name" \
@@ -865,6 +873,7 @@ submit_cpu_retry_batches() {
             --cpus-per-task=1 \
             --mem="${memory_gb}G" \
             --time="$walltime" \
+            "${exclude_arguments[@]}" \
             --export="$retry_export" \
             "$CPU_SCRIPT")"; then
             job_id="$(record_job "cpu_retry_$reservation_id" "$cluster" "$submission")"

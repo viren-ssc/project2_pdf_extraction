@@ -2205,13 +2205,34 @@ coordinator uses that normalized manifest, a durable CPU attempt ledger, exact
 experiment job IDs, resource-tier retry batches, replaceable GPU workers, and
 leased finalization attempts. It does not replace invalid source records.
 
-After a resource failure, the CPU ledger reads the durable
-`pymupdf_inspection.json` and records an explainable resource prediction from
-page count, scan candidates, images, widgets, and source size. OOM retries use
+Input preparation samples at most 32 evenly spaced pages with PyMuPDF before
+the extraction arrays are submitted. It records page count plus estimated scan,
+image, and widget counts in `documents.jsonl`, along with the prediction policy
+and recommended memory and walltime tiers. The submitter groups each cluster's
+initial documents by that profile and uses it for the actual SLURM request. A
+pre-inspection failure is retained with its error and falls back to 7 GB and one
+hour rather than dropping the document.
+
+After a resource failure, the CPU ledger reads the full durable
+`pymupdf_inspection.json` and updates the recorded prediction. OOM retries use
 the larger of measured-RSS sizing and the predicted memory tier; timeout
-retries use the larger of sequential and predicted walltime tiers. Initial CPU
-arrays still use `CPU_MEMORY` and `CPU_WALLTIME` because inspection is produced
-inside that first allocation.
+retries use the larger of sequential and predicted walltime tiers.
+
+Retry planning derives node health from immutable attempt records. Two
+consecutive node or environment failures place that node in a 30-minute
+cooldown, and retry arrays pass active cooldowns to SLURM with `--exclude`.
+Within a cluster and resource profile, retries are ordered using page-checkpoint
+completion, waiting age, measured attempt duration, and retry count. Each batch
+stores the health snapshot and scheduling components used for the decision.
+
+Checkpointed extraction lazily creates one Docling converter and reuses it for
+all newly extracted pages in the document. This provides a bounded persistent
+converter experiment while leaving fully reused documents and non-checkpointed
+CLI runs unchanged.
+
+Use [the HPC scale readiness runbook](../../../../docs/hpc-scale-readiness.md)
+for the exact 100-PDF canary, matched 1,000-PDF runs, controlled quality
+comparison, and larger-workload gate.
 
 Inspect one run with:
 

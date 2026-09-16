@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import tempfile
 import time
@@ -40,6 +41,8 @@ DEFAULT_BACKOFF_SECONDS = (120, 600, 1800)
 DOCUMENT_LOCK_LEASE_SECONDS = 3600
 SUBMISSION_LEASE_SECONDS = 300
 SUCCESS_CALLBACK_STABILIZATION_SECONDS = 1200
+NODE_FAILURE_COOLDOWN_SECONDS = 1800
+NODE_FAILURE_STREAK_THRESHOLD = 2
 
 
 def parse_array_job_id(job_id: object) -> tuple[str, int] | None:
@@ -322,18 +325,25 @@ def predict_cpu_resources(
     if not isinstance(pages, list):
         pages = []
     page_count = max(int(inspection.get("page_count", 0) or 0), len(pages))
-    scanned_pages = sum(
-        bool(page.get("is_scanned_candidate"))
-        for page in pages
-        if isinstance(page, dict)
-    )
-    image_count = sum(
-        int(page.get("image_count", 0) or 0)
-        for page in pages
-        if isinstance(page, dict)
-    )
+    scanned_pages = int(inspection.get("estimated_scanned_page_count", 0) or 0)
+    if not scanned_pages:
+        scanned_pages = sum(
+            bool(page.get("is_scanned_candidate"))
+            for page in pages
+            if isinstance(page, dict)
+        )
+    image_count = int(inspection.get("estimated_image_count", 0) or 0)
+    if not image_count:
+        image_count = sum(
+            int(page.get("image_count", 0) or 0)
+            for page in pages
+            if isinstance(page, dict)
+        )
     widget_count = int(
-        inspection.get("total_widgets", len(inspection.get("widgets", []))) or 0
+        inspection.get(
+            "estimated_widget_count",
+            inspection.get("total_widgets", len(inspection.get("widgets", []))),
+        ) or 0
     )
     complexity_units = (
         page_count + 2 * scanned_pages + 0.5 * image_count + 0.1 * widget_count
@@ -423,6 +433,15 @@ class CpuAttemptLedger:
             zip(documents, run_folders, strict=True), start=1
         ):
             document_id = str(document["document_id"])
+            recommended = document.get("resource_recommendation", {}).get(
+                "recommended_profile", {}
+            )
+            memory_gb = int(recommended.get("memory_gb", 0) or 0)
+            walltime_seconds = int(recommended.get("walltime_seconds", 0) or 0)
+            if memory_gb not in configuration.memory_tiers_gb:
+                memory_gb = configuration.memory_tiers_gb[0]
+            if walltime_seconds not in configuration.walltime_tiers_seconds:
+                walltime_seconds = configuration.walltime_tiers_seconds[0]
             write_json_atomically(
                 ledger.document_path(document_id),
                 {
@@ -432,6 +451,7 @@ class CpuAttemptLedger:
                     "sha256": document["sha256"],
                     "effective_path": document["effective_path"],
                     "size_bytes": int(document.get("size_bytes", 0) or 0),
+                    "resource_inspection": document.get("resource_inspection", {}),
                     "run_folder": run_folder,
                     "status": "pending",
                     "terminal": False,
@@ -440,8 +460,8 @@ class CpuAttemptLedger:
                     "last_allocation_terminal": True,
                     "resource_profile": {
                         "cpus": 1,
-                        "memory_gb": configuration.memory_tiers_gb[0],
-                        "walltime_seconds": configuration.walltime_tiers_seconds[0],
+                        "memory_gb": memory_gb,
+                        "walltime_seconds": walltime_seconds,
                     },
                     "retry_after_epoch": 0,
                     "updated_epoch": metadata["created_epoch"],
@@ -474,6 +494,103 @@ class CpuAttemptLedger:
             (read_json(path) for path in (self.root / "documents").glob("*.json")),
             key=lambda item: int(item["document_index"]),
         )
+
+    def node_health(self, now_epoch: int | None = None) -> dict[str, dict[str, Any]]:
+        """Derive node health from immutable terminal attempt records."""
+
+        now_epoch = now_epoch or epoch_now()
+        attempts = []
+        for path in (self.root / "attempts").glob("*/attempt-*.json"):
+            attempt = read_json(path)
+            if attempt.get("ended_epoch") and str(attempt.get("node") or ""):
+                attempts.append(attempt)
+        attempts.sort(key=lambda item: (int(item["ended_epoch"]), int(item["attempt"])))
+
+        health: dict[str, dict[str, Any]] = {}
+        for attempt in attempts:
+            node = str(attempt["node"])
+            record = health.setdefault(node, {
+                "node": node,
+                "cluster": str(attempt.get("cluster") or ""),
+                "successes": 0,
+                "infrastructure_failures": 0,
+                "failure_streak": 0,
+                "last_outcome_epoch": 0,
+                "cooldown_until_epoch": 0,
+            })
+            record["cluster"] = str(attempt.get("cluster") or record["cluster"])
+            record["last_outcome_epoch"] = int(attempt["ended_epoch"])
+            if attempt.get("outcome") in {"success", "recovered_success"}:
+                record["successes"] += 1
+                record["failure_streak"] = 0
+                record["cooldown_until_epoch"] = 0
+            elif attempt.get("failure_cause") == "node_failure":
+                record["infrastructure_failures"] += 1
+                record["failure_streak"] += 1
+                if record["failure_streak"] >= NODE_FAILURE_STREAK_THRESHOLD:
+                    record["cooldown_until_epoch"] = (
+                        int(attempt["ended_epoch"]) + NODE_FAILURE_COOLDOWN_SECONDS
+                    )
+            else:
+                record["failure_streak"] = 0
+        for record in health.values():
+            record["score"] = record["successes"] - 2 * record[
+                "infrastructure_failures"
+            ]
+            record["cooling_down"] = int(record["cooldown_until_epoch"]) > now_epoch
+        return health
+
+    def retry_scheduling_features(
+        self, document: dict[str, Any], now_epoch: int
+    ) -> dict[str, Any]:
+        """Describe retry urgency from progress, age, duration, and failures."""
+
+        attempts = [
+            read_json(path)
+            for path in (self.root / "attempts" / document["document_id"]).glob(
+                "attempt-*.json"
+            )
+        ]
+        durations = [
+            int(attempt["ended_epoch"]) - int(attempt["started_epoch"])
+            for attempt in attempts
+            if attempt.get("ended_epoch") is not None
+            and int(attempt["ended_epoch"]) >= int(attempt["started_epoch"])
+        ]
+        measured_seconds = float(statistics.median(durations)) if durations else 0.0
+        page_count = int(
+            document.get("resource_inspection", {}).get("page_count", 0) or 0
+        )
+        checkpoint_root = self.root.parent / "page-checkpoints" / document["sha256"]
+        completed_pages = sum(
+            any(generation.is_dir() and not generation.name.endswith(".tmp")
+                for generation in page_root.glob("g*"))
+            for page_root in checkpoint_root.glob("p*")
+            if page_root.is_dir()
+        )
+        completion_fraction = (
+            min(completed_pages / page_count, 1.0) if page_count else 0.0
+        )
+        age_seconds = max(
+            0,
+            now_epoch - int(document.get("retry_after_epoch", now_epoch) or now_epoch),
+        )
+        retry_count = int(document.get("attempt_count", 0))
+        priority_score = (
+            completion_fraction * 1000
+            + min(age_seconds / 60, 500)
+            + retry_count * 25
+            - min(measured_seconds / 60, 500)
+        )
+        return {
+            "completed_pages": completed_pages,
+            "page_count": page_count,
+            "completion_fraction": round(completion_fraction, 6),
+            "age_seconds": age_seconds,
+            "measured_attempt_seconds": measured_seconds,
+            "retry_count": retry_count,
+            "priority_score": round(priority_score, 6),
+        }
 
     def begin_attempt(
         self,
@@ -1069,8 +1186,21 @@ class CpuAttemptLedger:
                 )
                 groups[key].append(document)
 
+        health = self.node_health(now_epoch)
         batches = []
         for (cluster, memory_gb, walltime), documents in sorted(groups.items()):
+            scheduling = {
+                document["document_id"]: self.retry_scheduling_features(
+                    document, now_epoch
+                )
+                for document in documents
+            }
+            documents.sort(
+                key=lambda document: (
+                    -scheduling[document["document_id"]]["priority_score"],
+                    int(document["document_index"]),
+                )
+            )
             reservation_id = f"retry-{now_epoch}-{uuid.uuid4().hex[:10]}"
             folder = self.root / "retry-batches" / reservation_id
             folder.mkdir(parents=True)
@@ -1087,10 +1217,26 @@ class CpuAttemptLedger:
                 "walltime_seconds": walltime,
                 "walltime": format_walltime(walltime),
                 "document_indices": [item["document_index"] for item in documents],
+                "scheduling": {
+                    item["document_id"]: scheduling[item["document_id"]]
+                    for item in documents
+                },
                 "dependency_preflight_required": any(
                     bool(item.get("dependency_preflight_required"))
                     for item in documents
                 ),
+                "excluded_nodes": sorted(
+                    node for node, record in health.items()
+                    if record["cluster"] == cluster and record["cooling_down"]
+                ),
+                "excluded_nodes_csv": ",".join(sorted(
+                    node for node, record in health.items()
+                    if record["cluster"] == cluster and record["cooling_down"]
+                )),
+                "node_health": {
+                    node: record for node, record in health.items()
+                    if record["cluster"] == cluster
+                },
                 "index_path": str(index_path),
                 "status": "planned",
                 "planned_epoch": now_epoch,
@@ -1854,6 +2000,7 @@ def main() -> None:
                                 "status",
                                 "submission_job_name",
                                 "submission_lease_expires_epoch",
+                                "excluded_nodes_csv",
                             )
                         )
                     )

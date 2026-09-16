@@ -39,6 +39,7 @@ class CpuAttemptLedgerTests(unittest.TestCase):
         fallback: bool = False,
         max_attempts: int = 12,
         document_count: int = 1,
+        resource_profile: dict[str, int] | None = None,
     ) -> LEDGER.CpuAttemptLedger:
         documents = root / "documents.jsonl"
         runs = root / "runs.txt"
@@ -54,6 +55,11 @@ class CpuAttemptLedgerTests(unittest.TestCase):
                 "sha256": f"hash-{index}",
                 "effective_path": str(source),
                 "size_bytes": source.stat().st_size,
+                **({
+                    "resource_recommendation": {
+                        "recommended_profile": resource_profile,
+                    }
+                } if resource_profile else {}),
             })
             run_rows.append(str(run))
         documents.write_text(
@@ -123,6 +129,42 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             self.assertEqual(document["status"], "retry_pending")
             self.assertEqual(document["next_cluster"], "gpsc6")
             self.assertEqual(document["resource_profile"]["memory_gb"], 7)
+
+    def test_initial_profile_uses_valid_manifest_recommendation(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(
+                root,
+                resource_profile={
+                    "cpus": 1,
+                    "memory_gb": 28,
+                    "walltime_seconds": 14400,
+                },
+            )
+
+            document = LEDGER.read_json(ledger.document_path("doc-1"))
+
+            self.assertEqual(
+                document["resource_profile"],
+                {"cpus": 1, "memory_gb": 28, "walltime_seconds": 14400},
+            )
+
+    def test_initial_profile_rejects_unconfigured_manifest_tiers(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(
+                root,
+                resource_profile={
+                    "cpus": 8,
+                    "memory_gb": 31,
+                    "walltime_seconds": 5000,
+                },
+            )
+
+            document = LEDGER.read_json(ledger.document_path("doc-1"))
+
+            self.assertEqual(
+                document["resource_profile"],
+                {"cpus": 1, "memory_gb": 7, "walltime_seconds": 3600},
+            )
 
     def test_real_failures_advance_complete_extraction_profiles(self) -> None:
         with test_directory() as root:
@@ -704,6 +746,75 @@ class CpuAttemptLedgerTests(unittest.TestCase):
                 Path(batches[0]["index_path"]).read_text(encoding="utf-8"),
                 "0\n1\n",
             )
+
+    def test_repeated_node_failures_add_retry_cooldown_exclusion(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, document_count=2)
+            for document_id, array_index in (("doc-1", "0"), ("doc-2", "1")):
+                ledger.begin_attempt(
+                    document_id,
+                    "gpsc5",
+                    "1",
+                    array_index,
+                    node="node-bad",
+                    started_epoch=100,
+                )
+                ledger.complete_attempt(
+                    document_id,
+                    success=False,
+                    state="NODE_FAIL",
+                    exit_code="1:0",
+                    failure_cause="node_failure",
+                    ended_epoch=101,
+                    allocation_terminal_confirmed=True,
+                )
+
+            for document in ledger.documents():
+                document["next_cluster"] = "gpsc5"
+                LEDGER.write_json_atomically(
+                    ledger.document_path(document["document_id"]), document
+                )
+
+            health = ledger.node_health(now_epoch=102)
+            batch = ledger.plan_retry_batches(now_epoch=102)[0]
+
+            self.assertTrue(health["node-bad"]["cooling_down"])
+            self.assertEqual(health["node-bad"]["failure_streak"], 2)
+            self.assertEqual(batch["excluded_nodes"], ["node-bad"])
+
+    def test_retry_order_prefers_checkpointed_near_complete_document(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, document_count=2)
+            for document_id, array_index in (("doc-1", "0"), ("doc-2", "1")):
+                document = LEDGER.read_json(ledger.document_path(document_id))
+                document["resource_inspection"] = {"page_count": 10}
+                LEDGER.write_json_atomically(ledger.document_path(document_id), document)
+                ledger.begin_attempt(
+                    document_id, "gpsc5", "1", array_index, started_epoch=50
+                )
+                ledger.complete_attempt(
+                    document_id,
+                    success=False,
+                    state="NODE_FAIL",
+                    exit_code="1:0",
+                    failure_cause="node_failure",
+                    ended_epoch=100,
+                    allocation_terminal_confirmed=True,
+                )
+
+            checkpoint_root = root / "page-checkpoints" / "hash-2"
+            for page_number in range(1, 10):
+                (checkpoint_root / f"p{page_number:06d}" / "g0001").mkdir(
+                    parents=True
+                )
+
+            batch = ledger.plan_retry_batches(now_epoch=101)[0]
+
+            self.assertEqual(batch["document_indices"], [2, 1])
+            features = batch["scheduling"]["doc-2"]
+            self.assertEqual(features["completed_pages"], 9)
+            self.assertEqual(features["completion_fraction"], 0.9)
+            self.assertEqual(features["measured_attempt_seconds"], 50.0)
 
     def test_retry_waits_for_exact_allocation_terminal_confirmation(self) -> None:
         with test_directory() as root:

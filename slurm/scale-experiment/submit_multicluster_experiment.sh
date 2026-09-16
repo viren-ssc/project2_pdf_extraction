@@ -60,7 +60,14 @@ MAX_ARCHIVE_TOTAL_BYTES="${MAX_ARCHIVE_TOTAL_BYTES:-1073741824}"
 MAX_ARCHIVE_MEMBERS="${MAX_ARCHIVE_MEMBERS:-1000}"
 MAX_ARCHIVE_COMPRESSION_RATIO="${MAX_ARCHIVE_COMPRESSION_RATIO:-100}"
 REQUESTED_SAMPLE_SIZE="${REQUESTED_SAMPLE_SIZE:-1000}"
+EXPERIMENT_PHASE="${EXPERIMENT_PHASE:-optimized}"
 PROJECT_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+if [[ "$EXPERIMENT_PHASE" != "canary" && "$EXPERIMENT_PHASE" != "baseline" && \
+            "$EXPERIMENT_PHASE" != "optimized" ]]; then
+        echo "EXPERIMENT_PHASE must be canary, baseline, or optimized." >&2
+        exit 2
+fi
 
 if [[ -n "$RESERVED_ALLOCATION_ID" ]]; then
     echo "Reserved parent-allocation mode is historical and no longer launchable." >&2
@@ -417,11 +424,6 @@ if not gpu or int(gpu.group(1)) != 4:
 PY
 fi
 
-for cluster in "${CLUSTERS[@]}"
-do
-    : > "$INDEX_FOLDER/$cluster.txt"
-done
-
 sample_number=0
 while IFS= read -r document_json
 do
@@ -438,7 +440,34 @@ do
 
     printf '%s\n' "$run_folder" >> "$RUN_FOLDER_LIST"
     cluster="${CLUSTERS[$(((sample_number - 1) % ${#CLUSTERS[@]}))]}"
-    printf '%s\n' "$((sample_number - 1))" >> "$INDEX_FOLDER/$cluster.txt"
+    IFS=$'\t' read -r memory_gb walltime_seconds < <(python3 - "$document_json" <<'PY'
+import json, sys
+record = json.loads(sys.argv[1])
+profile = record.get("resource_recommendation", {}).get("recommended_profile", {})
+print(f"{int(profile.get('memory_gb', 7))}\t{int(profile.get('walltime_seconds', 3600))}")
+PY
+    )
+    if [[ ",$CPU_MEMORY_TIERS," != *",${memory_gb}G,"* ]] || \
+       ! python3 - "$walltime_seconds" "$CPU_WALLTIME_TIERS" <<'PY'
+import datetime
+import sys
+
+seconds = int(sys.argv[1])
+configured = {
+    sum(value * factor for value, factor in zip(
+        map(int, item.split(":")), (3600, 60, 1), strict=True
+    ))
+    for item in sys.argv[2].split(",")
+}
+raise SystemExit(0 if seconds in configured else 1)
+PY
+    then
+        echo "Prepared resource recommendation is outside configured tiers." >&2
+        exit 2
+    fi
+    profile_key="m${memory_gb}-t${walltime_seconds}"
+    printf '%s\n' "$((sample_number - 1))" >> \
+        "$INDEX_FOLDER/cpu-initial-${cluster}-${profile_key}.txt"
 done < "$DOCUMENT_MANIFEST"
 
 chmod 0400 "$IMMUTABLE_SOURCE_LIST" "$SOURCE_AUDIT" "$DOCUMENT_MANIFEST" \
@@ -454,6 +483,7 @@ configuration = {
     "original_source_records": $ORIGINAL_RECORDS,
     "unique_recoverable_documents": $NUM_PDFS,
     "requested_sample_size_met": $NUM_PDFS == $REQUESTED_SAMPLE_SIZE,
+    "experiment_phase": "$EXPERIMENT_PHASE",
     "storage": {
         "pdf_root": "$PDF_ROOT",
         "output_root": "$PROJECT2_OUTPUT_ROOT",
@@ -471,6 +501,12 @@ configuration = {
         "cpus_per_pdf": $CPU_CPUS_PER_TASK,
         "initial_memory": "$CPU_MEMORY",
         "initial_walltime": "$CPU_WALLTIME",
+        "initial_resource_prediction": {
+            "enabled": True,
+            "inspection_version": "bounded-pymupdf-1.0",
+            "policy_version": "inspection-thresholds-1.0",
+            "maximum_sampled_pages": 32,
+        },
         "memory_tiers": "$CPU_MEMORY_TIERS".split(","),
         "walltime_tiers": "$CPU_WALLTIME_TIERS".split(","),
         "retry_backoff_seconds": [int(value) for value in "$CPU_RETRY_BACKOFF_SECONDS".split(",")],
@@ -584,19 +620,32 @@ done
 COMMON_EXPORT="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=$CHANDRA_ROUTING_MODE,CHANDRA_FAILURE_FALLBACK=$CHANDRA_FAILURE_FALLBACK,DOCLING_TIMEOUT_SECONDS=600,PAGE_CHECKPOINT_SCHEMA_VERSION=$PAGE_CHECKPOINT_SCHEMA_VERSION,PROJECT_COMMIT=$PROJECT_COMMIT,HOME=$HOME,PATH=$PATH"
 SUBMITTED_EPOCH="$(date +%s)"
 
-for cluster in "${CLUSTERS[@]}"
+for index_list in "$INDEX_FOLDER"/cpu-initial-*.txt
 do
-    index_list="$INDEX_FOLDER/$cluster.txt"
+    [[ -f "$index_list" ]] || continue
+    profile_name="$(basename "$index_list" .txt)"
+    if [[ ! "$profile_name" =~ ^cpu-initial-(gpsc[567])-m([0-9]+)-t([0-9]+)$ ]]; then
+        echo "Unexpected initial CPU profile file: $index_list" >&2
+        exit 2
+    fi
+    cluster="${BASH_REMATCH[1]}"
+    memory_gb="${BASH_REMATCH[2]}"
+    walltime_seconds="${BASH_REMATCH[3]}"
+    walltime="$(printf '%02d:%02d:%02d' \
+        "$((walltime_seconds / 3600))" \
+        "$(((walltime_seconds % 3600) / 60))" \
+        "$((walltime_seconds % 60))")"
+    stage="cpu_initial_m${memory_gb}_t${walltime_seconds}"
     task_count="$(awk 'NF {count += 1} END {print count + 0}' "$index_list")"
     (( task_count > 0 )) || continue
-    cpu_job_name="p2-${submission_tag}-cpu-${cluster}"
+    cpu_job_name="p2-${submission_tag}-cpu-${cluster}-m${memory_gb}-t${walltime_seconds}"
     python3 "$CPU_LEDGER_SCRIPT" record-initial-submission \
         --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
         --index-list "$index_list" \
         --cluster "$cluster" \
         --job-id submission-pending > /dev/null
-    printf 'cpu\t%s\t%s\tsubmitting\t-\n' \
-        "$cluster" "$cpu_job_name" >> "$SUBMISSION_RESERVATIONS"
+    printf '%s\t%s\t%s\tsubmitting\t-\n' \
+        "$stage" "$cluster" "$cpu_job_name" >> "$SUBMISSION_RESERVATIONS"
     if submission="$(sbatch --parsable \
         --clusters="$cluster" \
         --job-name="$cpu_job_name" \
@@ -604,8 +653,8 @@ do
         --error="$PROJECT_ROOT/logs/scale-experiment/pdf-scale-cpu-$cluster-%A_%a.err" \
         --array="$(array_spec "$((task_count - 1))" "$CPU_CONCURRENCY")" \
         --cpus-per-task="$CPU_CPUS_PER_TASK" \
-        --mem="$CPU_MEMORY" \
-        --time="$CPU_WALLTIME" \
+        --mem="${memory_gb}G" \
+        --time="$walltime" \
         --export="$COMMON_EXPORT,ARRAY_OFFSET=0,INDEX_LIST=$index_list" \
         "$CPU_SCRIPT")"; then
         job_id="${submission%%;*}"
@@ -615,9 +664,9 @@ do
             exit 1
         fi
 
-        printf 'cpu\t%s\t%s\n' "$cluster" "$job_id" >> "$JOB_FILE"
-        printf 'cpu\t%s\t%s\taccepted\t%s\n' \
-            "$cluster" "$cpu_job_name" "$job_id" >> "$SUBMISSION_RESERVATIONS"
+        printf '%s\t%s\t%s\n' "$stage" "$cluster" "$job_id" >> "$JOB_FILE"
+        printf '%s\t%s\t%s\taccepted\t%s\n' \
+            "$stage" "$cluster" "$cpu_job_name" "$job_id" >> "$SUBMISSION_RESERVATIONS"
         python3 "$CPU_LEDGER_SCRIPT" record-initial-submission \
             --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
             --index-list "$index_list" \
@@ -625,8 +674,8 @@ do
             --job-id "$job_id" > /dev/null
         echo "CPU array on $cluster: $job_id ($task_count PDFs)"
     else
-        printf 'cpu\t%s\t%s\tfailed\t-\n' \
-            "$cluster" "$cpu_job_name" >> "$SUBMISSION_RESERVATIONS"
+        printf '%s\t%s\t%s\tfailed\t-\n' \
+            "$stage" "$cluster" "$cpu_job_name" >> "$SUBMISSION_RESERVATIONS"
         echo "CPU submission failed on $cluster; recording retryable attempts." >&2
         printf 'cpu_submit_failed\t%s\t-\n' "$cluster" >> "$JOB_FILE"
         python3 "$CPU_LEDGER_SCRIPT" record-submission-failure \

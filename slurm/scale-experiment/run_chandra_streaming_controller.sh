@@ -20,7 +20,8 @@ umask 0077
 for name in PROJECT_ROOT PROJECT2_STATE_ROOT SCALE_PDF_LIST \
     SCALE_PDF_ROOT RUN_FAMILY \
     SERVICE_SESSION_ROOT EXPECTED_PROJECT_COMMIT CHANDRA_MODEL_ID \
-    GRANITE_MODEL_ID CHANDRA_CLIENT_CONCURRENCY GRANITE_CLIENT_CONCURRENCY
+    GRANITE_MODEL_ID CHANDRA_CLIENT_CONCURRENCY GRANITE_CLIENT_CONCURRENCY \
+    EXPERIMENT_PHASE EXPECTED_DOCUMENTS
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
 done
@@ -534,10 +535,14 @@ timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
 timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
     python3 - "$SERVICE_SESSION_ROOT/manifests.json" \
     "$SCALE_PDF_LIST" "$scale_sha" <<'PY'
-import json, sys
+import json, os, sys
 from pathlib import Path
 Path(sys.argv[1]).write_text(json.dumps({
-    "scale": {"path": sys.argv[2], "sha256": sys.argv[3], "expected": 1000},
+    os.environ["EXPERIMENT_PHASE"]: {
+        "path": sys.argv[2],
+        "sha256": sys.argv[3],
+        "expected": int(os.environ["EXPECTED_DOCUMENTS"]),
+    },
 }, indent=2) + "\n", encoding="utf-8")
 PY
 
@@ -575,15 +580,13 @@ submit_phase() {
     local prefix="${RUN_FAMILY}_${phase}"
     local experiment_root="$PROJECT2_STATE_ROOT/$prefix" coordinator live_jobs state
     local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"
-    if [[ "$phase" == "scale" ]]; then
-        validate_service_jobs || { echo "All vision services must be running before scale submission" >&2; return 1; }
-    fi
+    validate_service_jobs || { echo "All vision services must be running before phase submission" >&2; return 1; }
     ACTIVE_EXPERIMENT_ROOT="$experiment_root"
     ACTIVE_PHASE="$phase"
     PHASE_ABORT_HANDLED=0
     env \
         PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" PDF_ROOT="$pdf_root" RUN_PREFIX="$prefix" \
-        RUN_GROUP="$prefix" REQUESTED_SAMPLE_SIZE="$size" V100_WORKERS=0 A100_WORKERS=0 \
+        RUN_GROUP="$prefix" REQUESTED_SAMPLE_SIZE="$size" EXPERIMENT_PHASE="$phase" V100_WORKERS=0 A100_WORKERS=0 \
         EXTERNAL_CHANDRA_SERVICES=1 SERVICE_SESSION_ROOT="$SERVICE_SESSION_ROOT" \
         CHANDRA_ROUTING_MODE="$routing_mode" CHANDRA_FAILURE_FALLBACK=enabled \
         CHANDRA_CLIENT_CONCURRENCY="$CHANDRA_CLIENT_CONCURRENCY" \
@@ -608,12 +611,10 @@ submit_phase() {
         return 1
     fi
     ACTIVE_SUBMITTER_PID=""
-    if [[ "$phase" == "scale" ]]; then
-        if ! validate_service_jobs; then
-            abort_phase "$experiment_root" "$phase" \
-                "a vision service stopped before scale binding" || return 2
-            return 1
-        fi
+    if ! validate_service_jobs; then
+        abort_phase "$experiment_root" "$phase" \
+            "a vision service stopped before phase binding" || return 2
+        return 1
     fi
     if ! timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
         python3 "$session_tool" bind --root "$SERVICE_SESSION_ROOT" \
@@ -648,7 +649,7 @@ submit_phase() {
             fi
         fi
         now_epoch="$(date +%s)"
-        if [[ "$phase" == "scale" && "$REBALANCING_MODE" == "enabled" && \
+        if [[ "$REBALANCING_MODE" == "enabled" && \
               $((now_epoch - last_rebalance_epoch)) -ge "$REBALANCE_POLL_SECONDS" ]]; then
             if ! python3 "$rebalancer" \
                 --queue-root "$experiment_root/gpu-queue" \
@@ -676,8 +677,20 @@ submit_phase() {
             "coordinator failed with state $state" || return 2
         return 1
     fi
+    if [[ "$phase" == "canary" ]]; then
+        if ! python3 \
+            "$PROJECT_ROOT/scripts/text-extraction/document-routing/final/scale_readiness_gate.py" \
+            canary --experiment-root "$experiment_root" \
+            --output "$experiment_root/canary_readiness.json"; then
+            echo "Canary readiness gate failed; larger runs are not authorized." >&2
+            ACTIVE_EXPERIMENT_ROOT=""
+            ACTIVE_PHASE=""
+            return 1
+        fi
+    fi
     ACTIVE_EXPERIMENT_ROOT=""
     ACTIVE_PHASE=""
 }
 
-submit_phase scale "$SCALE_PDF_LIST" "$SCALE_PDF_ROOT" 1000 1
+submit_phase "$EXPERIMENT_PHASE" "$SCALE_PDF_LIST" "$SCALE_PDF_ROOT" \
+    "$EXPECTED_DOCUMENTS" 1
