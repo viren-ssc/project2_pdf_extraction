@@ -10,6 +10,7 @@ outputs/*
 .u/
 .w/
 scripts/text-extraction/document-routing/final/.cpu-ledger-test-*/
+scripts/text-extraction/document-routing/final/.chandra-streaming-test-*/
 scripts/text-extraction/document-routing/final/.experiment-status-test-*/
 scripts/text-extraction/document-routing/final/.prepare-inputs-test-*/
 
