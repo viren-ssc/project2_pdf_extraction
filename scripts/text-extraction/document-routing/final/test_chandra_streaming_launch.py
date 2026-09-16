@@ -231,6 +231,69 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
             "chandra_services\\tgpsc7\\ta100\\texternal\\t4", coordinator
         )
 
+    def test_model_services_use_independent_bounded_client_concurrency(
+        self,
+    ) -> None:
+        """Each service supervises distinct queue callers for its model."""
+
+        outer_submitter = (
+            ROOT / "slurm/scale-experiment/submit_chandra_streaming_pipeline.sh"
+        ).read_text()
+        controller = (
+            ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh"
+        ).read_text()
+        inner_submitter = (
+            ROOT / "slurm/scale-experiment/submit_multicluster_experiment.sh"
+        ).read_text()
+        service = (
+            ROOT / "slurm/scale-experiment/run_chandra_service.sh"
+        ).read_text()
+        wrapper = (
+            ROOT / "slurm/final/run_model_queue_worker.sh"
+        ).read_text()
+
+        self.assertIn(
+            'CHANDRA_CLIENT_CONCURRENCY="${CHANDRA_CLIENT_CONCURRENCY:-1}"',
+            outer_submitter,
+        )
+        self.assertIn(
+            'GRANITE_CLIENT_CONCURRENCY="${GRANITE_CLIENT_CONCURRENCY:-1}"',
+            outer_submitter,
+        )
+        self.assertIn(
+            "CHANDRA_CLIENT_CONCURRENCY=$CHANDRA_CLIENT_CONCURRENCY",
+            controller,
+        )
+        self.assertIn(
+            "GRANITE_CLIENT_CONCURRENCY=$GRANITE_CLIENT_CONCURRENCY",
+            controller,
+        )
+        self.assertIn('"client_concurrency": {', inner_submitter)
+        self.assertIn('"chandra": $CHANDRA_CLIENT_CONCURRENCY', inner_submitter)
+        self.assertIn('"granite": $GRANITE_CLIENT_CONCURRENCY', inner_submitter)
+        self.assertIn(
+            'client_concurrency="$CHANDRA_CLIENT_CONCURRENCY"', service
+        )
+        self.assertIn(
+            'client_concurrency="$GRANITE_CLIENT_CONCURRENCY"', service
+        )
+        self.assertIn('launch_queue_worker()', service)
+        self.assertIn('setsid bash "$model_queue_worker"', service)
+        self.assertIn('MODEL_CLIENT_CONCURRENCY="$client_concurrency"', service)
+        self.assertIn(
+            'MODEL_CLIENT_CONCURRENCY="${MODEL_CLIENT_CONCURRENCY:-1}"',
+            wrapper,
+        )
+        self.assertIn(
+            "caller_index<MODEL_CLIENT_CONCURRENCY",
+            wrapper,
+        )
+        self.assertIn('--worker-id "$WORKER_ID-caller-$caller_index"', wrapper)
+        self.assertIn(
+            '--client-concurrency "$MODEL_CLIENT_CONCURRENCY"', wrapper
+        )
+        self.assertIn('--caller-index "$caller_index"', wrapper)
+
     def test_direct_scale_uses_only_the_1000_pdf_inputs(self) -> None:
         submitter = (ROOT / "slurm/scale-experiment/submit_chandra_streaming_pipeline.sh").read_text()
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
@@ -541,7 +604,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertNotIn(
             'parse_markdown("<p>Chandra task import smoke test</p>")', service
         )
-        self.assertIn('setsid "$model_python" "$queue_tool" worker', service)
+        self.assertIn('setsid bash "$model_queue_worker"', service)
         self.assertNotIn('python3 "$queue_tool" worker', service)
         self.assertLess(
             service.index("from chandra.prompts import PROMPT_MAPPING"),
@@ -556,6 +619,9 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         controller = (
             ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh"
         ).read_text()
+        wrapper = (
+            ROOT / "slurm/final/run_model_queue_worker.sh"
+        ).read_text()
         self.assertIn('expected_model_kind="chandra"', service)
         self.assertIn(
             '[[ "$SERVICE_SLOT" =~ ^[0-7]$ ]]',
@@ -567,7 +633,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         )
         self.assertIn('GRANITE_PYTHON', service)
         self.assertIn('ibm-granite/granite-vision-4.1-4b', service)
-        self.assertIn('--model-kind "$SERVICE_MODEL_KIND"', service)
+        self.assertIn('MODEL_KIND="$SERVICE_MODEL_KIND"', service)
+        self.assertIn('--model-kind "$MODEL_KIND"', wrapper)
         self.assertIn('{"chandra_ocr"}', queue)
         self.assertIn('return {"chart", "photograph", "map"}', queue)
         self.assertIn('if model_kind != "granite":', queue)

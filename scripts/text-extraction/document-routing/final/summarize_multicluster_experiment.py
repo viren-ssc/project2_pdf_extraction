@@ -154,6 +154,75 @@ def read_gpu_shell_statuses(folder: Path) -> list[dict[str, Any]]:
     return records
 
 
+def physical_gpu_allocation_seconds(records: list[dict[str, Any]]) -> float:
+    """Count concurrent callers on one service as one GPU allocation."""
+
+    service_records: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    total_seconds = 0.0
+
+    for record in records:
+        service_identity = str(record.get("service_identity") or "").strip()
+        if service_identity:
+            service_records[service_identity].append(record)
+            continue
+        runtime = record.get("runtime_seconds")
+        if isinstance(runtime, (int, float)) and runtime >= 0:
+            total_seconds += float(runtime)
+
+    for callers in service_records.values():
+        intervals = []
+        fallback_runtimes = []
+        for caller in callers:
+            started = caller.get("started_epoch", caller.get("allocated_epoch"))
+            ended = caller.get("ended_epoch")
+            runtime = caller.get("runtime_seconds")
+            if (
+                isinstance(started, (int, float))
+                and isinstance(ended, (int, float))
+                and ended >= started
+            ):
+                intervals.append((float(started), float(ended)))
+            if isinstance(runtime, (int, float)) and runtime >= 0:
+                fallback_runtimes.append(float(runtime))
+
+        merged_seconds = 0.0
+        if intervals:
+            current_start, current_end = sorted(intervals)[0]
+            for started, ended in sorted(intervals)[1:]:
+                if started <= current_end:
+                    current_end = max(current_end, ended)
+                else:
+                    merged_seconds += current_end - current_start
+                    current_start, current_end = started, ended
+            merged_seconds += current_end - current_start
+        total_seconds += max(
+            merged_seconds,
+            max(fallback_runtimes, default=0.0),
+        )
+
+    return total_seconds
+
+
+def physical_gpu_allocations_by_cluster(
+    records: list[dict[str, Any]],
+) -> Counter[str]:
+    """Count one physical allocation for all callers on a service."""
+
+    allocations: Counter[str] = Counter()
+    service_identities: set[str] = set()
+    for record in records:
+        cluster = str(record.get("cluster") or "")
+        if not cluster:
+            continue
+        service_identity = str(record.get("service_identity") or "").strip()
+        if not service_identity:
+            allocations[cluster] += 1
+        elif service_identity not in service_identities:
+            service_identities.add(service_identity)
+            allocations[cluster] += 1
+    return allocations
+
+
 def metric_summary(values: list[float]) -> dict[str, float | int | None]:
     """Summarize one timing metric without retaining every sample."""
 
@@ -1048,10 +1117,8 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
             record.get("requested_workers", 0) or 0
         )
 
-    allocated_workers_by_cluster = Counter(
-        str(record.get("cluster"))
-        for record in gpu_allocation_records
-        if record.get("cluster") not in (None, "")
+    allocated_workers_by_cluster = physical_gpu_allocations_by_cluster(
+        gpu_allocation_records
     )
     task_runtimes = [
         float(record["attempt_runtime_seconds"])
@@ -1172,10 +1239,8 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         task_manifests, gpu_terminals, gpu_attempts
     )
     gpu_service_summary = service_gpu_metrics(service_root, gpu_terminals)
-    allocated_gpu_seconds = sum(
-        float(record.get("runtime_seconds") or 0.0)
-        for record in gpu_allocation_records
-        if isinstance(record.get("runtime_seconds"), (int, float))
+    allocated_gpu_seconds = physical_gpu_allocation_seconds(
+        gpu_allocation_records
     )
     observed_gpu_seconds = float(
         gpu_service_summary["total_observed_gpu_seconds"]
@@ -1340,8 +1405,32 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
                 requested_workers_by_cluster.items()
             )
         },
-        "gpu_worker_allocations": len(gpu_allocation_records),
+        "gpu_worker_allocations": sum(allocated_workers_by_cluster.values()),
         "gpu_worker_process_records": len(gpu_workers),
+        "gpu_client_concurrency_observed_by_model": {
+            model_kind: max(
+                int(record.get("client_concurrency") or 1)
+                for record in gpu_workers
+                if str(record.get("model_kind") or "granite") == model_kind
+            )
+            for model_kind in sorted({
+                str(record.get("model_kind") or "granite")
+                for record in gpu_workers
+            })
+        },
+        "gpu_queue_callers_by_model": dict(Counter(
+            str(record.get("model_kind") or "granite")
+            for record in gpu_workers
+        )),
+        "physical_gpu_allocation_seconds": round(allocated_gpu_seconds, 4),
+        "physical_gpu_allocation_seconds_by_cluster": {
+            cluster: round(physical_gpu_allocation_seconds([
+                record
+                for record in gpu_allocation_records
+                if str(record.get("cluster") or "") == cluster
+            ]), 4)
+            for cluster in sorted(allocated_workers_by_cluster)
+        },
         "gpu_worker_expected_cleanup_count": expected_cleanup_workers,
         "gpu_worker_failure_count": failed_worker_exits,
         "gpu_worker_job_exit_counts": dict(Counter(

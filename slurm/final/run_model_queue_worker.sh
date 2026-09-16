@@ -10,7 +10,7 @@ if [[ -n "${MODEL_ENDPOINT_FILE:-}" ]]; then
 fi
 : "${MODEL_ENDPOINT:?MODEL_ENDPOINT or MODEL_ENDPOINT_FILE was not supplied}"
 
-PROJECT_ROOT="/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction"
+PROJECT_ROOT="${PROJECT_ROOT:-/fs/vnas_Hssc/dsai/vib000/canai_projects/project2_pdf_extraction}"
 PIPELINE_FOLDER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final"
 MODEL_HOST="${MODEL_ENDPOINT%%:*}"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$MODEL_HOST,127.0.0.1,localhost"
@@ -36,16 +36,20 @@ if [[ -n "${GPU_QUEUE_ROOT:-}" ]]; then
     : "${WORKER_CLUSTER:?WORKER_CLUSTER was not supplied}"
     : "${GPU_WORKER_MAX_TASKS:?GPU_WORKER_MAX_TASKS was not supplied}"
     : "${GPU_WORKER_IDLE_SECONDS:?GPU_WORKER_IDLE_SECONDS was not supplied}"
+    MODEL_CLIENT_CONCURRENCY="${MODEL_CLIENT_CONCURRENCY:-1}"
+    [[ "$MODEL_CLIENT_CONCURRENCY" =~ ^[1-3]$ ]] || {
+        echo "MODEL_CLIENT_CONCURRENCY must be 1, 2, or 3." >&2
+        exit 2
+    }
     ARRAY_TASK_ID="${SLURM_ARRAY_TASK_ID:-0}"
-    WORKER_ID="${WORKER_CLUSTER}-${MODEL_KIND}-${SLURM_JOB_ID}-${ARRAY_TASK_ID}"
-    DEADLINE="$(( $(date +%s) + ${GPU_WORKER_LIFETIME_SECONDS:-85800} ))"
+    WORKER_ID="${WORKER_ID:-${WORKER_CLUSTER}-${MODEL_KIND}-${SLURM_JOB_ID}-${ARRAY_TASK_ID}}"
+    DEADLINE="${GPU_WORKER_DEADLINE_EPOCH:-$(( $(date +%s) + ${GPU_WORKER_LIFETIME_SECONDS:-85800} ))}"
     worker_arguments=(
         --queue-root "$GPU_QUEUE_ROOT"
         --cluster "$WORKER_CLUSTER"
         --gpu-target a100
         --slurm-job-id "$SLURM_JOB_ID"
         --slurm-array-task-id "$ARRAY_TASK_ID"
-        --worker-id "$WORKER_ID"
         --max-tasks "$GPU_WORKER_MAX_TASKS"
         --idle-seconds "$GPU_WORKER_IDLE_SECONDS"
         --worker-deadline-epoch "$DEADLINE"
@@ -67,9 +71,51 @@ if [[ -n "${GPU_QUEUE_ROOT:-}" ]]; then
             --model-endpoint "http://$MODEL_ENDPOINT/v1/chat/completions"
         )
     fi
-    "$MODEL_PYTHON" "$PIPELINE_FOLDER/gpu_task_queue.py" worker \
-        "${worker_arguments[@]}"
-    exit 0
+    active_pids=()
+    stop_callers() {
+        local caller_pid
+        trap - EXIT INT TERM
+        for caller_pid in "${active_pids[@]}"; do
+            kill "$caller_pid" 2>/dev/null || true
+        done
+        for caller_pid in "${active_pids[@]}"; do
+            wait "$caller_pid" 2>/dev/null || true
+        done
+    }
+    trap 'stop_callers; exit 130' INT
+    trap 'stop_callers; exit 143' TERM
+    trap stop_callers EXIT
+    for (( caller_index=0; caller_index<MODEL_CLIENT_CONCURRENCY; caller_index++ ))
+    do
+        "$MODEL_PYTHON" "$PIPELINE_FOLDER/gpu_task_queue.py" worker \
+            "${worker_arguments[@]}" \
+            --worker-id "$WORKER_ID-caller-$caller_index" \
+            --client-concurrency "$MODEL_CLIENT_CONCURRENCY" \
+            --caller-index "$caller_index" &
+        active_pids+=("$!")
+    done
+    caller_status=0
+    while (( ${#active_pids[@]} > 0 )); do
+        finished_pid=""
+        if wait -n -p finished_pid "${active_pids[@]}"; then
+            caller_status=0
+        else
+            caller_status=$?
+        fi
+        remaining_pids=()
+        for caller_pid in "${active_pids[@]}"; do
+            if [[ "$caller_pid" != "$finished_pid" ]]; then
+                remaining_pids+=("$caller_pid")
+            fi
+        done
+        active_pids=("${remaining_pids[@]}")
+        if (( caller_status != 0 )); then
+            stop_callers
+            exit "$caller_status"
+        fi
+    done
+    trap - EXIT INT TERM
+    exit "$caller_status"
 fi
 
 : "${TASKS_JSONL:?TASKS_JSONL was not supplied}"

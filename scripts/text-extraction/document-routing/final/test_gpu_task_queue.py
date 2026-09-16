@@ -66,6 +66,30 @@ class GpuTaskQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             QUEUE.allowed_task_types_for_model("unknown")
 
+    def test_worker_concurrency_requires_bounded_endpoint_callers(self) -> None:
+        """Multiple callers are valid only for one isolated service endpoint."""
+
+        QUEUE.validate_worker_concurrency(argparse.Namespace(
+            client_concurrency=2,
+            caller_index=1,
+            model_endpoint="http://127.0.0.1:8000/v1/chat/completions",
+        ))
+        for concurrency, caller_index, endpoint, message in (
+            (4, 0, "http://127.0.0.1:8000", "must be 1, 2, or 3"),
+            (2, 2, "http://127.0.0.1:8000", "configured caller"),
+            (2, 0, None, "isolated model service endpoint"),
+        ):
+            with self.subTest(
+                concurrency=concurrency,
+                caller_index=caller_index,
+            ):
+                with self.assertRaisesRegex(ValueError, message):
+                    QUEUE.validate_worker_concurrency(argparse.Namespace(
+                        client_concurrency=concurrency,
+                        caller_index=caller_index,
+                        model_endpoint=endpoint,
+                    ))
+
     def test_retryability_distinguishes_deterministic_failures(self) -> None:
         self.assertFalse(
             QUEUE.failure_is_retryable(
@@ -1056,6 +1080,8 @@ class GpuTaskQueueTests(unittest.TestCase):
             self.assertEqual(result, 1)
             self.assertEqual(queue.claim_calls, 0)
             self.assertEqual(queue.records[-1]["status"], "failed")
+            self.assertEqual(queue.records[-1]["client_concurrency"], 1)
+            self.assertEqual(queue.records[-1]["caller_index"], 0)
             self.assertEqual(
                 queue.records[-1]["exit_reason"],
                 "model_initialization_failed",

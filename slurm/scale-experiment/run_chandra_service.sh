@@ -18,7 +18,8 @@ set -euo pipefail
 umask 0077
 
 for name in PROJECT_ROOT SERVICE_SESSION_ROOT SERVICE_SLOT SERVICE_MODEL_KIND \
-    PROJECT_COMMIT SLURM_JOB_ID
+    PROJECT_COMMIT SLURM_JOB_ID CHANDRA_CLIENT_CONCURRENCY \
+    GRANITE_CLIENT_CONCURRENCY
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
 done
@@ -35,11 +36,17 @@ if [[ "$SERVICE_MODEL_KIND" == "chandra" ]]; then
     model_id="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
     model_revision="${CHANDRA_MODEL_REVISION:-af93b47dba1b47b6640c86ccf487ed2260ab9a09}"
     model_python="${CHANDRA_PYTHON:-/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-chandra-ocr2/bin/python}"
+    client_concurrency="$CHANDRA_CLIENT_CONCURRENCY"
 else
     model_id="${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}"
     model_revision="${GRANITE_MODEL_REVISION:-}"
     model_python="${GRANITE_PYTHON:-/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl/bin/python}"
+    client_concurrency="$GRANITE_CLIENT_CONCURRENCY"
 fi
+[[ "$client_concurrency" =~ ^[1-3]$ ]] || {
+    echo "Client concurrency must be 1, 2, or 3" >&2
+    exit 2
+}
 [[ -x "$model_python" ]] || { echo "Vision model Python is missing: $model_python" >&2; exit 1; }
 model_cache="${HF_HUB_CACHE:-${HF_HOME:?HF_HOME is unavailable}/hub}"
 model_repo_cache="models--${model_id//\//--}"
@@ -56,7 +63,7 @@ PY
     model_revision="$(basename -- "$model_path")"
 fi
 session_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py"
-queue_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
+model_queue_worker="$PROJECT_ROOT/slurm/final/run_model_queue_worker.sh"
 generation="$(python3 - "$SERVICE_SESSION_ROOT" "$SERVICE_SLOT" <<'PY'
 import re
 import sys
@@ -492,6 +499,27 @@ probe_inference_if_due() {
     (( inference_probe_failures < 3 ))
 }
 
+launch_queue_worker() {
+    local worker_suffix="${1:-}"
+    local worker_name="$SERVICE_MODEL_KIND-slot-$SERVICE_SLOT-binding-$active_binding$worker_suffix"
+    local service_identity="$SLURM_JOB_ID:$SERVICE_SLOT:$generation:$SERVICE_MODEL_KIND:$gpu_uuid"
+    MODEL_KIND="$SERVICE_MODEL_KIND" \
+    MODEL_ENDPOINT="127.0.0.1:$port" \
+    GPU_QUEUE_ROOT="$queue_root" \
+    WORKER_CLUSTER=gpsc7 \
+    GPU_WORKER_MAX_TASKS=1000000 \
+    GPU_WORKER_IDLE_SECONDS=30 \
+    GPU_WORKER_DEADLINE_EPOCH="$deadline" \
+    MODEL_CLIENT_CONCURRENCY="$client_concurrency" \
+    SERVICE_IDENTITY="$service_identity" \
+    WORKER_ID="$worker_name" \
+    SLURM_ARRAY_TASK_ID="$SERVICE_SLOT" \
+    CHANDRA_MODEL_ID="$model_id" \
+    GRANITE_MODEL_ID="$model_id" \
+        setsid bash "$model_queue_worker" &
+    worker_pid=$!
+}
+
 validate_task_dependencies || exit 1
 while ! start_server; do
     (( server_restarts += 1 ))
@@ -558,15 +586,7 @@ PY
         if (( binding_generation > active_binding )); then
             active_binding="$binding_generation"
             deadline=$(( $(date +%s) + 604000 ))
-            setsid "$model_python" "$queue_tool" worker --queue-root "$queue_root" --cluster gpsc7 \
-                --gpu-target a100 --slurm-job-id "$SLURM_JOB_ID" \
-                --slurm-array-task-id "$SERVICE_SLOT" \
-                --worker-id "$SERVICE_MODEL_KIND-slot-$SERVICE_SLOT-binding-$active_binding" \
-                --max-tasks 1000000 --idle-seconds 30 --worker-deadline-epoch "$deadline" \
-                --model-id "$model_id" --model-kind "$SERVICE_MODEL_KIND" \
-                --model-endpoint "http://127.0.0.1:$port/v1/chat/completions" \
-                --service-identity "$SLURM_JOB_ID:$SERVICE_SLOT:$generation:$SERVICE_MODEL_KIND:$gpu_uuid" &
-            worker_pid=$!
+            launch_queue_worker
             failed_probes=0
             while kill -0 "$worker_pid" 2>/dev/null
             do
@@ -582,15 +602,7 @@ PY
                     while ! restart_server; do
                         (( server_restarts < 2 )) || exit 1
                     done
-                    setsid "$model_python" "$queue_tool" worker --queue-root "$queue_root" --cluster gpsc7 \
-                        --gpu-target a100 --slurm-job-id "$SLURM_JOB_ID" \
-                        --slurm-array-task-id "$SERVICE_SLOT" \
-                        --worker-id "$SERVICE_MODEL_KIND-slot-$SERVICE_SLOT-binding-$active_binding-restart-$generation" \
-                        --max-tasks 1000000 --idle-seconds 30 --worker-deadline-epoch "$deadline" \
-                        --model-id "$model_id" --model-kind "$SERVICE_MODEL_KIND" \
-                        --model-endpoint "http://127.0.0.1:$port/v1/chat/completions" \
-                        --service-identity "$SLURM_JOB_ID:$SERVICE_SLOT:$generation:$SERVICE_MODEL_KIND:$gpu_uuid" &
-                    worker_pid=$!
+                    launch_queue_worker "-restart-$generation"
                     failed_probes=0
                     inference_probe_failures=0
                     last_inference_probe_epoch=0

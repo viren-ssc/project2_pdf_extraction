@@ -63,6 +63,43 @@ class MulticlusterSummaryTests(unittest.TestCase):
         )
         return experiment, run_folders
 
+    def test_gpu_allocation_seconds_deduplicate_service_callers(self) -> None:
+        """Caller processes on one service must not multiply GPU-hours."""
+
+        records = [
+            {
+                "service_identity": "service-a",
+                "cluster": "gpsc7",
+                "started_epoch": 100,
+                "ended_epoch": 200,
+                "runtime_seconds": 100,
+            },
+            {
+                "service_identity": "service-a",
+                "cluster": "gpsc7",
+                "started_epoch": 105,
+                "ended_epoch": 195,
+                "runtime_seconds": 90,
+            },
+            {
+                "service_identity": "service-b",
+                "cluster": "gpsc7",
+                "started_epoch": 120,
+                "ended_epoch": 220,
+                "runtime_seconds": 100,
+            },
+            {"cluster": "gpsc5", "runtime_seconds": 50},
+        ]
+
+        self.assertEqual(
+            SUMMARY.physical_gpu_allocation_seconds(records),
+            250.0,
+        )
+        self.assertEqual(
+            SUMMARY.physical_gpu_allocations_by_cluster(records),
+            {"gpsc5": 1, "gpsc7": 2},
+        )
+
     @staticmethod
     def write_committed_publication(
         queue_root: Path,

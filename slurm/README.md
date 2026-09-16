@@ -100,9 +100,18 @@ the number that run concurrently:
 SCALE_PDF_LIST=/path/to/scale-list.txt \
 SCALE_PDF_ROOT=/path/to/scale-pdfs \
 CPU_CONCURRENCY=unlimited \
+CHANDRA_CLIENT_CONCURRENCY=1 \
+GRANITE_CLIENT_CONCURRENCY=1 \
 RUN_FAMILY=direct_1000_run_name \
 bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```
+
+Each service can run one, two, or three independent queue callers against its
+local vLLM endpoint. Chandra and Granite are configured separately. Both
+default to one until isolated 1, 2, and 3 caller benchmarks show at least a 15
+percent throughput gain without a quality or terminal-failure regression.
+Every caller keeps its own claim, lease, result, retry, and provenance record.
+The selected values are stored in `resource_configuration.json`.
 
 Cross-cluster SLURM dependencies are not assumed. CPU, GPU, and finalization
 workers coordinate through atomic files under the experiment root. Each CPU

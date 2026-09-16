@@ -2684,12 +2684,27 @@ def allowed_task_types_for_model(model_kind: str) -> set[str]:
     raise ValueError(f"Unsupported model kind: {model_kind}")
 
 
+def validate_worker_concurrency(args: argparse.Namespace) -> None:
+    """Reject unsafe caller layouts before a worker begins processing."""
+
+    if args.client_concurrency not in {1, 2, 3}:
+        raise ValueError("client_concurrency must be 1, 2, or 3")
+    if not 0 <= args.caller_index < args.client_concurrency:
+        raise ValueError("caller_index must identify one configured caller")
+    if args.client_concurrency > 1 and not args.model_endpoint:
+        raise ValueError(
+            "Concurrent callers require an isolated model service endpoint"
+        )
+
+
 def worker_process(args: argparse.Namespace) -> int:
-    """Run one persistent GPU allocation until its queue work is done."""
+    """Run one queue caller until its assigned model work is done."""
 
     queue = GpuTaskQueue.open(args.queue_root)
     pipeline = load_pipeline_module()
     allocated_epoch = epoch_now()
+    client_concurrency = int(getattr(args, "client_concurrency", 1))
+    caller_index = int(getattr(args, "caller_index", 0))
     worker_record: dict[str, Any] = {
         "schema_version": QUEUE_SCHEMA_VERSION,
         "worker_id": args.worker_id,
@@ -2699,6 +2714,9 @@ def worker_process(args: argparse.Namespace) -> int:
         "slurm_array_task_id": args.slurm_array_task_id,
         "allocated_epoch": allocated_epoch,
         "model_id": args.model_id,
+        "model_kind": getattr(args, "model_kind", "granite"),
+        "client_concurrency": client_concurrency,
+        "caller_index": caller_index,
         "model_load_seconds": None,
         "first_claim_epoch": None,
         "last_task_epoch": None,
@@ -2731,6 +2749,8 @@ def worker_process(args: argparse.Namespace) -> int:
         "slurm_job_id": args.slurm_job_id,
         "worker_id": args.worker_id,
         "service_identity": getattr(args, "service_identity", None),
+        "client_concurrency": client_concurrency,
+        "caller_index": caller_index,
     }
 
     try:
@@ -2849,6 +2869,8 @@ def worker_process(args: argparse.Namespace) -> int:
                 "model_id": args.model_id,
                 "gpu_target": args.gpu_target,
                 "service_identity": getattr(args, "service_identity", None),
+                "client_concurrency": client_concurrency,
+                "caller_index": caller_index,
                 "request_started_epoch": epoch_now(),
             }
 
@@ -3183,6 +3205,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     worker.add_argument("--model-endpoint")
     worker.add_argument("--service-identity")
+    worker.add_argument("--client-concurrency", type=int, default=1)
+    worker.add_argument("--caller-index", type=int, default=0)
     worker.add_argument(
         "--output-language", choices=("auto", "en", "fr"), default="auto"
     )
@@ -3286,6 +3310,7 @@ def main() -> None:
         for name in ("max_tasks", "idle_seconds"):
             if getattr(args, name) < 1:
                 raise ValueError(f"{name} must be at least 1")
+        validate_worker_concurrency(args)
 
         raise SystemExit(worker_process(args))
 
