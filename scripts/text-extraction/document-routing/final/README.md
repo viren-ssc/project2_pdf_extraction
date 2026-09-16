@@ -1639,6 +1639,15 @@ writes `page_checkpoint_summary.json`. This records how many pages were reused
 and reprocessed. The experiment status includes the aggregate counts under
 `cpu.page_checkpointing`.
 
+Scale runs publish each page's Granite and Chandra tasks immediately after its
+checkpoint generation commits. Reused pages publish through the same
+idempotent operation. Task IDs include the source PDF hash, source page,
+artifact hash, task type, model, and prompt version, so a CPU retry cannot
+duplicate completed GPU work. Empty pages are also declared. The CPU producer
+closes only after document merge and form processing succeed, declaring the
+authoritative task IDs for every source page. Finalization waits for this
+closure and for every declared task to reach a terminal state.
+
 ### Stage 3: charts
 
 Run this on a V100 allocation, not directly on the login node:
@@ -2055,10 +2064,11 @@ number of simultaneous one-GPU workers requested by this workflow. It does not
 override account, QOS, partition, priority, or availability limits.
 
 The submitter chunks CPU and finalize arrays with `ARRAY_CHUNK_SIZE`, which
-defaults to 1,000. After every CPU chunk terminates, each PDF has an independent
-status record. The coordinator builds an exact successful-run list, records
-missing or failed CPU runs in `cpu_failures.tsv`, builds compact task shards
-only from successful runs, and finalizes only those runs after GPU completion.
+defaults to 1,000. Each committed page publishes GPU work while later pages are
+still extracting. After every CPU chunk terminates, each PDF has an independent
+status record. The coordinator records missing or failed CPU runs in
+`cpu_failures.tsv` and finalizes only producers that are closed and whose
+declared GPU tasks are terminal.
 
 Individual picture failures, including missing crops and malformed task lines,
 are recorded in failure JSONL files. A valid failed task also receives picture

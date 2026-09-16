@@ -695,7 +695,7 @@ def validate_chandra_task(task: Any, trusted_run_roots: set[Path]) -> dict[str, 
         "dpi", "max_tokens", "temperature", "top_p", "priority", "route_class",
         "expected_language", "formula_region_hints",
     }
-    optional = {"routing_reasons", "system_prompt"}
+    optional = {"model_id", "routing_reasons", "system_prompt"}
     missing = required - set(task)
     unexpected = set(task) - required - optional
     if missing or unexpected:

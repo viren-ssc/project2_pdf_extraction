@@ -40,6 +40,7 @@ from typing import Any
 PIPELINE_VERSION = "final-2.2"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 GRANITE_PROMPT_VERSION = "granite-grounded-1.0"
+CHANDRA_MODEL_ID = "datalab-to/chandra-ocr-2"
 PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.1"
 PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.1"
 LEGACY_PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.0"
@@ -488,6 +489,8 @@ def validate_granite_task(
     }
     optional = {
         "classification_confidence",
+        "model_id",
+        "prompt_version",
         # Retained while old experimental shards are migrated.
         "output_language",
     }
@@ -1406,6 +1409,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--page-checkpoint-schema-version",
         default="page-checkpoint-1.0",
     )
+    extract_parser.add_argument(
+        "--gpu-queue-root",
+        type=Path,
+        help="Shared GPU queue receiving committed page tasks immediately.",
+    )
+    extract_parser.add_argument("--document-index", type=int)
+    extract_parser.add_argument("--run-folder-list", type=Path)
+    extract_parser.add_argument("--producer-cluster")
+    extract_parser.add_argument("--producer-job-id")
+    extract_parser.add_argument("--producer-worker-id")
     extract_parser.add_argument(
         "--docling-timeout-seconds", type=int, default=600,
         choices=(600, 1200, 2400),
@@ -2402,6 +2415,8 @@ def run_docling_extraction(
                         "confidence": 0.0,
                         "source": "pending_page_language",
                     },
+                    "model_id": GRANITE_MODEL_ID,
+                    "prompt_version": GRANITE_PROMPT_VERSION,
                 }
             )
 
@@ -2719,6 +2734,7 @@ def run_docling_extraction(
                 ),
                 "prompt_name": "ocr_layout",
                 "prompt_version": "chandra-packaged-ocr-layout-1",
+                "model_id": CHANDRA_MODEL_ID,
                 "dpi": 200,
                 "max_tokens": 12_384,
                 "temperature": 0,
@@ -3404,6 +3420,13 @@ def run_extraction(args: argparse.Namespace) -> None:
             inspection_path=inspection_path,
         )
     run_form_processing(output_folder=output_folder)
+    if args.gpu_queue_root is not None:
+        from gpu_task_queue import GpuTaskQueue
+
+        GpuTaskQueue.open(args.gpu_queue_root).close_producer(
+            args.document_index,
+            int(read_json(inspection_path)["page_count"]),
+        )
 
     print(f"Output folder: {output_folder}")
 
@@ -3418,7 +3441,41 @@ def run_checkpointed_docling_extraction(
 
     from importlib.metadata import PackageNotFoundError, version
 
-    from page_checkpoints import PageCheckpointStore, merge_page_generations
+    from page_checkpoints import (
+        PageCheckpointStore,
+        copy_page_artifacts,
+        jsonl_objects,
+        merge_page_generations,
+        read_object,
+        rewrite_paths,
+    )
+
+    queue_arguments = (
+        args.gpu_queue_root,
+        args.document_index,
+        args.run_folder_list,
+        args.producer_cluster,
+        args.producer_job_id,
+        args.producer_worker_id,
+    )
+    if any(value is not None for value in queue_arguments) and not all(
+        value is not None for value in queue_arguments
+    ):
+        raise ValueError(
+            "Streaming GPU publication requires queue root, document index, "
+            "run-folder list, cluster, job ID, and worker ID"
+        )
+    gpu_queue = None
+    producer = None
+    if args.gpu_queue_root is not None:
+        from gpu_task_queue import GpuTaskQueue
+
+        gpu_queue = GpuTaskQueue.open(args.gpu_queue_root)
+        producer = {
+            "cluster": args.producer_cluster,
+            "slurm_job_id": args.producer_job_id,
+            "worker_id": args.producer_worker_id,
+        }
 
     inspection = read_json(inspection_path)
     page_count = int(inspection.get("page_count", 0))
@@ -3461,27 +3518,58 @@ def run_checkpointed_docling_extraction(
             generation, record = reusable
             page_generations.append((generation, {**record, "reused": True}))
             reused_pages += 1
-            continue
+        else:
+            def extract_page(page_output: Path, selected_page: int) -> None:
+                run_docling_extraction(
+                    pdf_path=pdf_path,
+                    output_folder=page_output,
+                    inspection_path=inspection_path,
+                    languages=args.languages,
+                    chandra_routing_mode=args.chandra_routing_mode,
+                    force_chandra_pages=set(args.force_chandra_pages),
+                    handwriting_pages=set(args.handwriting_pages),
+                    routing_policy_path=args.routing_policy,
+                    docling_timeout_seconds=args.docling_timeout_seconds,
+                    page_range=(selected_page, selected_page),
+                )
 
-        def extract_page(page_output: Path, selected_page: int) -> None:
-            run_docling_extraction(
-                pdf_path=pdf_path,
-                output_folder=page_output,
-                inspection_path=inspection_path,
-                languages=args.languages,
-                chandra_routing_mode=args.chandra_routing_mode,
-                force_chandra_pages=set(args.force_chandra_pages),
-                handwriting_pages=set(args.handwriting_pages),
-                routing_policy_path=args.routing_policy,
-                docling_timeout_seconds=args.docling_timeout_seconds,
-                page_range=(selected_page, selected_page),
+            generation, record = store.commit_page(
+                page_number,
+                extract_page,
             )
+            page_generations.append((generation, {**record, "reused": False}))
 
-        generation, record = store.commit_page(
-            page_number,
-            extract_page,
-        )
-        page_generations.append((generation, {**record, "reused": False}))
+        if gpu_queue is not None:
+            copy_page_artifacts(generation, output_folder)
+            page_tasks = [
+                *jsonl_objects(generation / "picture_tasks.jsonl"),
+                *jsonl_objects(generation / "chandra_tasks.jsonl"),
+            ]
+            page_tasks = rewrite_paths(page_tasks, generation, output_folder)
+            page_manifest = rewrite_paths(
+                read_object(generation / "routing_manifest.json"),
+                generation,
+                output_folder,
+            )
+            picture_provenance = {
+                (
+                    int(page["page_number"]),
+                    int(picture.get("page_picture_number", 0)),
+                ): picture
+                for page in page_manifest.get("pages", [])
+                for picture in page.get("pictures", [])
+            }
+            gpu_queue.publish_page(
+                args.document_index,
+                output_folder,
+                args.run_folder_list,
+                page_number,
+                page_tasks,
+                str(pdf_path),
+                store.configuration.source_sha256,
+                producer,
+                picture_provenance,
+            )
 
     merged_manifest = merge_page_generations(
         output_folder,

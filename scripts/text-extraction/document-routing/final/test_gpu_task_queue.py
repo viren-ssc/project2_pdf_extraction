@@ -923,6 +923,96 @@ class GpuTaskQueueTests(unittest.TestCase):
                     published_epoch=123,
                 )
 
+    def test_page_retry_does_not_duplicate_completed_gpu_work(self) -> None:
+        """Republishing a checkpoint page retains one completed stable task."""
+
+        with test_directory() as temporary_folder:
+            root = Path(temporary_folder)
+            queue, run_folder, tasks = self.make_queue(root, publish=False)
+            run_list = root / "experiment" / "run_folders.txt"
+            producer = {"cluster": "local", "worker_id": "cpu-1"}
+            source_sha256 = "a" * 64
+            first = queue.publish_page(
+                1,
+                run_folder,
+                run_list,
+                1,
+                tasks,
+                "/source/document.pdf",
+                source_sha256,
+                producer,
+                published_epoch=90,
+            )
+            task_id = first["task_ids"][0]
+            paths = queue.paths_for_task_id(task_id)
+            QUEUE.write_json_atomically(paths.terminal_marker, {
+                "task_id": task_id,
+                "status": "success",
+                "completed_epoch": 100,
+            })
+            paths.pending_marker.rmdir()
+
+            second = queue.publish_page(
+                1,
+                run_folder,
+                run_list,
+                1,
+                tasks,
+                "/source/document.pdf",
+                source_sha256,
+                {"cluster": "local", "worker_id": "cpu-retry"},
+                published_epoch=110,
+            )
+
+            self.assertEqual(second["task_ids"], [task_id])
+            self.assertEqual(queue.status(now_epoch=110)["task_count"], 1)
+            self.assertTrue(paths.terminal_marker.is_file())
+            self.assertFalse(paths.pending_marker.exists())
+            queue.publish_page(
+                1,
+                run_folder,
+                run_list,
+                2,
+                [],
+                "/source/document.pdf",
+                source_sha256,
+                producer,
+                published_epoch=111,
+            )
+            closed = queue.close_producer(1, page_count=2, closed_epoch=120)
+            self.assertTrue(closed["producer_closed"])
+            self.assertEqual(
+                closed["declared_page_task_ids"],
+                {"1": [task_id], "2": []},
+            )
+
+    def test_stable_task_id_uses_content_and_model_identity(self) -> None:
+        with test_directory() as temporary_folder:
+            root = Path(temporary_folder)
+            queue, run_folder, tasks = self.make_queue(root, publish=False)
+            task = tasks[0]
+            baseline = queue.stable_task_id(1, run_folder, task, "a" * 64)
+            variants = []
+            for field, value in (
+                ("page_number", 2),
+                ("task_type", "photograph"),
+                ("model_id", "different-model"),
+                ("prompt_version", "different-prompt"),
+            ):
+                changed = {**task, field: value}
+                variants.append(
+                    queue.stable_task_id(1, run_folder, changed, "a" * 64)
+                )
+            variants.append(
+                queue.stable_task_id(1, run_folder, task, "b" * 64)
+            )
+            Path(task["image"]).write_bytes(b"different image")
+            variants.append(
+                queue.stable_task_id(1, run_folder, task, "a" * 64)
+            )
+
+            self.assertEqual(len(set([baseline, *variants])), len(variants) + 1)
+
     def test_completed_task_is_never_claimed_again(self) -> None:
         """A published success takes precedence over queue state."""
 
@@ -1339,7 +1429,7 @@ class GpuTaskQueueTests(unittest.TestCase):
         bounded_submission_call = coordinator.index(
             "submit_ready_batches", coordination_loop
         )
-        queue_publication = cpu_worker.index("publish-document")
+        queue_publication = cpu_worker.index("close-producer")
         cpu_status_publication = cpu_worker.index(
             'mv -- "$temporary_status" "$status_file"'
         )
@@ -1349,6 +1439,8 @@ class GpuTaskQueueTests(unittest.TestCase):
         self.assertLess(bounded_submission, coordination_loop)
         self.assertGreater(bounded_submission_call, coordination_loop)
         self.assertLess(queue_publication, cpu_status_publication)
+        self.assertIn('export DOCUMENT_INDEX="$SAMPLE_NUMBER"', cpu_worker)
+        self.assertIn('export PRODUCER_WORKER_ID="$PRODUCER_ID"', cpu_worker)
         self.assertIn("GPU_POOL_SUBMISSIONS == 0", coordinator)
         self.assertIn(
             "EXTERNAL_CHANDRA_SERVICES == 0 && \\",

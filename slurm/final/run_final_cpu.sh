@@ -131,4 +131,20 @@ if [[ -n "${PAGE_CHECKPOINT_ROOT:-}" ]]; then
     )
 fi
 
+if [[ -n "${GPU_QUEUE_ROOT:-}" ]]; then
+    : "${DOCUMENT_INDEX:?DOCUMENT_INDEX is required for streaming publication}"
+    : "${RUN_FOLDER_LIST:?RUN_FOLDER_LIST is required for streaming publication}"
+    : "${PRODUCER_CLUSTER:?PRODUCER_CLUSTER is required for streaming publication}"
+    : "${PRODUCER_JOB_ID:?PRODUCER_JOB_ID is required for streaming publication}"
+    : "${PRODUCER_WORKER_ID:?PRODUCER_WORKER_ID is required for streaming publication}"
+    EXTRACT_COMMAND+=(
+        --gpu-queue-root "$GPU_QUEUE_ROOT"
+        --document-index "$DOCUMENT_INDEX"
+        --run-folder-list "$RUN_FOLDER_LIST"
+        --producer-cluster "$PRODUCER_CLUSTER"
+        --producer-job-id "$PRODUCER_JOB_ID"
+        --producer-worker-id "$PRODUCER_WORKER_ID"
+    )
+fi
+
 "${EXTRACT_COMMAND[@]}"

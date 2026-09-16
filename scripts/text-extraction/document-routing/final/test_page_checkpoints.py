@@ -22,6 +22,7 @@ from page_checkpoints import (
     merge_page_generations,
     restore_inspection_checkpoint,
 )
+import pipeline as PIPELINE
 from pipeline import run_docling_extraction
 
 
@@ -368,6 +369,136 @@ class DoclingPageRangeTests(unittest.TestCase):
             self.assertTrue(
                 (output / "pages" / "markdown" / "page_007.md").is_file()
             )
+
+    def test_checkpoint_pages_publish_before_document_merge(self) -> None:
+        with test_directory() as root:
+            source = root / "source.pdf"
+            source.write_bytes(b"synthetic pdf")
+            inspection_path = root / "inspection.json"
+            write_json(inspection_path, {"page_count": 2, "pages": []})
+            output = root / "outputs" / "scale_000001_document"
+            output.mkdir(parents=True)
+            run_list = root / "run_folders.txt"
+            run_list.write_text(f"{output.resolve()}\n", encoding="utf-8")
+            generations = []
+            for page_number in (1, 2):
+                generation = root / f"page-{page_number}"
+                image = generation / "assets" / f"page_{page_number:03d}.png"
+                image.parent.mkdir(parents=True)
+                image.write_bytes(f"image-{page_number}".encode())
+                task = {
+                    "schema_version": "picture-task-2.1",
+                    "task_type": "chart",
+                    "source_run_folder": str(generation),
+                    "page_number": page_number,
+                    "picture_number": 1,
+                    "image": str(image),
+                    "output_folder": str(generation / "charts" / "result"),
+                }
+                (generation / "picture_tasks.jsonl").write_text(
+                    json.dumps(task) + "\n", encoding="utf-8"
+                )
+                (generation / "chandra_tasks.jsonl").write_text("", encoding="utf-8")
+                write_json(generation / "routing_manifest.json", {
+                    "pages": [{"page_number": page_number, "pictures": []}],
+                })
+                generations.append(generation)
+
+            events = []
+            fake_queue = unittest.mock.Mock()
+            fake_queue.publish_page.side_effect = lambda *args, **kwargs: events.append(
+                ("publish", args[3])
+            )
+            fake_store = unittest.mock.Mock()
+            fake_store.configuration.source_sha256 = "a" * 64
+            fake_store.reusable_generation.side_effect = [
+                (generations[0], {"schema_version": "test"}),
+                (generations[1], {"schema_version": "test"}),
+            ]
+            args = SimpleNamespace(
+                gpu_queue_root=root / "queue",
+                document_index=1,
+                run_folder_list=run_list,
+                producer_cluster="local",
+                producer_job_id="job-1",
+                producer_worker_id="worker-1",
+                routing_policy=None,
+                languages=["eng", "fra"],
+                chandra_routing_mode="shadow",
+                force_chandra_pages=[],
+                handwriting_pages=[],
+                docling_timeout_seconds=600,
+                page_checkpoint_root=root / "checkpoints",
+                page_checkpoint_schema_version="test",
+            )
+
+            with (
+                patch.object(PIPELINE, "write_json"),
+                patch.object(
+                    sys.modules["page_checkpoints"],
+                    "PageCheckpointStore",
+                    return_value=fake_store,
+                ),
+                patch.object(
+                    sys.modules["page_checkpoints"],
+                    "merge_page_generations",
+                    side_effect=lambda *unused: events.append(("merge", None)) or {
+                        "pages": []
+                    },
+                ),
+                patch("gpu_task_queue.GpuTaskQueue.open", return_value=fake_queue),
+            ):
+                PIPELINE.run_checkpointed_docling_extraction(
+                    args, source, output, inspection_path
+                )
+
+            self.assertEqual(events, [("publish", 1), ("publish", 2), ("merge", None)])
+            published_task = fake_queue.publish_page.call_args_list[0].args[4][0]
+            self.assertEqual(
+                Path(published_task["image"]),
+                output / "assets" / "page_001.png",
+            )
+
+    def test_producer_closes_after_form_processing(self) -> None:
+        with test_directory() as root:
+            source = root / "source.pdf"
+            source.write_bytes(b"synthetic pdf")
+            output = root / "outputs" / "scale_000001_document"
+            output.mkdir(parents=True)
+            inspection = output / "pymupdf_inspection.json"
+            write_json(inspection, {"page_count": 2})
+            events = []
+            fake_queue = unittest.mock.Mock()
+            fake_queue.close_producer.side_effect = lambda *unused: events.append(
+                "close"
+            )
+            args = SimpleNamespace(
+                pdf=source,
+                output_folder=output,
+                trusted_output_root=root / "outputs",
+                inspection_json=inspection,
+                page_checkpoint_root=root / "checkpoints",
+                gpu_queue_root=root / "queue",
+                document_index=1,
+            )
+
+            with (
+                patch.object(
+                    PIPELINE,
+                    "run_checkpointed_docling_extraction",
+                    side_effect=lambda **unused: events.append("extract"),
+                ),
+                patch.object(
+                    PIPELINE,
+                    "run_form_processing",
+                    side_effect=lambda **unused: events.append("forms"),
+                ),
+                patch("gpu_task_queue.GpuTaskQueue.open", return_value=fake_queue),
+            ):
+                PIPELINE.run_extraction(args)
+
+            self.assertEqual(events, ["extract", "forms", "close"])
+            fake_queue.close_producer.assert_called_once_with(1, 2)
 
 
 if __name__ == "__main__":

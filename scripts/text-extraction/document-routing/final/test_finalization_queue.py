@@ -28,6 +28,7 @@ class FinalizationQueueTests(unittest.TestCase):
         root: Path,
         task_counts: tuple[int, ...],
         lease_seconds: int = 30,
+        publish: bool = True,
     ) -> tuple[GPU.GpuTaskQueue, FINAL.FinalizationQueue, list[Path], Path]:
         """Create committed synthetic documents and both shared queues."""
 
@@ -87,14 +88,15 @@ class FinalizationQueueTests(unittest.TestCase):
             lease_seconds=lease_seconds,
         )
 
-        for document_index, run_folder in enumerate(run_folders, start=1):
-            gpu.publish_document(
-                document_index,
-                run_folder,
-                run_list,
-                {"cluster": "local", "worker_id": f"cpu-{document_index}"},
-                published_epoch=100 + document_index,
-            )
+        if publish:
+            for document_index, run_folder in enumerate(run_folders, start=1):
+                gpu.publish_document(
+                    document_index,
+                    run_folder,
+                    run_list,
+                    {"cluster": "local", "worker_id": f"cpu-{document_index}"},
+                    published_epoch=100 + document_index,
+                )
 
         final = FINAL.FinalizationQueue.initialize(
             experiment / "finalize-queue",
@@ -141,6 +143,69 @@ class FinalizationQueueTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             _, final, _, _ = self.make_queues(Path(folder), (1,))
             self.assertIsNone(final.reconcile_document(1, now_epoch=120))
+
+    def test_streamed_zero_task_page_waits_for_producer_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            gpu, final, run_folders, run_list = self.make_queues(root, (0,))
+            producer_path = gpu._producer_path(1)
+            publication_path = gpu._document_publication_path(1)
+            producer_path.unlink()
+            publication_path.unlink()
+            gpu.publish_page(
+                1,
+                run_folders[0],
+                run_list,
+                1,
+                [],
+                "/public/1.pdf",
+                "b" * 64,
+                {"cluster": "local", "worker_id": "cpu-retry"},
+                published_epoch=110,
+            )
+
+            self.assertIsNone(final.reconcile_document(1, now_epoch=120))
+            gpu.close_producer(1, page_count=1, closed_epoch=130)
+            ready = final.reconcile_document(1, now_epoch=140)
+
+            self.assertIsNotNone(ready)
+            self.assertEqual(ready["expected_gpu_tasks"], 0)
+
+    def test_terminal_streamed_task_waits_for_producer_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            gpu, final, run_folders, run_list = self.make_queues(
+                root, (1,), publish=False
+            )
+            tasks = gpu._read_document_tasks(run_folders[0])
+            publication = gpu.publish_page(
+                1,
+                run_folders[0],
+                run_list,
+                1,
+                tasks,
+                "/public/1.pdf",
+                "c" * 64,
+                {"cluster": "local", "worker_id": "cpu-1"},
+                published_epoch=110,
+            )
+            task_id = publication["task_ids"][0]
+            GPU.write_json_atomically(
+                gpu.paths_for_task_id(task_id).terminal_marker,
+                {
+                    "task_id": task_id,
+                    "status": "success",
+                    "completed_epoch": 120,
+                },
+            )
+
+            self.assertTrue(gpu.document_status(1)["gpu_terminal"])
+            self.assertIsNone(final.reconcile_document(1, now_epoch=125))
+            gpu.close_producer(1, page_count=1, closed_epoch=130)
+            ready = final.reconcile_document(1, now_epoch=140)
+
+            self.assertIsNotNone(ready)
+            self.assertEqual(ready["successful_gpu_tasks"], 1)
 
     def test_document_ready_after_all_gpu_tasks_succeed(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

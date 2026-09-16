@@ -274,6 +274,9 @@ class FinalizationQueue:
         if not gpu_status.get("publication_committed"):
             return None
 
+        if not gpu_status.get("producer_closed"):
+            return None
+
         if not gpu_status.get("gpu_terminal"):
             return None
 

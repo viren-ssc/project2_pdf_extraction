@@ -31,9 +31,15 @@ from types import ModuleType
 from typing import Any, Iterator
 
 
-QUEUE_SCHEMA_VERSION = "1.2"
-SUPPORTED_QUEUE_SCHEMA_VERSIONS = {"1.1", QUEUE_SCHEMA_VERSION}
+QUEUE_SCHEMA_VERSION = "1.3"
+SUPPORTED_QUEUE_SCHEMA_VERSIONS = {"1.1", "1.2", QUEUE_SCHEMA_VERSION}
 MODEL_KINDS = ("chandra", "granite")
+DEFAULT_TASK_MODELS = {
+    "chandra_ocr": "datalab-to/chandra-ocr-2",
+    "chart": "ibm-granite/granite-vision-4.1-4b",
+    "photograph": "ibm-granite/granite-vision-4.1-4b",
+    "map": "ibm-granite/granite-vision-4.1-4b",
+}
 DEFAULT_BATCH_DOCUMENTS = 1_000
 MAX_TASK_FILE_BYTES = 100_000_000
 MAX_TASKS_PER_DOCUMENT = 100_000
@@ -100,6 +106,38 @@ def read_json_object(path: Path) -> dict[str, Any]:
         raise ValueError(f"Expected a JSON object: {path}")
 
     return value
+
+
+def rewrite_tree_paths(value: Any, source_root: Path, target_root: Path) -> Any:
+    """Rewrite absolute paths rooted in a checkpoint generation."""
+
+    if isinstance(value, dict):
+        return {
+            key: rewrite_tree_paths(item, source_root, target_root)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [rewrite_tree_paths(item, source_root, target_root) for item in value]
+    if isinstance(value, str):
+        source = str(source_root.resolve())
+        if value == source or value.startswith(source + os.sep):
+            return str(target_root.resolve()) + value[len(source):]
+    return value
+
+
+def read_jsonl_objects(path: Path) -> list[dict[str, Any]]:
+    """Read object records from an optional JSON Lines file."""
+
+    if not path.is_file():
+        return []
+    records = [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    if any(not isinstance(item, dict) for item in records):
+        raise ValueError(f"Expected JSON objects in {path}")
+    return records
 
 
 def write_json_atomically(
@@ -696,20 +734,32 @@ class GpuTaskQueue:
         document_index: int,
         run_folder: Path,
         task: dict[str, Any],
+        source_sha256: str | None = None,
     ) -> str:
-        """Build a deterministic ID from picture or page identity."""
+        """Build a deterministic ID from source and model input content."""
 
         run_folder = run_folder.resolve()
         image = Path(str(task["image"])).resolve(strict=False)
-        output_folder = Path(str(task["output_folder"])).resolve()
+        if source_sha256 is None:
+            source_pdf = Path(str(task.get("source_pdf") or ""))
+            source_identity = (
+                hashlib.sha256(source_pdf.read_bytes()).hexdigest()
+                if source_pdf.is_file()
+                else hashlib.sha256(run_folder.name.encode("utf-8")).hexdigest()
+            )
+        else:
+            source_identity = source_sha256
+        artifact_sha256 = hashlib.sha256(image.read_bytes()).hexdigest()
+        task_type = str(task["task_type"])
         identity = {
-            "document_index": document_index,
-            "run_name": run_folder.name,
-            "task_type": task["task_type"],
+            "source_sha256": source_identity,
             "page_number": task["page_number"],
-            "picture_number": task.get("picture_number", 0),
-            "image": str(image.relative_to(run_folder)),
-            "output_folder": str(output_folder.relative_to(run_folder)),
+            "artifact_sha256": artifact_sha256,
+            "task_type": task_type,
+            "model": task.get("model_id") or DEFAULT_TASK_MODELS[task_type],
+            "prompt_version": (
+                task.get("prompt_version") or task.get("schema_version")
+            ),
         }
         digest = hashlib.sha256(
             json.dumps(
@@ -720,6 +770,45 @@ class GpuTaskQueue:
             f"d{document_index:06d}-p{int(task['page_number']):04d}-"
             f"i{int(task.get('picture_number', 0)):04d}-{digest}"
         )
+
+    def _task_manifest(
+        self,
+        document_index: int,
+        run_folder: Path,
+        source_pdf: str,
+        source_sha256: str,
+        task: dict[str, Any],
+        producer: dict[str, str],
+        published_epoch: int,
+        picture_provenance: dict[tuple[int, int], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Build one immutable queue task manifest."""
+
+        task_id = self.stable_task_id(
+            document_index, run_folder, task, source_sha256
+        )
+        return {
+            "schema_version": QUEUE_SCHEMA_VERSION,
+            "task_id": task_id,
+            "document_index": document_index,
+            "run_name": run_folder.name,
+            "source_run_folder": str(run_folder),
+            "source_pdf": source_pdf,
+            "source_sha256": source_sha256,
+            "artifact_sha256": hashlib.sha256(
+                Path(str(task["image"])).read_bytes()
+            ).hexdigest(),
+            "docling_picture_provenance": picture_provenance.get(
+                (
+                    int(task["page_number"]),
+                    int(task.get("picture_number", 0)),
+                ),
+                {},
+            ),
+            "published_epoch": published_epoch,
+            "producer": producer,
+            "task": task,
+        }
 
     @staticmethod
     def _publication_digest(task_manifests: list[dict[str, Any]]) -> str:
@@ -732,6 +821,8 @@ class GpuTaskQueue:
             "run_name",
             "source_run_folder",
             "source_pdf",
+            "source_sha256",
+            "artifact_sha256",
             "docling_picture_provenance",
             "task",
         )
@@ -763,7 +854,7 @@ class GpuTaskQueue:
 
         if (
             producer.get("status") != "success"
-            or producer.get("publication_state") != "committed"
+            or producer.get("publication_state") not in {"open", "committed"}
             or int(producer.get("document_index", 0) or 0) != document_index
         ):
             return None
@@ -933,6 +1024,8 @@ class GpuTaskQueue:
                     "run_name",
                     "source_run_folder",
                     "source_pdf",
+                    "source_sha256",
+                    "artifact_sha256",
                     "docling_picture_provenance",
                     "task",
                 )
@@ -975,6 +1068,207 @@ class GpuTaskQueue:
                     child.unlink(missing_ok=True)
                 remove_empty_directory(temporary_folder)
 
+    def publish_page(
+        self,
+        document_index: int,
+        run_folder: Path,
+        run_folder_list: Path,
+        page_number: int,
+        tasks: list[dict[str, Any]],
+        source_pdf: str,
+        source_sha256: str,
+        producer: dict[str, str],
+        picture_provenance: dict[tuple[int, int], dict[str, Any]] | None = None,
+        published_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently publish one checkpoint page while production is open."""
+
+        run_folder = self._validate_run_folder(
+            run_folder, document_index, run_folder_list
+        )
+        if page_number < 1:
+            raise ValueError("page_number must be positive")
+        if any(int(task.get("page_number", 0)) != page_number for task in tasks):
+            raise ValueError(f"Page {page_number} publication contains another page")
+        if len(tasks) > MAX_TASKS_PER_DOCUMENT:
+            raise ValueError(f"Task count exceeds {MAX_TASKS_PER_DOCUMENT}")
+        if not re.fullmatch(r"[0-9a-f]{64}", source_sha256):
+            raise ValueError("source_sha256 must be a lowercase SHA-256 digest")
+        output_folders: set[Path] = set()
+        for task in tasks:
+            task_type = str(task.get("task_type") or "")
+            model_kind_for_task_type(task_type)
+            image = Path(str(task.get("image") or "")).resolve(strict=True)
+            output = Path(str(task.get("output_folder") or "")).resolve()
+            if not path_is_within(image, run_folder):
+                raise ValueError(f"Task image escapes run folder: {image}")
+            if not path_is_within(output, run_folder):
+                raise ValueError(f"Task output escapes run folder: {output}")
+            if output in output_folders:
+                raise ValueError(f"Duplicate page task output folder: {output}")
+            output_folders.add(output)
+
+        published_epoch = published_epoch or epoch_now()
+        provenance = picture_provenance or {}
+        page_manifests = [
+            self._task_manifest(
+                document_index,
+                run_folder,
+                source_pdf,
+                source_sha256,
+                task,
+                producer,
+                published_epoch,
+                provenance,
+            )
+            for task in tasks
+        ]
+        page_task_ids = [str(item["task_id"]) for item in page_manifests]
+        if len(set(page_task_ids)) != len(page_task_ids):
+            raise ValueError(f"Page {page_number} contains duplicate GPU tasks")
+
+        with self._locked_document_publication(document_index):
+            existing = self._read_committed_document_publication(document_index)
+            if existing is None:
+                manifests: list[dict[str, Any]] = []
+                page_publications: dict[str, list[str]] = {}
+                first_published_epoch = published_epoch
+            else:
+                existing_producer, publication = existing
+                manifests = list(publication["task_manifests"])
+                page_publications = dict(
+                    publication.get("page_publications", {})
+                )
+                first_published_epoch = int(
+                    existing_producer.get("published_epoch") or published_epoch
+                )
+
+            page_key = str(page_number)
+            prior_task_ids = page_publications.get(page_key)
+            if prior_task_ids is not None and prior_task_ids != page_task_ids:
+                raise ValueError(
+                    f"Published page task set changed: {document_index}/{page_number}"
+                )
+            existing_by_id = {
+                str(manifest["task_id"]): manifest for manifest in manifests
+            }
+            for manifest in page_manifests:
+                task_id = str(manifest["task_id"])
+                prior = existing_by_id.get(task_id)
+                if prior is not None:
+                    if self._publication_digest([prior]) != self._publication_digest(
+                        [manifest]
+                    ):
+                        raise ValueError(
+                            f"Stable task ID has different content: {task_id}"
+                        )
+                    continue
+                manifests.append(manifest)
+                existing_by_id[task_id] = manifest
+            page_publications[page_key] = page_task_ids
+            manifests.sort(key=lambda item: str(item["task_id"]))
+            task_ids = [str(item["task_id"]) for item in manifests]
+            publication_digest = self._publication_digest(manifests)
+            publication = {
+                "schema_version": QUEUE_SCHEMA_VERSION,
+                "document_index": document_index,
+                "run_name": run_folder.name,
+                "run_folder": str(run_folder),
+                "source_pdf": source_pdf,
+                "source_sha256": source_sha256,
+                "task_count": len(manifests),
+                "task_ids": task_ids,
+                "page_publications": page_publications,
+                "publication_digest": publication_digest,
+                "published_epoch": first_published_epoch,
+                "producer": producer,
+                "task_manifests": manifests,
+            }
+            producer_record = {
+                key: publication[key]
+                for key in (
+                    "schema_version", "document_index", "run_name",
+                    "run_folder", "source_pdf", "source_sha256", "task_count",
+                    "task_ids", "page_publications", "publication_digest",
+                    "published_epoch", "producer",
+                )
+            }
+            producer_record.update({
+                "status": "success",
+                "publication_state": "open",
+                "producer_closed": False,
+            })
+            current = self._read_committed_producer(document_index)
+            if current and current.get("publication_state") == "committed":
+                if current.get("page_publications", {}) != page_publications:
+                    raise ValueError(
+                        f"Closed producer publication changed: {document_index}"
+                    )
+                return current
+            write_json_atomically(
+                self._document_publication_path(document_index), publication
+            )
+            write_json_atomically(
+                self._producer_path(document_index), producer_record
+            )
+
+        self._activate_document_publication(publication)
+        return producer_record
+
+    def close_producer(
+        self,
+        document_index: int,
+        page_count: int,
+        closed_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Close one producer after every authoritative page was published."""
+
+        if page_count < 1:
+            raise ValueError("page_count must be positive")
+        closed_epoch = closed_epoch or epoch_now()
+        with self._locked_document_publication(document_index):
+            committed = self._read_committed_document_publication(document_index)
+            if committed is None:
+                raise ValueError(f"Document {document_index} has no page publications")
+            producer, publication = committed
+            declared_pages = sorted(
+                int(page) for page in publication.get("page_publications", {})
+            )
+            expected_pages = list(range(1, page_count + 1))
+            if declared_pages != expected_pages:
+                raise ValueError(
+                    f"Producer pages are incomplete: expected={expected_pages} "
+                    f"published={declared_pages}"
+                )
+            declared_task_ids = [
+                task_id
+                for page in expected_pages
+                for task_id in publication["page_publications"][str(page)]
+            ]
+            if (
+                len(set(declared_task_ids)) != len(declared_task_ids)
+                or set(declared_task_ids) != set(producer["task_ids"])
+            ):
+                raise ValueError(
+                    f"Producer task declarations are inconsistent: {document_index}"
+                )
+            if producer.get("publication_state") == "committed":
+                if int(producer.get("page_count", 0)) != page_count:
+                    raise ValueError(
+                        f"Closed producer page count changed: {document_index}"
+                    )
+                return producer
+            closed = {
+                **producer,
+                "publication_state": "committed",
+                "producer_closed": True,
+                "page_count": page_count,
+                "declared_page_task_ids": publication["page_publications"],
+                "closed_epoch": closed_epoch,
+            }
+            write_json_atomically(self._producer_path(document_index), closed)
+            return closed
+
     def publish_document(
         self,
         document_index: int,
@@ -998,6 +1292,14 @@ class GpuTaskQueue:
             raise ValueError(
                 f"Routing manifest has no source PDF: {run_folder}"
             )
+        source_path = Path(source_pdf).expanduser()
+        if not source_path.is_file() and (run_folder / "source.pdf").is_file():
+            source_path = run_folder / "source.pdf"
+        source_sha256 = (
+            hashlib.sha256(source_path.read_bytes()).hexdigest()
+            if source_path.is_file()
+            else hashlib.sha256(source_pdf.encode("utf-8")).hexdigest()
+        )
 
         picture_provenance: dict[tuple[int, int], dict[str, Any]] = {}
 
@@ -1020,26 +1322,18 @@ class GpuTaskQueue:
         task_manifests: list[dict[str, Any]] = []
 
         for task in tasks:
-            task_id = self.stable_task_id(document_index, run_folder, task)
-            task_manifest = {
-                "schema_version": QUEUE_SCHEMA_VERSION,
-                "task_id": task_id,
-                "document_index": document_index,
-                "run_name": run_folder.name,
-                "source_run_folder": str(run_folder),
-                "source_pdf": source_pdf,
-                "docling_picture_provenance": picture_provenance.get(
-                    (
-                        int(task["page_number"]),
-                        int(task.get("picture_number", 0)),
-                    ),
-                    {},
-                ),
-                "published_epoch": published_epoch,
-                "producer": producer,
-                "task": task,
-            }
-            task_manifests.append(task_manifest)
+            task_manifests.append(self._task_manifest(
+                document_index,
+                run_folder,
+                source_pdf,
+                source_sha256,
+                task,
+                producer,
+                published_epoch,
+                picture_provenance,
+            ))
+
+            task_manifests.sort(key=lambda item: str(item["task_id"]))
 
         task_ids = [str(manifest["task_id"]) for manifest in task_manifests]
         publication_digest = self._publication_digest(task_manifests)
@@ -1049,6 +1343,7 @@ class GpuTaskQueue:
             "run_name": run_folder.name,
             "run_folder": str(run_folder),
             "source_pdf": source_pdf,
+            "source_sha256": source_sha256,
             "task_count": len(task_manifests),
             "task_ids": task_ids,
             "publication_digest": publication_digest,
@@ -1063,8 +1358,11 @@ class GpuTaskQueue:
             "run_name": run_folder.name,
             "run_folder": str(run_folder),
             "source_pdf": source_pdf,
+            "source_sha256": source_sha256,
             "status": "success",
             "publication_state": "committed",
+            "producer_closed": True,
+            "closed_epoch": published_epoch,
             "task_count": len(task_manifests),
             "task_ids": task_ids,
             "publication_digest": publication_digest,
@@ -1095,7 +1393,18 @@ class GpuTaskQueue:
                     )
 
                 committed_publication = committed[1]
-                result_record = existing
+                if existing.get("publication_state") == "open":
+                    result_record = {
+                        **existing,
+                        "publication_state": "committed",
+                        "producer_closed": True,
+                        "closed_epoch": published_epoch,
+                    }
+                    write_json_atomically(
+                        self._producer_path(document_index), result_record
+                    )
+                else:
+                    result_record = existing
             else:
                 if self.production_complete_path.exists():
                     raise RuntimeError("CPU production is already marked complete")
@@ -1150,7 +1459,10 @@ class GpuTaskQueue:
             if path.is_file():
                 existing = read_json_object(path)
 
-                if existing.get("status") == "success":
+                if (
+                    existing.get("status") == "success"
+                    and existing.get("publication_state") == "committed"
+                ):
                     return existing
 
             write_json_atomically(path, record)
@@ -1229,7 +1541,7 @@ class GpuTaskQueue:
     def _uses_partitioned_ready_index(self) -> bool:
         """Return whether this queue uses model-specific ready indexes."""
 
-        return self.configuration.schema_version == QUEUE_SCHEMA_VERSION
+        return self.configuration.schema_version in {"1.2", QUEUE_SCHEMA_VERSION}
 
     def _ready_batch_path(self, batch_root: Path, model_kind: str) -> Path:
         if model_kind not in MODEL_KINDS:
@@ -2868,6 +3180,10 @@ class GpuTaskQueue:
         return {
             "document_index": document_index,
             "publication_committed": True,
+            "producer_closed": (
+                producer.get("publication_state") == "committed"
+            ),
+            "producer_closed_epoch": producer.get("closed_epoch"),
             "publication_epoch": producer.get("published_epoch"),
             "run_folder": producer["run_folder"],
             "run_name": producer.get("run_name"),
@@ -3475,6 +3791,24 @@ def build_parser() -> argparse.ArgumentParser:
     publish.add_argument("--slurm-job-id", required=True)
     publish.add_argument("--worker-id", required=True)
 
+    publish_page = subparsers.add_parser("publish-page")
+    publish_page.add_argument("--queue-root", type=Path, required=True)
+    publish_page.add_argument("--document-index", type=int, required=True)
+    publish_page.add_argument("--page-number", type=int, required=True)
+    publish_page.add_argument("--page-folder", type=Path, required=True)
+    publish_page.add_argument("--run-folder", type=Path, required=True)
+    publish_page.add_argument("--run-folder-list", type=Path, required=True)
+    publish_page.add_argument("--source-pdf", required=True)
+    publish_page.add_argument("--source-sha256", required=True)
+    publish_page.add_argument("--cluster", required=True)
+    publish_page.add_argument("--slurm-job-id", required=True)
+    publish_page.add_argument("--worker-id", required=True)
+
+    close_producer = subparsers.add_parser("close-producer")
+    close_producer.add_argument("--queue-root", type=Path, required=True)
+    close_producer.add_argument("--document-index", type=int, required=True)
+    close_producer.add_argument("--page-count", type=int, required=True)
+
     producer_failure = subparsers.add_parser("producer-failed")
     producer_failure.add_argument("--queue-root", type=Path, required=True)
     producer_failure.add_argument("--document-index", type=int, required=True)
@@ -3561,7 +3895,47 @@ def main() -> None:
 
     queue = GpuTaskQueue.open(args.queue_root)
 
-    if args.command == "publish-document":
+    if args.command == "publish-page":
+        page_folder = args.page_folder.expanduser().resolve(strict=True)
+        run_folder = args.run_folder.expanduser().resolve(strict=True)
+        tasks = [
+            *read_jsonl_objects(page_folder / "picture_tasks.jsonl"),
+            *read_jsonl_objects(page_folder / "chandra_tasks.jsonl"),
+        ]
+        tasks = rewrite_tree_paths(tasks, page_folder, run_folder)
+        routing_manifest = rewrite_tree_paths(
+            read_json_object(page_folder / "routing_manifest.json"),
+            page_folder,
+            run_folder,
+        )
+        picture_provenance = {
+            (
+                int(page["page_number"]),
+                int(picture.get("page_picture_number", 0)),
+            ): picture
+            for page in routing_manifest.get("pages", [])
+            for picture in page.get("pictures", [])
+        }
+        result = queue.publish_page(
+            args.document_index,
+            run_folder,
+            args.run_folder_list,
+            args.page_number,
+            tasks,
+            args.source_pdf,
+            args.source_sha256,
+            {
+                "cluster": args.cluster,
+                "slurm_job_id": args.slurm_job_id,
+                "worker_id": args.worker_id,
+            },
+            picture_provenance,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == "close-producer":
+        result = queue.close_producer(args.document_index, args.page_count)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == "publish-document":
         producer = {
             "cluster": args.cluster,
             "slurm_job_id": args.slurm_job_id,

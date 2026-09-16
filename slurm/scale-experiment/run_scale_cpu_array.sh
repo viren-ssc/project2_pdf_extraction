@@ -79,6 +79,14 @@ echo "Document ID:  $DOCUMENT_ID"
 echo "PDF:          $PDF_PATH"
 echo "Run name:     $RUN_NAME"
 
+QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
+PRODUCER_ID="${SLURM_CLUSTER_NAME:-unknown}-${SLURM_JOB_ID}-${SLURM_ARRAY_TASK_ID}"
+export DOCUMENT_INDEX="$SAMPLE_NUMBER"
+export PRODUCER_CLUSTER="${SLURM_CLUSTER_NAME:-unknown}"
+export PRODUCER_JOB_ID="$SLURM_JOB_ID"
+export PRODUCER_WORKER_ID="$PRODUCER_ID"
+export RUN_FOLDER_LIST
+
 LEDGER_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/cpu_attempt_ledger.py"
 python3 "$LEDGER_SCRIPT" \
     begin \
@@ -94,19 +102,12 @@ bash "$PROJECT_ROOT/slurm/final/run_final_cpu.sh"
 cpu_status=$?
 set -e
 
-QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
-PRODUCER_ID="${SLURM_CLUSTER_NAME:-unknown}-${SLURM_JOB_ID}-${SLURM_ARRAY_TASK_ID}"
-
 if (( cpu_status == 0 )); then
     set +e
-    python3 "$QUEUE_SCRIPT" publish-document \
+    python3 "$QUEUE_SCRIPT" close-producer \
         --queue-root "$GPU_QUEUE_ROOT" \
         --document-index "$SAMPLE_NUMBER" \
-        --run-folder "$RUN_FOLDER" \
-        --run-folder-list "$RUN_FOLDER_LIST" \
-        --cluster "${SLURM_CLUSTER_NAME:-unknown}" \
-        --slurm-job-id "$SLURM_JOB_ID" \
-        --worker-id "$PRODUCER_ID"
+        --page-count "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["page_count"])' "$RUN_FOLDER/pymupdf_inspection.json")"
     queue_status=$?
     set -e
 
