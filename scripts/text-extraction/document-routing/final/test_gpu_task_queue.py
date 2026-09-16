@@ -1207,6 +1207,8 @@ class GpuTaskQueueTests(unittest.TestCase):
         self.assertGreaterEqual(
             coordinator.count("heartbeat_coordinator_lease"), 4
         )
+        self.assertIn("record_queue_snapshot", coordinator)
+        self.assertIn("QUEUE_SNAPSHOT_SECONDS", coordinator)
         self.assertNotIn("2>/dev/null || true", coordinator[coordinator.index("recover_reserved_job_id"):coordinator.index("record_recovered_job")])
         self.assertIn("start-submission", coordinator)
         self.assertIn("expected-cleanup/$job_id", coordinator)

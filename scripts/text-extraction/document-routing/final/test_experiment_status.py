@@ -315,6 +315,135 @@ class ExperimentStatusTests(unittest.TestCase):
             self.assertEqual(status["timing_seconds"]["gpu_service"], 7.25)
             self.assertEqual(status["timing_seconds"]["finalization"], 11.0)
 
+    def test_queue_snapshot_reports_rates_and_remaining_work(self) -> None:
+        previous = {
+            "observed_epoch": 100,
+            "models": {
+                "granite": {"total": 4, "terminal": 1},
+                "chandra": {"total": 2, "terminal": 1},
+            },
+        }
+        status = {
+            "observed_epoch": 160,
+            "experiment_state": "running",
+            "cpu": {"expected_documents": 10, "terminal_documents": 5},
+            "finalization": {"pipeline_complete": 3},
+            "gpu": {
+                "production_complete": False,
+                "queue_by_task_type": {
+                    "chart": {"total": 5, "pending": 3, "active": 0, "terminal": 2},
+                    "chandra_ocr": {"total": 3, "pending": 1, "active": 0, "terminal": 2},
+                },
+                "queue_by_model": {
+                    "granite": {"total": 5, "pending": 3, "active": 0, "terminal": 2},
+                    "chandra": {"total": 3, "pending": 1, "active": 0, "terminal": 2},
+                },
+                "duration_seconds_by_model": {
+                    "granite": {"count": 2, "mean_seconds": 10.0},
+                    "chandra": {"count": 1, "mean_seconds": 30.0},
+                },
+                "service_layout": {
+                    "active_slots": 3,
+                    "active_by_model": {"granite": 2, "chandra": 1},
+                    "slots": [],
+                },
+                "model_switch_events": 0,
+                "latest_model_switch": None,
+            },
+        }
+
+        snapshot = STATUS.build_queue_snapshot(status, previous)
+
+        self.assertEqual(
+            snapshot["models"]["granite"]["arrival_rate_tasks_per_hour"],
+            60.0,
+        )
+        self.assertEqual(
+            snapshot["models"]["granite"]["completion_rate_tasks_per_hour"],
+            60.0,
+        )
+        self.assertEqual(
+            snapshot["models"]["granite"]["estimated_remaining_service_seconds"],
+            30.0,
+        )
+        self.assertEqual(
+            snapshot["models"]["granite"]["estimated_remaining_wall_seconds"],
+            15.0,
+        )
+        self.assertTrue(snapshot["cpu_producers_open"])
+
+    def test_append_queue_snapshot_uses_previous_durable_sample(self) -> None:
+        with test_directory() as root:
+            experiment = root / "experiment"
+            experiment.mkdir()
+            output = experiment / "queue_snapshots.jsonl"
+
+            def status_at(epoch: int, tasks: int, terminal: int) -> dict[str, object]:
+                return {
+                    "observed_epoch": epoch,
+                    "experiment_state": "running",
+                    "cpu": {"expected_documents": 2, "terminal_documents": 1},
+                    "finalization": {"pipeline_complete": 0},
+                    "gpu": {
+                        "production_complete": False,
+                        "queue_by_task_type": {},
+                        "queue_by_model": {
+                            "granite": {
+                                "total": tasks,
+                                "pending": tasks - terminal,
+                                "active": 0,
+                                "terminal": terminal,
+                            },
+                            "chandra": {
+                                "total": 0, "pending": 0, "active": 0,
+                                "terminal": 0,
+                            },
+                        },
+                        "duration_seconds_by_model": {
+                            "granite": {"count": 0, "mean_seconds": None},
+                            "chandra": {"count": 0, "mean_seconds": None},
+                        },
+                        "service_layout": {
+                            "active_slots": 0, "active_by_model": {}, "slots": [],
+                        },
+                        "model_switch_events": 0,
+                        "latest_model_switch": None,
+                    },
+                }
+
+            with mock.patch.object(
+                STATUS,
+                "build_status",
+                side_effect=[status_at(100, 1, 0), status_at(160, 2, 1)],
+            ):
+                STATUS.append_queue_snapshot(experiment, output)
+                second = STATUS.append_queue_snapshot(experiment, output)
+
+            records = STATUS.jsonl_rows(output)
+            self.assertEqual(len(records), 2)
+            self.assertEqual(second["elapsed_since_previous_seconds"], 60)
+            self.assertEqual(
+                second["models"]["granite"]["arrival_rate_tasks_per_hour"],
+                60.0,
+            )
+            self.assertEqual(
+                second["models"]["granite"]["completion_rate_tasks_per_hour"],
+                60.0,
+            )
+
+    def test_last_snapshot_skips_a_partial_trailing_record(self) -> None:
+        with test_directory() as root:
+            path = root / "snapshots.jsonl"
+            path.write_text(
+                '{"observed_epoch":100}\n{"observed_epoch":',
+                encoding="utf-8",
+            )
+
+            self.assertEqual(
+                STATUS.last_jsonl_record(path),
+                {"observed_epoch": 100},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

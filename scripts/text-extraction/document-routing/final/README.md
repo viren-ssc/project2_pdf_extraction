@@ -2175,3 +2175,37 @@ python scripts/text-extraction/document-routing/final/experiment_status.py \
 and finalization command to succeed with `pipeline_complete=true`. A smaller
 recoverable set remains fully auditable and reports
 `requested_sample_size_met=false`.
+
+## Baseline telemetry
+
+New multicluster experiments append `queue_snapshots.jsonl` every 60 seconds by
+default. Set `QUEUE_SNAPSHOT_SECONDS` when submitting an experiment to change
+that interval. The chosen interval is preserved in
+`resource_configuration.json`. Each snapshot records:
+
+- Pending, active, and terminal chart, photograph, and Chandra OCR tasks.
+- Per-model arrival and completion rates.
+- Mean observed inference duration and estimated remaining service time.
+- Whether CPU producers remain open.
+- The current healthy service layout and any recorded model-switch events.
+- CPU-terminal and fully usable document counts.
+
+The coordinator writes one forced final snapshot before it exits. A manual
+sample can be appended only inside its experiment directory with:
+
+```bash
+python scripts/text-extraction/document-routing/final/experiment_status.py \
+  --experiment-root <experiment-root> \
+  --append-snapshot <experiment-root>/queue_snapshots.jsonl
+```
+
+At terminal reporting, `multicluster_summary.json` includes a
+`baseline_metrics` section. It reports CPU attempts, runtimes, MaxRSS, failure
+causes, retry-duplicated CPU work, GPU task lifecycle counts, queue and
+inference durations, per-slot utilization and idle time, model startup time,
+GPU and CPU hours per completed PDF, layout history, and queue peaks. The
+per-document CSV records `fully_usable_epoch`.
+
+The same terminal report is created once as `baseline_report.json`. Later
+reporting runs do not replace that frozen file. Extraction output remains an
+observation and is not treated as ground truth.

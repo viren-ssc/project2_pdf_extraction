@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import statistics
 import time
 from collections import Counter, defaultdict
@@ -196,6 +197,296 @@ def grouped_metric_summary(
         group: metric_summary(values)
         for group, values in sorted(grouped.items())
     }
+
+
+def max_rss_gb(value: object) -> float | None:
+    """Convert the common Slurm MaxRSS suffixes to binary gigabytes."""
+
+    text = str(value or "").strip().upper()
+    if not text:
+        return None
+    multipliers = {
+        "K": 1 / (1024 * 1024),
+        "M": 1 / 1024,
+        "G": 1.0,
+        "T": 1024.0,
+    }
+    suffix = text[-1]
+    try:
+        return float(text[:-1]) * multipliers[suffix]
+    except (KeyError, ValueError):
+        return None
+
+
+def cpu_attempt_metrics(experiment_root: Path) -> dict[str, Any]:
+    """Summarize durable CPU attempts, including work repeated by retries."""
+
+    attempts = read_json_records(list(
+        (experiment_root / "cpu-attempt-ledger").glob("attempts/*/*.json")
+    ))
+    attempts_by_document: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    runtimes = []
+    rss_values = []
+    for attempt in attempts:
+        attempts_by_document[str(attempt.get("document_id") or "unknown")].append(
+            attempt
+        )
+        started = attempt.get("started_epoch")
+        ended = attempt.get("ended_epoch")
+        if started not in (None, "") and ended not in (None, ""):
+            runtimes.append(float(max(0, int(ended) - int(started))))
+        rss = max_rss_gb(attempt.get("max_rss"))
+        if rss is not None:
+            rss_values.append(rss)
+    duplicate_runtimes = []
+    for document_attempts in attempts_by_document.values():
+        ordered = sorted(
+            document_attempts,
+            key=lambda item: int(item.get("attempt", 0) or 0),
+        )
+        for attempt in ordered[:-1]:
+            started = attempt.get("started_epoch")
+            ended = attempt.get("ended_epoch")
+            if started not in (None, "") and ended not in (None, ""):
+                duplicate_runtimes.append(float(max(0, int(ended) - int(started))))
+    return {
+        "attempts": len(attempts),
+        "successful_attempts": sum(
+            attempt.get("outcome") in {"success", "recovered_success"}
+            for attempt in attempts
+        ),
+        "failed_attempts": sum(
+            attempt.get("outcome") == "failed" for attempt in attempts
+        ),
+        "runtime_seconds": metric_summary(runtimes),
+        "max_rss_gb": {
+            "count": len(rss_values),
+            "median_gb": (
+                round(statistics.median(rss_values), 4) if rss_values else None
+            ),
+            "p95_gb": percentile(rss_values, 0.95),
+            "max_gb": round(max(rss_values), 4) if rss_values else None,
+        },
+        "failure_causes": dict(Counter(
+            str(attempt.get("failure_cause"))
+            for attempt in attempts
+            if attempt.get("failure_cause")
+        )),
+        "attempts_by_cluster": dict(Counter(
+            str(attempt.get("cluster") or "unknown") for attempt in attempts
+        )),
+        "attempts_by_node": dict(Counter(
+            str(attempt.get("node") or "unknown") for attempt in attempts
+        )),
+        "documents_retried": sum(
+            len(document_attempts) > 1
+            for document_attempts in attempts_by_document.values()
+        ),
+        "duplicate_attempts": sum(
+            max(0, len(document_attempts) - 1)
+            for document_attempts in attempts_by_document.values()
+        ),
+        "duplicate_runtime_seconds": round(sum(duplicate_runtimes), 4),
+    }
+
+
+def gpu_task_metrics(
+    manifests: list[dict[str, Any]],
+    terminals: list[dict[str, Any]],
+    attempts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Report lifecycle counts and timings by task category and model."""
+
+    types_by_id = {}
+    for record in manifests:
+        task = record.get("task")
+        task_value = task if isinstance(task, dict) else {}
+        types_by_id[str(record.get("task_id"))] = str(
+            task_value.get("task_type") or record.get("task_type") or "chart"
+        )
+    terminals_by_id = {
+        str(record.get("task_id")): record for record in terminals
+    }
+    attempts_by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for attempt in attempts:
+        attempts_by_id[str(attempt.get("task_id") or "")].append(attempt)
+    result: dict[str, Any] = {}
+    for task_id, category in types_by_id.items():
+        model_kind = "chandra" if category == "chandra_ocr" else "granite"
+        for key in (f"task_type:{category}", f"model:{model_kind}"):
+            group = result.setdefault(key, {
+                "created": 0,
+                "completed": 0,
+                "successful": 0,
+                "failed": 0,
+                "retries": 0,
+                "queue_wait_seconds": [],
+                "inference_seconds": [],
+            })
+            group["created"] += 1
+            terminal = terminals_by_id.get(task_id)
+            if terminal:
+                group["completed"] += 1
+                group["successful"] += terminal.get("status") == "success"
+                group["failed"] += terminal.get("status") == "failed"
+            task_attempts = attempts_by_id.get(task_id, [])
+            group["retries"] += sum(
+                int(attempt.get("attempt", 1) or 1) > 1
+                for attempt in task_attempts
+            )
+            group["queue_wait_seconds"].extend(
+                float(attempt["queue_wait_seconds"])
+                for attempt in task_attempts
+                if isinstance(attempt.get("queue_wait_seconds"), (int, float))
+            )
+            group["inference_seconds"].extend(
+                float(attempt["inference_seconds"])
+                for attempt in task_attempts
+                if isinstance(attempt.get("inference_seconds"), (int, float))
+            )
+    for group in result.values():
+        group["queue_wait_seconds"] = metric_summary(group["queue_wait_seconds"])
+        group["inference_seconds"] = metric_summary(group["inference_seconds"])
+    return result
+
+
+def jsonl_objects(path: Path) -> list[dict[str, Any]]:
+    """Read valid objects from an append-only telemetry file."""
+
+    if not path.is_file():
+        return []
+    records = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            records.append(value)
+    return records
+
+
+def service_gpu_metrics(
+    service_root: Path | None,
+    terminals: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Derive per-slot utilization, idle time, throughput, and startup time."""
+
+    if service_root is None:
+        return {"slots": {}, "total_observed_gpu_seconds": 0.0}
+    samples_by_slot: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for path in (service_root / "telemetry").glob("gpu-*.jsonl"):
+        slot = path.stem.removeprefix("gpu-")
+        samples_by_slot[slot].extend(jsonl_objects(path))
+    startup_by_slot: dict[str, list[float]] = defaultdict(list)
+    for path in (service_root / "accepted").glob("slot-*-generation-*.json"):
+        record = optional_json(path)
+        started = record.get("server_started_epoch")
+        accepted = record.get("recorded_epoch")
+        slot = record.get("slot")
+        if (
+            slot not in (None, "")
+            and started not in (None, "")
+            and accepted not in (None, "")
+        ):
+            startup_by_slot[str(slot)].append(
+                float(max(0, int(accepted) - int(started)))
+            )
+    completed_by_slot = Counter()
+    for terminal in terminals:
+        identity = str(terminal.get("service_identity") or "")
+        parts = identity.split(":")
+        if len(parts) >= 2 and parts[1].isdigit():
+            completed_by_slot[parts[1]] += 1
+    slots: dict[str, dict[str, Any]] = {}
+    total_observed = 0.0
+    for slot, samples in sorted(samples_by_slot.items()):
+        ordered = sorted(
+            samples,
+            key=lambda item: int(item.get("sampled_epoch", 0) or 0),
+        )
+        epochs = [
+            int(sample["sampled_epoch"])
+            for sample in ordered
+            if sample.get("sampled_epoch") not in (None, "")
+        ]
+        intervals = [
+            later - earlier
+            for earlier, later in zip(epochs, epochs[1:])
+            if 0 < later - earlier <= 60
+        ]
+        nominal_interval = statistics.median(intervals) if intervals else 15.0
+        observed_seconds = 0.0
+        idle_seconds = 0.0
+        utilizations = []
+        for index, sample in enumerate(ordered):
+            utilization = sample.get("utilization_percent")
+            if not isinstance(utilization, (int, float)):
+                continue
+            utilizations.append(float(utilization))
+            duration = nominal_interval
+            if index + 1 < len(ordered):
+                duration = min(
+                    max(
+                        0,
+                        int(ordered[index + 1].get("sampled_epoch", 0))
+                        - int(sample.get("sampled_epoch", 0)),
+                    ),
+                    nominal_interval * 2,
+                )
+            observed_seconds += duration
+            if float(utilization) <= 5.0:
+                idle_seconds += duration
+        total_observed += observed_seconds
+        tasks = completed_by_slot[slot]
+        slots[slot] = {
+            "model_kind": next((
+                sample.get("model_kind") for sample in reversed(ordered)
+                if sample.get("model_kind")
+            ), None),
+            "gpu_uuid": next((
+                sample.get("gpu_uuid") for sample in reversed(ordered)
+                if sample.get("gpu_uuid")
+            ), None),
+            "samples": len(utilizations),
+            "mean_utilization_percent": (
+                round(statistics.mean(utilizations), 4) if utilizations else None
+            ),
+            "observed_seconds": round(observed_seconds, 4),
+            "idle_seconds": round(idle_seconds, 4),
+            "idle_percent": (
+                round(idle_seconds * 100 / observed_seconds, 4)
+                if observed_seconds else None
+            ),
+            "idle_threshold_percent": 5.0,
+            "nominal_sampling_interval_seconds": nominal_interval,
+            "measurement_method": "sample_weighted_nvidia_smi",
+            "completed_tasks": tasks,
+            "tasks_per_gpu_hour": (
+                round(tasks / (observed_seconds / 3600), 4)
+                if observed_seconds else None
+            ),
+            "model_startup_seconds": metric_summary(startup_by_slot.get(slot, [])),
+        }
+    return {
+        "slots": slots,
+        "total_observed_gpu_seconds": round(total_observed, 4),
+    }
+
+
+def write_frozen_report(path: Path, report: dict[str, Any]) -> bool:
+    """Create a baseline once so later reruns cannot silently replace it."""
+
+    try:
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+        json.dump(report, output, ensure_ascii=False, indent=2)
+        output.write("\n")
+        output.flush()
+        os.fsync(output.fileno())
+    return True
 
 
 def stage_wall_seconds(records: list[dict[str, Any]]) -> int | None:
@@ -570,6 +861,9 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
             "final_runtime_seconds": final.get("runtime_seconds", ""),
             "finalization_start_epoch": final_started or "",
             "finalization_end_epoch": final_end or "",
+            "fully_usable_epoch": (
+                final_end if run_summary.get("pipeline_complete", False) else ""
+            ),
             "finalization_queue_wait_seconds": (
                 max(0, int(final_started) - int(readiness_epoch))
                 if final_started and readiness_epoch
@@ -663,6 +957,17 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         if row["end_to_end_seconds"] != ""
     ]
     completed = sum(bool(row["pipeline_complete"]) for row in rows)
+    failed_documents = sum(
+        not row["pipeline_complete"]
+        and (
+            row["cpu_status"] == "failed"
+            or row["finalization_terminal_status"] in {
+                "failed", "cpu_producer_failed", "coordinator_cutoff",
+            }
+        )
+        for row in rows
+    )
+    partial_documents = max(0, len(rows) - completed - failed_documents)
     completed_pages = sum(
         int(row["pages"])
         for row in rows
@@ -862,6 +1167,48 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         for request in terminal.get("model_requests", [])
         if isinstance(request, dict)
     ]
+    cpu_attempt_summary = cpu_attempt_metrics(experiment_root)
+    gpu_task_summary = gpu_task_metrics(
+        task_manifests, gpu_terminals, gpu_attempts
+    )
+    gpu_service_summary = service_gpu_metrics(service_root, gpu_terminals)
+    allocated_gpu_seconds = sum(
+        float(record.get("runtime_seconds") or 0.0)
+        for record in gpu_allocation_records
+        if isinstance(record.get("runtime_seconds"), (int, float))
+    )
+    observed_gpu_seconds = float(
+        gpu_service_summary["total_observed_gpu_seconds"]
+    )
+    if allocated_gpu_seconds:
+        measured_gpu_seconds = allocated_gpu_seconds
+        gpu_hours_source = "worker_allocation_records"
+    else:
+        measured_gpu_seconds = observed_gpu_seconds
+        gpu_hours_source = (
+            "sampled_service_telemetry_lower_bound"
+            if observed_gpu_seconds else "unavailable"
+        )
+    snapshots = jsonl_objects(experiment_root / "queue_snapshots.jsonl")
+    layout_history = []
+    previous_layout: dict[str, Any] | None = None
+    for snapshot in snapshots:
+        layout = snapshot.get("service_layout", {}).get("active_by_model", {})
+        if layout != previous_layout:
+            layout_history.append({
+                "observed_epoch": snapshot.get("observed_epoch"),
+                "active_by_model": layout,
+            })
+            previous_layout = layout
+    peak_nonterminal = {
+        model_kind: max((
+            int(snapshot.get("models", {}).get(model_kind, {}).get(
+                "nonterminal", 0
+            ) or 0)
+            for snapshot in snapshots
+        ), default=0)
+        for model_kind in ("granite", "chandra")
+    }
     summary = {
         "report_schema_version": "3.0-streaming-finalization",
         "submitted_epoch": args.submitted_epoch,
@@ -902,6 +1249,11 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         ),
         "pipeline_complete": completed,
         "pipeline_incomplete": len(rows) - completed,
+        "document_outcomes": {
+            "completed": completed,
+            "partial": partial_documents,
+            "failed": failed_documents,
+        },
         "cpu_cluster_counts": dict(Counter(
             row["cpu_cluster"] for row in rows if row["cpu_cluster"]
         )),
@@ -1026,6 +1378,41 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
                 not in (None, "")
             ]),
         },
+        "baseline_metrics": {
+            "cpu_attempts": cpu_attempt_summary,
+            "gpu_tasks": gpu_task_summary,
+            "gpu_slots": gpu_service_summary,
+            "queue_snapshots": {
+                "path": "queue_snapshots.jsonl",
+                "samples": len(snapshots),
+                "first_observed_epoch": (
+                    snapshots[0].get("observed_epoch") if snapshots else None
+                ),
+                "last_observed_epoch": (
+                    snapshots[-1].get("observed_epoch") if snapshots else None
+                ),
+                "peak_nonterminal_tasks_by_model": peak_nonterminal,
+                "layout_history": layout_history,
+                "model_switch_events": max((
+                    int(snapshot.get("model_switch_events", 0) or 0)
+                    for snapshot in snapshots
+                ), default=0),
+            },
+            "cpu_hours_per_completed_pdf": (
+                round(
+                    float(cpu_attempt_summary["runtime_seconds"]["total_seconds"])
+                    / 3600 / completed,
+                    6,
+                )
+                if completed else None
+            ),
+            "gpu_hours_per_completed_pdf": (
+                round(measured_gpu_seconds / 3600 / completed, 6)
+                if completed else None
+            ),
+            "gpu_hours_measurement_source": gpu_hours_source,
+            "fully_usable_epoch_field": "multicluster_documents.csv:fully_usable_epoch",
+        },
         "gpu_queue_configuration": {
             "max_attempts": queue_metadata.get("max_attempts"),
             "lease_seconds": queue_metadata.get("lease_seconds"),
@@ -1095,6 +1482,7 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
         "document_report": csv_path.name,
         "gpu_worker_submission_report": "gpu_worker_submissions.tsv",
         "finalization_submission_report": "finalization_submissions.tsv",
+        "baseline_report": "baseline_report.json",
     }
     if (experiment_root / "source_audit.jsonl").is_file() and (
         experiment_root / "documents.jsonl"
@@ -1135,6 +1523,14 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
     summary_path.write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
+    )
+    write_frozen_report(
+        experiment_root / "baseline_report.json",
+        {
+            "baseline_report_schema_version": "pdf-extraction-baseline-1.0",
+            "frozen_epoch": report_created_epoch,
+            **summary,
+        },
     )
     return summary
 

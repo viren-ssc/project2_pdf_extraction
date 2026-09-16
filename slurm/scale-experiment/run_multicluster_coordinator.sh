@@ -35,7 +35,7 @@ for name in PROJECT_ROOT RUN_PREFIX NUM_PDFS ORIGINAL_RECORDS EXPERIMENT_ROOT \
     FINALIZATION_QUEUE_ROOT FINAL_TIMING_FOLDER V100_WORKERS A100_WORKERS \
     GPU_WORKER_IDLE_SECONDS GPU_WORKER_MAX_TASKS FINAL_CONCURRENCY \
     GPU_WORKER_REPLACEMENT_LIMIT FINALIZATION_BATCH_SIZE POLL_SECONDS \
-    TIMEOUT_SECONDS SUBMITTED_EPOCH JOB_FILE
+    QUEUE_SNAPSHOT_SECONDS TIMEOUT_SECONDS SUBMITTED_EPOCH JOB_FILE
 do
     if [[ -z "${!name:-}" ]]; then
         echo "$name was not supplied" >&2
@@ -48,6 +48,7 @@ SUCCESSFUL_RUN_LIST="$EXPERIMENT_ROOT/successful_run_folders.txt"
 CPU_FAILURE_REPORT="$EXPERIMENT_ROOT/cpu_failures.tsv"
 FINAL_FAILURE_REPORT="$EXPERIMENT_ROOT/final_failures.tsv"
 SUMMARIZER="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/summarize_multicluster_experiment.py"
+EXPERIMENT_STATUS="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/experiment_status.py"
 QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
 FINALIZATION_QUEUE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/finalization_queue.py"
 CPU_LEDGER_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/cpu_attempt_ledger.py"
@@ -82,6 +83,23 @@ COORDINATOR_JOB_ID="${SLURM_JOB_ID:-manual-${BASHPID}}"
 COORDINATOR_OWNER="${COORDINATOR_JOB_ID}-${SLURM_RESTART_COUNT:-0}-${BASHPID}-$(date +%s%N)"
 COORDINATOR_REQUEUE_REQUESTED=0
 INTERRUPTED_MARKER="$EXPERIMENT_ROOT/coordinator_interrupted.json"
+QUEUE_SNAPSHOT_FILE="$EXPERIMENT_ROOT/queue_snapshots.jsonl"
+LAST_QUEUE_SNAPSHOT_EPOCH=0
+
+record_queue_snapshot() {
+    local now_epoch="$1"
+    local force="${2:-0}"
+    if (( force == 0 && now_epoch - LAST_QUEUE_SNAPSHOT_EPOCH < QUEUE_SNAPSHOT_SECONDS )); then
+        return 0
+    fi
+    if python3 "$EXPERIMENT_STATUS" \
+        --experiment-root "$EXPERIMENT_ROOT" \
+        --append-snapshot "$QUEUE_SNAPSHOT_FILE" > /dev/null; then
+        LAST_QUEUE_SNAPSHOT_EPOCH="$now_epoch"
+    else
+        echo "Queue telemetry snapshot failed; extraction will continue." >&2
+    fi
+}
 
 acquire_coordinator_lease() {
     if mkdir -m 700 "$COORDINATOR_LEASE" 2>/dev/null; then
@@ -1268,6 +1286,8 @@ do
     python3 "$FINALIZATION_QUEUE_SCRIPT" reconcile \
         --queue-root "$FINALIZATION_QUEUE_ROOT" > /dev/null
 
+    record_queue_snapshot "$now"
+
     if (( CPU_CLOSED == 1 && GPU_WORKERS_STOPPED == 1 )) && \
        python3 "$QUEUE_SCRIPT" status \
            --queue-root "$GPU_QUEUE_ROOT" --complete-only && \
@@ -1276,6 +1296,7 @@ do
         settle_attempt_deadline=$((now + SETTLE_RETRY_SECONDS))
 
         if settle_recorded_jobs '^finalize_batch_' "$settle_attempt_deadline"; then
+            record_queue_snapshot "$(date +%s)" 1
             break
         fi
     fi

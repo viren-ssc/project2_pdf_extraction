@@ -377,16 +377,38 @@ start_health_sampler() {
             curl --fail --silent --noproxy '*' --max-time 10 \
                 "http://127.0.0.1:$port/metrics" > /dev/null && metrics_ok=true
             if ! python3 - "$health_tmp" "$gpu_sample" "$metrics_ok" \
-                "$generation" "$port" "$server_pid" "$SERVICE_MODEL_KIND" <<'PY'
+                "$generation" "$port" "$server_pid" "$SERVICE_MODEL_KIND" \
+                "$SERVICE_SESSION_ROOT/telemetry/gpu-$SERVICE_SLOT.jsonl" <<'PY'
 import json, os, sys, time
 from pathlib import Path
-Path(sys.argv[1]).write_text(json.dumps({
+sampled_epoch = int(time.time())
+health = {
     "slot": int(os.environ["SERVICE_SLOT"]), "sampled_epoch": int(time.time()),
     "gpu": sys.argv[2], "vllm_metrics_ok": sys.argv[3] == "true",
     "service_generation": int(sys.argv[4]),
     "port": int(sys.argv[5]), "server_pid": int(sys.argv[6]),
     "model_kind": sys.argv[7],
-}, indent=2) + "\n", encoding="utf-8")
+}
+Path(sys.argv[1]).write_text(json.dumps(health, indent=2) + "\n", encoding="utf-8")
+fields = [field.strip() for field in sys.argv[2].split(",")]
+telemetry = {
+    "sampled_epoch": sampled_epoch,
+    "slot": int(os.environ["SERVICE_SLOT"]),
+    "service_generation": int(sys.argv[4]),
+    "model_kind": sys.argv[7],
+    "model_id": os.environ["SERVICE_MODEL_ID"],
+    "gpu_uuid": fields[0] if fields else None,
+    "utilization_percent": float(fields[1]) if len(fields) > 1 and fields[1].replace(".", "", 1).isdigit() else None,
+    "memory_used_mib": float(fields[2]) if len(fields) > 2 and fields[2].replace(".", "", 1).isdigit() else None,
+    "memory_total_mib": float(fields[3]) if len(fields) > 3 and fields[3].replace(".", "", 1).isdigit() else None,
+    "vllm_metrics_ok": sys.argv[3] == "true",
+}
+telemetry_path = Path(sys.argv[8])
+telemetry_path.parent.mkdir(parents=True, exist_ok=True)
+with telemetry_path.open("a", encoding="utf-8") as output:
+    output.write(json.dumps(telemetry, ensure_ascii=False, separators=(",", ":")) + "\n")
+    output.flush()
+    os.fsync(output.fileno())
 PY
             then
                 echo "Could not write the vision health sample for slot $SERVICE_SLOT" >&2

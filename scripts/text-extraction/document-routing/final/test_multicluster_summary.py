@@ -6,8 +6,10 @@ import argparse
 import csv
 import importlib.util
 import json
-import tempfile
+import shutil
 import unittest
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -17,6 +19,18 @@ SPEC = importlib.util.spec_from_file_location("multicluster_summary", SCRIPT_PAT
 assert SPEC and SPEC.loader
 SUMMARY = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SUMMARY)
+
+
+@contextmanager
+def test_directory():
+    """Create a writable fixture without Python 3.13 mode-based ACL changes."""
+
+    root = SCRIPT_PATH.parent / f".multicluster-summary-test-{uuid.uuid4().hex}"
+    root.mkdir()
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 class MulticlusterSummaryTests(unittest.TestCase):
@@ -96,8 +110,7 @@ class MulticlusterSummaryTests(unittest.TestCase):
     def test_all_cpu_failed_uses_cpu_makespan(self) -> None:
         """An all-failed run must not report a zero-second experiment."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
-            root = Path(temporary_folder)
+        with test_directory() as root:
             experiment, _ = self.make_experiment(root, 2)
             requested_resources = {
                 "cpu_cpus_per_pdf": 1,
@@ -137,12 +150,16 @@ class MulticlusterSummaryTests(unittest.TestCase):
             self.assertEqual(
                 result["requested_resources"], requested_resources
             )
+            self.assertEqual(
+                result["document_outcomes"],
+                {"completed": 0, "partial": 0, "failed": 2},
+            )
+            self.assertTrue((experiment / "baseline_report.json").is_file())
 
     def test_sparse_success_maps_finalize_timing(self) -> None:
         """Finalize positions follow the compact successful-run list."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
-            root = Path(temporary_folder)
+        with test_directory() as root:
             experiment, runs = self.make_experiment(root, 2)
             (experiment / "successful_run_folders.txt").write_text(
                 f"{runs[1]}\n", encoding="utf-8"
@@ -185,8 +202,7 @@ class MulticlusterSummaryTests(unittest.TestCase):
     def test_shared_queue_metrics_use_tasks_attempts_and_workers(self) -> None:
         """Dynamic reports count actual work instead of assigned shards."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
-            root = Path(temporary_folder)
+        with test_directory() as root:
             experiment, runs = self.make_experiment(root, 1)
             (experiment / "successful_run_folders.txt").write_text(
                 f"{runs[0]}\n", encoding="utf-8"
@@ -410,12 +426,116 @@ class MulticlusterSummaryTests(unittest.TestCase):
                 result["gpu_worker_job_exit_counts"],
                 {"success": 1, "failed": 1},
             )
+            self.assertEqual(
+                result["baseline_metrics"]["gpu_tasks"]["model:granite"][
+                    "created"
+                ],
+                2,
+            )
+
+    def test_cpu_retry_metrics_measure_repeated_work(self) -> None:
+        with test_directory() as experiment:
+            attempt_folder = (
+                experiment / "cpu-attempt-ledger" / "attempts" / "document-a"
+            )
+            attempt_folder.mkdir(parents=True)
+            attempts = [
+                {
+                    "document_id": "document-a",
+                    "attempt": 1,
+                    "started_epoch": 100,
+                    "ended_epoch": 110,
+                    "outcome": "failed",
+                    "failure_cause": "node_failure",
+                    "cluster": "gpsc5",
+                    "node": "node-a",
+                    "max_rss": "1048576K",
+                },
+                {
+                    "document_id": "document-a",
+                    "attempt": 2,
+                    "started_epoch": 120,
+                    "ended_epoch": 140,
+                    "outcome": "success",
+                    "cluster": "gpsc6",
+                    "node": "node-b",
+                    "max_rss": "2G",
+                },
+            ]
+            for attempt in attempts:
+                (attempt_folder / f"attempt-{attempt['attempt']:04d}.json").write_text(
+                    json.dumps(attempt), encoding="utf-8"
+                )
+
+            metrics = SUMMARY.cpu_attempt_metrics(experiment)
+
+            self.assertEqual(metrics["attempts"], 2)
+            self.assertEqual(metrics["documents_retried"], 1)
+            self.assertEqual(metrics["duplicate_attempts"], 1)
+            self.assertEqual(metrics["duplicate_runtime_seconds"], 10.0)
+            self.assertEqual(metrics["failure_causes"], {"node_failure": 1})
+            self.assertEqual(metrics["max_rss_gb"]["max_gb"], 2.0)
+
+    def test_service_gpu_metrics_report_utilization_idle_and_startup(self) -> None:
+        with test_directory() as service_root:
+            telemetry = service_root / "telemetry"
+            accepted = service_root / "accepted"
+            telemetry.mkdir()
+            accepted.mkdir()
+            samples = [
+                {
+                    "sampled_epoch": epoch,
+                    "slot": 0,
+                    "model_kind": "granite",
+                    "gpu_uuid": "GPU-test",
+                    "utilization_percent": utilization,
+                }
+                for epoch, utilization in ((100, 0), (115, 50), (130, 100))
+            ]
+            (telemetry / "gpu-0.jsonl").write_text(
+                "".join(json.dumps(sample) + "\n" for sample in samples),
+                encoding="utf-8",
+            )
+            (accepted / "slot-0-generation-0001.json").write_text(
+                json.dumps({
+                    "slot": 0,
+                    "server_started_epoch": 88,
+                    "recorded_epoch": 100,
+                }),
+                encoding="utf-8",
+            )
+            terminals = [{
+                "service_identity": "job:0:1:granite:GPU-test",
+                "status": "success",
+            }]
+
+            metrics = SUMMARY.service_gpu_metrics(service_root, terminals)
+            slot = metrics["slots"]["0"]
+
+            self.assertEqual(slot["samples"], 3)
+            self.assertEqual(slot["mean_utilization_percent"], 50.0)
+            self.assertEqual(slot["observed_seconds"], 45.0)
+            self.assertEqual(slot["idle_seconds"], 15.0)
+            self.assertEqual(slot["tasks_per_gpu_hour"], 80.0)
+            self.assertEqual(
+                slot["model_startup_seconds"]["median_seconds"], 12.0
+            )
+
+    def test_frozen_baseline_is_never_replaced(self) -> None:
+        with test_directory() as root:
+            path = root / "baseline_report.json"
+
+            self.assertTrue(SUMMARY.write_frozen_report(path, {"value": 1}))
+            self.assertFalse(SUMMARY.write_frozen_report(path, {"value": 2}))
+            self.assertEqual(
+                json.loads(path.read_text(encoding="utf-8")),
+                {"value": 1},
+            )
 
     def test_committed_tasks_count_before_activation_finishes(self) -> None:
         """Reporting uses the commit even when a task is not materialized yet."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
-            root = Path(temporary_folder)
+        with test_directory() as root:
             experiment, runs = self.make_experiment(root, 1)
             (experiment / "successful_run_folders.txt").write_text(
                 f"{runs[0]}\n", encoding="utf-8"
@@ -467,8 +587,7 @@ class MulticlusterSummaryTests(unittest.TestCase):
     ) -> None:
         """Early finalization and expected cleanup remain distinct outcomes."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
-            root = Path(temporary_folder)
+        with test_directory() as root:
             experiment, runs = self.make_experiment(root, 2)
             (experiment / "successful_run_folders.txt").write_text(
                 "".join(f"{run}\n" for run in runs), encoding="utf-8"
@@ -592,8 +711,7 @@ class MulticlusterSummaryTests(unittest.TestCase):
     ) -> None:
         """No command outcome is invented when CPU production failed."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
-            root = Path(temporary_folder)
+        with test_directory() as root:
             experiment, runs = self.make_experiment(root, 1)
             (experiment / "successful_run_folders.txt").write_text(
                 "", encoding="utf-8"
@@ -652,8 +770,7 @@ class MulticlusterSummaryTests(unittest.TestCase):
     def test_coordinator_cutoff_is_reported_separately(self) -> None:
         """Cutoff terminals remain visible without becoming command failures."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
-            root = Path(temporary_folder)
+        with test_directory() as root:
             experiment, _ = self.make_experiment(root, 1)
             terminal_folder = (
                 experiment

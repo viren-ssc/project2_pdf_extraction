@@ -59,6 +59,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                     "granite", "granite", "granite", "granite",
                 ],
             )
+            self.assertTrue((root / "telemetry").is_dir())
 
     def test_preflight_accepts_granite_picture_artifacts(self) -> None:
         with test_directory() as root:
@@ -172,6 +173,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertNotIn("#SBATCH --no-requeue", service)
         self.assertIn('root = Path(sys.argv[1]) / "accepted"', service)
         self.assertIn("print(max(generations, default=0))", service)
+        self.assertIn('telemetry/gpu-$SERVICE_SLOT.jsonl', service)
+        self.assertIn('"utilization_percent"', service)
         self.assertEqual(SESSION.SLOTS, tuple(range(8)))
         self.assertEqual(
             SESSION.SLOT_MODEL_KINDS,
@@ -217,6 +220,10 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         )
         self.assertIn('"chandra_max_num_batched_tokens": 4096', submitter)
         self.assertIn('"chandra_multimodal_pixel_bounds"', submitter)
+        self.assertIn('"queue_snapshot_seconds"', submitter)
+        self.assertIn(
+            "QUEUE_SNAPSHOT_SECONDS=$QUEUE_SNAPSHOT_SECONDS", submitter
+        )
         self.assertIn(
             "vision_services\\tgpsc7\\ta100\\texternal\\t8", coordinator
         )

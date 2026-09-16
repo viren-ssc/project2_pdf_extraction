@@ -181,7 +181,7 @@ def initialize(
     root.mkdir(parents=True, exist_ok=True)
     for name in (
         "accepted", "detached", "exits", "health", "queue-bindings",
-        "scale-fence-acks",
+        "scale-fence-acks", "telemetry",
     ):
         (root / name).mkdir()
     write_atomic(root / "session.json", {
