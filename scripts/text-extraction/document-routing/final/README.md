@@ -2205,6 +2205,14 @@ coordinator uses that normalized manifest, a durable CPU attempt ledger, exact
 experiment job IDs, resource-tier retry batches, replaceable GPU workers, and
 leased finalization attempts. It does not replace invalid source records.
 
+After a resource failure, the CPU ledger reads the durable
+`pymupdf_inspection.json` and records an explainable resource prediction from
+page count, scan candidates, images, widgets, and source size. OOM retries use
+the larger of measured-RSS sizing and the predicted memory tier; timeout
+retries use the larger of sequential and predicted walltime tiers. Initial CPU
+arrays still use `CPU_MEMORY` and `CPU_WALLTIME` because inspection is produced
+inside that first allocation.
+
 Inspect one run with:
 
 ```bash

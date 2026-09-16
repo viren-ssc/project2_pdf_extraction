@@ -305,6 +305,78 @@ class RetryConfiguration:
     chandra_failure_fallback: bool = False
 
 
+def tier_at_least(tiers: tuple[int, ...], requested: int) -> int:
+    """Return the smallest configured tier meeting a recommendation."""
+
+    return next((tier for tier in tiers if tier >= requested), tiers[-1])
+
+
+def predict_cpu_resources(
+    inspection: dict[str, Any],
+    size_bytes: int,
+    configuration: RetryConfiguration,
+) -> dict[str, Any]:
+    """Predict a conservative retry profile from bounded PDF inspection data."""
+
+    pages = inspection.get("pages", [])
+    if not isinstance(pages, list):
+        pages = []
+    page_count = max(int(inspection.get("page_count", 0) or 0), len(pages))
+    scanned_pages = sum(
+        bool(page.get("is_scanned_candidate"))
+        for page in pages
+        if isinstance(page, dict)
+    )
+    image_count = sum(
+        int(page.get("image_count", 0) or 0)
+        for page in pages
+        if isinstance(page, dict)
+    )
+    widget_count = int(
+        inspection.get("total_widgets", len(inspection.get("widgets", []))) or 0
+    )
+    complexity_units = (
+        page_count + 2 * scanned_pages + 0.5 * image_count + 0.1 * widget_count
+    )
+    size_mb = max(0, size_bytes) / (1024 * 1024)
+
+    requested_memory_gb = (
+        56 if complexity_units >= 1000 or size_mb >= 200
+        else 28 if complexity_units >= 300 or size_mb >= 75
+        else 14 if complexity_units >= 80 or size_mb >= 25
+        else 7
+    )
+    requested_walltime_seconds = (
+        28_800 if complexity_units >= 1200
+        else 14_400 if complexity_units >= 400
+        else 7_200 if complexity_units >= 100
+        else 3_600
+    )
+    memory_gb = tier_at_least(
+        configuration.memory_tiers_gb, requested_memory_gb
+    )
+    walltime_seconds = tier_at_least(
+        configuration.walltime_tiers_seconds, requested_walltime_seconds
+    )
+    return {
+        "schema_version": "cpu-resource-prediction-1.0",
+        "features": {
+            "size_bytes": max(0, size_bytes),
+            "page_count": page_count,
+            "scanned_page_count": scanned_pages,
+            "image_count": image_count,
+            "widget_count": widget_count,
+            "complexity_units": round(complexity_units, 3),
+        },
+        "recommended_profile": {
+            "cpus": 1,
+            "memory_gb": memory_gb,
+            "walltime_seconds": walltime_seconds,
+        },
+        "policy_version": "inspection-thresholds-1.0",
+    }
+
+
 class CpuAttemptLedger:
     """Coordinator-owned durable state for all recoverable documents."""
 
@@ -359,6 +431,7 @@ class CpuAttemptLedger:
                     "document_id": document_id,
                     "sha256": document["sha256"],
                     "effective_path": document["effective_path"],
+                    "size_bytes": int(document.get("size_bytes", 0) or 0),
                     "run_folder": run_folder,
                     "status": "pending",
                     "terminal": False,
@@ -578,6 +651,24 @@ class CpuAttemptLedger:
         current_cluster = tried[-1] if tried else None
         document["failure_cause"] = cause
 
+        inspection_path = Path(document["run_folder"]) / "pymupdf_inspection.json"
+        prediction = None
+        if cause in {
+            "out_of_memory",
+            "timeout",
+            "docling_timeout_with_missing_page_images",
+        } and inspection_path.is_file():
+            try:
+                prediction = predict_cpu_resources(
+                    read_json(inspection_path),
+                    int(document.get("size_bytes", 0) or 0),
+                    self.configuration,
+                )
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                prediction = None
+            if prediction is not None:
+                document["resource_prediction"] = prediction
+
         if cause == "invalid_input" or attempts >= self.configuration.max_attempts:
             document.update(status="failed", terminal=True, updated_epoch=now_epoch)
             return
@@ -602,6 +693,15 @@ class CpuAttemptLedger:
                 profile["walltime_seconds"] = self.configuration.walltime_tiers_seconds[
                     profile_index
                 ]
+                if prediction is not None:
+                    recommended = prediction["recommended_profile"]
+                    profile["memory_gb"] = max(
+                        int(profile["memory_gb"]), int(recommended["memory_gb"])
+                    )
+                    profile["walltime_seconds"] = max(
+                        int(profile["walltime_seconds"]),
+                        int(recommended["walltime_seconds"]),
+                    )
             else:
                 walltime_index = min(
                     attempts, len(self.configuration.walltime_tiers_seconds) - 1
@@ -609,6 +709,11 @@ class CpuAttemptLedger:
                 profile["walltime_seconds"] = self.configuration.walltime_tiers_seconds[
                     walltime_index
                 ]
+                if prediction is not None:
+                    profile["walltime_seconds"] = max(
+                        int(profile["walltime_seconds"]),
+                        int(prediction["recommended_profile"]["walltime_seconds"]),
+                    )
         elif cause == "extraction_error":
             # Application-level failures are not evidence that more memory is
             # needed. Retry with the same profile before Chandra fallback.

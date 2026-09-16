@@ -53,6 +53,7 @@ class CpuAttemptLedgerTests(unittest.TestCase):
                 "document_id": document_id,
                 "sha256": f"hash-{index}",
                 "effective_path": str(source),
+                "size_bytes": source.stat().st_size,
             })
             run_rows.append(str(run))
         documents.write_text(
@@ -145,6 +146,51 @@ class CpuAttemptLedgerTests(unittest.TestCase):
 
             self.assertEqual(document["resource_profile"]["memory_gb"], 28)
             self.assertEqual(document["resource_profile"]["walltime_seconds"], 14400)
+
+    def test_resource_prediction_uses_inspection_complexity(self) -> None:
+        prediction = LEDGER.predict_cpu_resources(
+            {
+                "page_count": 120,
+                "total_widgets": 10,
+                "pages": [
+                    {"is_scanned_candidate": True, "image_count": 1}
+                    for _ in range(120)
+                ],
+            },
+            10 * 1024 * 1024,
+            LEDGER.RetryConfiguration(),
+        )
+
+        self.assertEqual(prediction["features"]["complexity_units"], 421.0)
+        self.assertEqual(
+            prediction["recommended_profile"],
+            {"cpus": 1, "memory_gb": 28, "walltime_seconds": 14400},
+        )
+
+    def test_oom_retry_applies_inspection_resource_prediction(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            run_folder = root / "run-1"
+            run_folder.mkdir()
+            (run_folder / "pymupdf_inspection.json").write_text(
+                json.dumps({
+                    "page_count": 400,
+                    "pages": [
+                        {"is_scanned_candidate": True, "image_count": 1}
+                        for _ in range(400)
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            document = self.fail_attempt(ledger, "out_of_memory")
+
+            self.assertEqual(document["resource_profile"]["memory_gb"], 56)
+            self.assertEqual(document["resource_profile"]["walltime_seconds"], 28800)
+            self.assertEqual(
+                document["resource_prediction"]["policy_version"],
+                "inspection-thresholds-1.0",
+            )
 
     def test_timeout_increases_walltime_without_increasing_memory(self) -> None:
         with test_directory() as root:
