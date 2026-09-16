@@ -43,6 +43,14 @@ SERVICE_STARTUP_TIMEOUT_SECONDS=3600
 SERVICE_STARTUP_POLL_SECONDS=10
 SERVICE_RESERVATIONS="$SERVICE_SESSION_ROOT/service_submission_reservations.tsv"
 ACTIVE_SUBMITTER_PID=""
+REBALANCING_MODE="${REBALANCING_MODE:-disabled}"
+REBALANCE_POLL_SECONDS="${REBALANCE_POLL_SECONDS:-60}"
+REBALANCE_PERSISTENCE_SAMPLES="${REBALANCE_PERSISTENCE_SAMPLES:-5}"
+REBALANCE_MIN_DWELL_SECONDS="${REBALANCE_MIN_DWELL_SECONDS:-1800}"
+REBALANCE_BENEFIT_MULTIPLIER="${REBALANCE_BENEFIT_MULTIPLIER:-2.0}"
+REBALANCE_SWITCH_COST_SECONDS="${REBALANCE_SWITCH_COST_SECONDS:-300}"
+REBALANCE_MAX_SWITCH_FAILURES="${REBALANCE_MAX_SWITCH_FAILURES:-2}"
+rebalancer="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/dynamic_gpu_rebalancer.py"
 
 handle_signal() {
     local status="$1"
@@ -580,6 +588,13 @@ submit_phase() {
         CHANDRA_ROUTING_MODE="$routing_mode" CHANDRA_FAILURE_FALLBACK=enabled \
         CHANDRA_CLIENT_CONCURRENCY="$CHANDRA_CLIENT_CONCURRENCY" \
         GRANITE_CLIENT_CONCURRENCY="$GRANITE_CLIENT_CONCURRENCY" \
+        REBALANCING_MODE="$REBALANCING_MODE" \
+        REBALANCE_POLL_SECONDS="$REBALANCE_POLL_SECONDS" \
+        REBALANCE_PERSISTENCE_SAMPLES="$REBALANCE_PERSISTENCE_SAMPLES" \
+        REBALANCE_MIN_DWELL_SECONDS="$REBALANCE_MIN_DWELL_SECONDS" \
+        REBALANCE_BENEFIT_MULTIPLIER="$REBALANCE_BENEFIT_MULTIPLIER" \
+        REBALANCE_SWITCH_COST_SECONDS="$REBALANCE_SWITCH_COST_SECONDS" \
+        REBALANCE_MAX_SWITCH_FAILURES="$REBALANCE_MAX_SWITCH_FAILURES" \
         CPU_MAX_ATTEMPTS=8 CPU_MEMORY_TIERS=7G,14G,28G,56G \
         CPU_WALLTIME_TIERS=01:00:00,02:00:00,04:00:00,08:00:00 \
         setsid bash "$submitter" &
@@ -611,6 +626,7 @@ submit_phase() {
         return 1
     fi
     coordinator="$(awk -F '\t' '$1 == "coordinator" {print $3}' "$experiment_root/job_ids.tsv")"
+    last_rebalance_epoch=0
     while true; do
         if ! live_jobs="$(scheduler_query squeue \
             -h -M gpsc5 -r -u "$controller_user" -o '%A')"; then
@@ -630,6 +646,21 @@ submit_phase() {
                     "Vision service accounting query failed" || return 2
                 return 1
             fi
+        fi
+        now_epoch="$(date +%s)"
+        if [[ "$phase" == "scale" && "$REBALANCING_MODE" == "enabled" && \
+              $((now_epoch - last_rebalance_epoch)) -ge "$REBALANCE_POLL_SECONDS" ]]; then
+            if ! python3 "$rebalancer" \
+                --queue-root "$experiment_root/gpu-queue" \
+                --session-root "$SERVICE_SESSION_ROOT" \
+                --persistence-samples "$REBALANCE_PERSISTENCE_SAMPLES" \
+                --minimum-dwell-seconds "$REBALANCE_MIN_DWELL_SECONDS" \
+                --benefit-multiplier "$REBALANCE_BENEFIT_MULTIPLIER" \
+                --switch-cost-seconds "$REBALANCE_SWITCH_COST_SECONDS" \
+                --maximum-switch-failures "$REBALANCE_MAX_SWITCH_FAILURES"; then
+                echo "Dynamic GPU rebalance observation failed" >&2
+            fi
+            last_rebalance_epoch="$now_epoch"
         fi
         sleep 30
     done

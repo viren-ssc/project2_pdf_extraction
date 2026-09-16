@@ -2808,6 +2808,7 @@ class GpuTaskQueue:
                 item.get("status") == "failed" for item in terminals
             ),
             "task_type_counts": task_type_counts,
+            "task_count_by_model": counts_by_model(task_type_counts),
             "pending_task_type_counts": pending_task_type_counts,
             "active_claim_task_type_counts": active_claim_task_type_counts,
             "expired_claim_task_type_counts": expired_claim_task_type_counts,
@@ -3053,6 +3054,10 @@ def worker_process(args: argparse.Namespace) -> int:
         "slurm_job_id": args.slurm_job_id,
         "worker_id": args.worker_id,
         "service_identity": getattr(args, "service_identity", None),
+        "model_revision": getattr(args, "model_revision", None),
+        "gpu_uuid": getattr(args, "gpu_uuid", None),
+        "service_generation": getattr(args, "service_generation", None),
+        "service_layout": getattr(args, "service_layout", None),
         "client_concurrency": client_concurrency,
         "caller_index": caller_index,
     }
@@ -3173,6 +3178,10 @@ def worker_process(args: argparse.Namespace) -> int:
                 "model_id": args.model_id,
                 "gpu_target": args.gpu_target,
                 "service_identity": getattr(args, "service_identity", None),
+                "model_revision": getattr(args, "model_revision", None),
+                "gpu_uuid": getattr(args, "gpu_uuid", None),
+                "service_generation": getattr(args, "service_generation", None),
+                "service_layout": getattr(args, "service_layout", None),
                 "client_concurrency": client_concurrency,
                 "caller_index": caller_index,
                 "request_started_epoch": epoch_now(),
@@ -3326,6 +3335,16 @@ def worker_process(args: argparse.Namespace) -> int:
                             "model_id": args.model_id,
                             "service_identity": getattr(
                                 args, "service_identity", None
+                            ),
+                            "model_revision": getattr(
+                                args, "model_revision", None
+                            ),
+                            "gpu_uuid": getattr(args, "gpu_uuid", None),
+                            "service_generation": getattr(
+                                args, "service_generation", None
+                            ),
+                            "service_layout": getattr(
+                                args, "service_layout", None
                             ),
                             "attempt": claim.attempt,
                             "claimed_epoch": claim.claimed_epoch,
@@ -3509,6 +3528,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     worker.add_argument("--model-endpoint")
     worker.add_argument("--service-identity")
+    worker.add_argument("--model-revision")
+    worker.add_argument("--gpu-uuid")
+    worker.add_argument("--service-generation", type=int)
+    worker.add_argument("--service-layout")
     worker.add_argument("--client-concurrency", type=int, default=1)
     worker.add_argument("--caller-index", type=int, default=0)
     worker.add_argument(

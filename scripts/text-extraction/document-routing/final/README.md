@@ -2157,8 +2157,14 @@ CPU_MEMORY=7G \
 bash slurm/scale-experiment/submit_multicluster_experiment.sh
 ```
 
-The eight persistent A100 service jobs use four Chandra workers and four Granite
-workers. Corpora larger than the site's maximum SLURM array size must be split
+The eight persistent A100 service jobs begin with four Chandra workers and four
+Granite workers. Optional dynamic rebalancing can reload either model within a
+slot without releasing its Slurm allocation. It is disabled by default and is
+enabled only with `REBALANCING_MODE=enabled` for a controlled canary. Durable
+service generations and switch events preserve the model ID, revision, GPU
+UUID, active layout, rollback result, and timing used by each task.
+
+Corpora larger than the site's maximum SLURM array size must be split
 into separate immutable manifests and run families. The exact request is stored in
 `resource_configuration.json` and copied into `multicluster_summary.json`.
 Use `sacct` to compare requested resources with `AllocCPUS`, `MaxRSS`, job

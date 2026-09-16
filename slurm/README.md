@@ -113,6 +113,24 @@ percent throughput gain without a quality or terminal-failure regression.
 Every caller keeps its own claim, lease, result, retry, and provenance record.
 The selected values are stored in `resource_configuration.json`.
 
+Dynamic two-way reassignment is available for controlled canaries and remains
+disabled by default. Enable it with `REBALANCING_MODE=enabled`. The controller
+samples every 60 seconds, estimates remaining Chandra and Granite work in
+seconds, and requires five consecutive samples before requesting one slot
+switch. While CPU producers remain open, each model keeps at least one slot.
+The predicted saving must exceed twice the configured model-switch cost, and a
+slot must remain on its assignment for 30 minutes. These defaults can be
+recorded explicitly with `REBALANCE_POLL_SECONDS`,
+`REBALANCE_PERSISTENCE_SAMPLES`, `REBALANCE_MIN_DWELL_SECONDS`,
+`REBALANCE_BENEFIT_MULTIPLIER`, and `REBALANCE_SWITCH_COST_SECONDS`.
+
+A selected service stops its queue callers, returns unfinished claims through
+lease recovery, unloads vLLM, verifies GPU memory release, loads and tests the
+new model, and publishes a new service generation. A failed load rolls back to
+the previous model. Two failed switches freeze that slot from further
+selection. Switch requests, snapshots, outcomes, active layouts, model
+revisions, GPU UUIDs, and service generations remain in the service session.
+
 Cross-cluster SLURM dependencies are not assumed. CPU, GPU, and finalization
 workers coordinate through atomic files under the experiment root. Each CPU
 task publishes its model-routed work into one shared queue immediately after

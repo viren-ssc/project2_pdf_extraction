@@ -26,42 +26,52 @@ done
 [[ "$SERVICE_SLOT" =~ ^[0-7]$ ]] || { echo "SERVICE_SLOT must be from 0 to 7" >&2; exit 2; }
 
 source "$HOME/shared_cache_env.sh"
-expected_model_kind="chandra"
-(( SERVICE_SLOT >= 4 )) && expected_model_kind="granite"
-[[ "$SERVICE_MODEL_KIND" == "$expected_model_kind" ]] || {
-    echo "Service slot $SERVICE_SLOT requires model kind $expected_model_kind" >&2
-    exit 2
-}
-if [[ "$SERVICE_MODEL_KIND" == "chandra" ]]; then
-    model_id="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
-    model_revision="${CHANDRA_MODEL_REVISION:-af93b47dba1b47b6640c86ccf487ed2260ab9a09}"
-    model_python="${CHANDRA_PYTHON:-/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-chandra-ocr2/bin/python}"
-    client_concurrency="$CHANDRA_CLIENT_CONCURRENCY"
-else
-    model_id="${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}"
-    model_revision="${GRANITE_MODEL_REVISION:-}"
-    model_python="${GRANITE_PYTHON:-/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl/bin/python}"
-    client_concurrency="$GRANITE_CLIENT_CONCURRENCY"
-fi
-[[ "$client_concurrency" =~ ^[1-3]$ ]] || {
-    echo "Client concurrency must be 1, 2, or 3" >&2
-    exit 2
-}
-[[ -x "$model_python" ]] || { echo "Vision model Python is missing: $model_python" >&2; exit 1; }
 model_cache="${HF_HUB_CACHE:-${HF_HOME:?HF_HOME is unavailable}/hub}"
-model_repo_cache="models--${model_id//\//--}"
-if [[ -n "$model_revision" ]]; then
-    model_path="$model_cache/$model_repo_cache/snapshots/$model_revision"
-else
-    model_path="$("$model_python" - "$model_id" <<'PY'
+configure_model() {
+    SERVICE_MODEL_KIND="$1"
+    if [[ "$SERVICE_MODEL_KIND" == "chandra" ]]; then
+        model_id="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
+        model_revision="${CHANDRA_MODEL_REVISION:-af93b47dba1b47b6640c86ccf487ed2260ab9a09}"
+        model_python="${CHANDRA_PYTHON:-/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-chandra-ocr2/bin/python}"
+        client_concurrency="$CHANDRA_CLIENT_CONCURRENCY"
+    elif [[ "$SERVICE_MODEL_KIND" == "granite" ]]; then
+        model_id="${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}"
+        model_revision="${GRANITE_MODEL_REVISION:-}"
+        model_python="${GRANITE_PYTHON:-/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl/bin/python}"
+        client_concurrency="$GRANITE_CLIENT_CONCURRENCY"
+    else
+        echo "Unsupported service model kind: $SERVICE_MODEL_KIND" >&2
+        return 1
+    fi
+    [[ "$client_concurrency" =~ ^[1-3]$ ]] || {
+        echo "Client concurrency must be 1, 2, or 3" >&2
+        return 1
+    }
+    [[ -x "$model_python" ]] || {
+        echo "Vision model Python is missing: $model_python" >&2
+        return 1
+    }
+    model_repo_cache="models--${model_id//\//--}"
+    if [[ -n "$model_revision" ]]; then
+        model_path="$model_cache/$model_repo_cache/snapshots/$model_revision"
+    else
+        model_path="$("$model_python" - "$model_id" <<'PY'
 import sys
 from huggingface_hub import snapshot_download
 
 print(snapshot_download(repo_id=sys.argv[1], local_files_only=True))
 PY
 )"
-    model_revision="$(basename -- "$model_path")"
-fi
+        model_revision="$(basename -- "$model_path")"
+    fi
+    [[ -f "$model_path/config.json" ]] || {
+        echo "Vision model snapshot is missing: $model_path" >&2
+        return 1
+    }
+    export SERVICE_MODEL_KIND SERVICE_MODEL_ID="$model_id"
+    export SERVICE_MODEL_REVISION="$model_revision" SERVICE_MODEL_PATH="$model_path"
+}
+configure_model "$SERVICE_MODEL_KIND"
 session_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py"
 model_queue_worker="$PROJECT_ROOT/slurm/final/run_model_queue_worker.sh"
 generation="$(python3 - "$SERVICE_SESSION_ROOT" "$SERVICE_SLOT" <<'PY'
@@ -88,10 +98,6 @@ active_binding=0
 server_started_epoch=0
 gpu_uuid="$(nvidia-smi --query-gpu=uuid --format=csv,noheader | sed -n '1p')"
 host="${HOSTNAME:?HOSTNAME is unavailable}"
-[[ -f "$model_path/config.json" ]] || {
-    echo "Vision model snapshot is missing: $model_path" >&2
-    exit 1
-}
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 export PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1
 export HF_HUB_DISABLE_TELEMETRY=1
@@ -164,8 +170,7 @@ Path(sys.argv[1]).write_text(json.dumps({
 PY
 }
 
-export SERVICE_GPU_UUID="$gpu_uuid" SERVICE_PORT="$port" SERVICE_MODEL_ID="$model_id"
-export SERVICE_MODEL_REVISION="$model_revision" SERVICE_MODEL_PATH="$model_path"
+export SERVICE_GPU_UUID="$gpu_uuid" SERVICE_PORT="$port"
 export SERVICE_SLOT SERVICE_MODEL_KIND
 mkdir -m 700 -p "$SERVICE_SESSION_ROOT/slots/$SERVICE_SLOT"
 
@@ -279,10 +284,11 @@ PY
 }
 
 start_server() {
+    local allow_fenced_start="${1:-0}"
     generation=$((generation + 1))
     generation_root="$SERVICE_SESSION_ROOT/slots/$SERVICE_SLOT/generations/$(printf '%04d' "$generation")"
     mkdir -m 700 -p "$generation_root"
-    if [[ -f "$SERVICE_SESSION_ROOT/scale-fence" ]]; then
+    if [[ -f "$SERVICE_SESSION_ROOT/scale-fence" && "$allow_fenced_start" != "1" ]]; then
         echo "Scale fence prohibits starting vision service generation $generation." >&2
         return 1
     fi
@@ -349,7 +355,7 @@ PY
         terminate_process "$server_pid" 1 20
         return 1
     fi
-    if [[ -f "$SERVICE_SESSION_ROOT/scale-fence" ]]; then
+    if [[ -f "$SERVICE_SESSION_ROOT/scale-fence" && "$allow_fenced_start" != "1" ]]; then
         report_server_failure "scale fence appeared during startup"
         terminate_process "$server_pid" 1 20
         return 1
@@ -364,7 +370,7 @@ PY
         terminate_process "$server_pid" 1 20
         return 1
     fi
-    if [[ -f "$SERVICE_SESSION_ROOT/scale-fence" ]]; then
+    if [[ -f "$SERVICE_SESSION_ROOT/scale-fence" && "$allow_fenced_start" != "1" ]]; then
         report_server_failure "scale fence appeared during acceptance"
         terminate_process "$server_pid" 1 20
         return 1
@@ -503,6 +509,22 @@ launch_queue_worker() {
     local worker_suffix="${1:-}"
     local worker_name="$SERVICE_MODEL_KIND-slot-$SERVICE_SLOT-binding-$active_binding$worker_suffix"
     local service_identity="$SLURM_JOB_ID:$SERVICE_SLOT:$generation:$SERVICE_MODEL_KIND:$gpu_uuid"
+    local service_layout
+    service_layout="$(python3 - "$SERVICE_SESSION_ROOT/accepted" <<'PY'
+import json, re, sys
+from collections import Counter
+from pathlib import Path
+root = Path(sys.argv[1])
+latest = {}
+pattern = re.compile(r"slot-(\d+)-generation-(\d+)\.json")
+for path in root.glob("slot-*-generation-*.json"):
+    match = pattern.fullmatch(path.name)
+    if match and int(match.group(2)) > latest.get(int(match.group(1)), (0, None))[0]:
+        latest[int(match.group(1))] = (int(match.group(2)), path)
+counts = Counter(json.loads(item[1].read_text())["model_kind"] for item in latest.values())
+print(f"chandra={counts['chandra']},granite={counts['granite']}")
+PY
+)"
     MODEL_KIND="$SERVICE_MODEL_KIND" \
     MODEL_ENDPOINT="127.0.0.1:$port" \
     GPU_QUEUE_ROOT="$queue_root" \
@@ -512,12 +534,129 @@ launch_queue_worker() {
     GPU_WORKER_DEADLINE_EPOCH="$deadline" \
     MODEL_CLIENT_CONCURRENCY="$client_concurrency" \
     SERVICE_IDENTITY="$service_identity" \
+    SERVICE_MODEL_REVISION="$model_revision" \
+    SERVICE_GPU_UUID="$gpu_uuid" \
+    SERVICE_GENERATION="$generation" \
+    SERVICE_LAYOUT="$service_layout" \
     WORKER_ID="$worker_name" \
     SLURM_ARRAY_TASK_ID="$SERVICE_SLOT" \
     CHANDRA_MODEL_ID="$model_id" \
     GRANITE_MODEL_ID="$model_id" \
         setsid bash "$model_queue_worker" &
     worker_pid=$!
+}
+
+record_switch_outcome() {
+    local request_path="$1" status="$2" reason="$3" source_model="$4"
+    local target_model="$5" started_epoch="$6" completed_epoch="$7"
+    python3 - "$request_path" "$SERVICE_SESSION_ROOT/model-switch-events" \
+        "$status" "$reason" "$source_model" "$target_model" \
+        "$started_epoch" "$completed_epoch" "$generation" "$model_id" \
+        "$model_revision" "$gpu_uuid" <<'PY'
+import json, os, sys, tempfile
+from pathlib import Path
+
+request_path, event_root = Path(sys.argv[1]), Path(sys.argv[2])
+request = json.loads(request_path.read_text(encoding="utf-8"))
+event = {
+    **request,
+    "status": sys.argv[3],
+    "reason": sys.argv[4],
+    "source_model": sys.argv[5],
+    "target_model": sys.argv[6],
+    "started_epoch": int(sys.argv[7]),
+    "completed_epoch": int(sys.argv[8]),
+    "switch_seconds": int(sys.argv[8]) - int(sys.argv[7]),
+    "result_generation": int(sys.argv[9]),
+    "result_model_id": sys.argv[10],
+    "result_model_revision": sys.argv[11],
+    "gpu_uuid": sys.argv[12],
+}
+event_root.mkdir(parents=True, exist_ok=True)
+event_path = event_root / (
+    f"{int(sys.argv[8])}-slot-{request['slot']}-"
+    f"generation-{int(sys.argv[9]):04d}.json"
+)
+for path, value in ((event_path, event), (request_path, event)):
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+        json.dump(value, output, ensure_ascii=False, indent=2)
+        output.write("\n")
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(name, path)
+PY
+}
+
+perform_requested_switch() {
+    local request_path="$SERVICE_SESSION_ROOT/switch-requests/slot-$SERVICE_SLOT.json"
+    local source_model target_model requested_generation started_epoch memory_used
+    local switch_output switch_parse_status
+    [[ -f "$request_path" ]] || return 2
+    if switch_output="$(python3 - "$request_path" "$SERVICE_SLOT" \
+        "$SERVICE_MODEL_KIND" "$accepted_generation" "$gpu_uuid" <<'PY'
+import json, sys
+value = json.load(open(sys.argv[1], encoding="utf-8"))
+if value.get("status") != "requested": raise SystemExit(2)
+if int(value.get("slot", -1)) != int(sys.argv[2]): raise SystemExit("slot mismatch")
+if value.get("source_model") != sys.argv[3]: raise SystemExit("source model mismatch")
+if int(value.get("source_generation", -1)) != int(sys.argv[4]): raise SystemExit("generation mismatch")
+if value.get("gpu_uuid") != sys.argv[5]: raise SystemExit("GPU UUID mismatch")
+print(value["source_model"]); print(value["target_model"])
+print(value["target_generation"])
+PY
+    )"; then
+        mapfile -t switch_values <<< "$switch_output"
+    else
+        switch_parse_status=$?
+        return "$switch_parse_status"
+    fi
+    (( ${#switch_values[@]} == 3 )) || return 2
+    source_model="${switch_values[0]}"
+    target_model="${switch_values[1]}"
+    requested_generation="${switch_values[2]}"
+    started_epoch="$(date +%s)"
+    echo "Switching slot $SERVICE_SLOT from $source_model to $target_model"
+    terminate_process "${worker_pid:-}" 1 30
+    terminate_process "${metrics_pid:-}" 0 5
+    terminate_process "${server_pid:-}" 1 60
+    for _ in $(seq 1 60); do
+        memory_used="$(nvidia-smi --query-gpu=memory.used \
+            --format=csv,noheader,nounits | awk 'NR == 1 {print int($1)}')"
+        [[ "$memory_used" =~ ^[0-9]+$ ]] || memory_used=999999
+        (( memory_used < 2048 )) && break
+        sleep 2
+    done
+    if (( memory_used >= 2048 )); then
+        configure_model "$source_model"
+        start_server 1 && start_health_sampler && launch_queue_worker "-rollback-$generation"
+        record_switch_outcome "$request_path" rolled_back \
+            "gpu_memory_not_released" "$source_model" "$target_model" \
+            "$started_epoch" "$(date +%s)"
+        return 1
+    fi
+    if configure_model "$target_model" && validate_task_dependencies && \
+       start_server 1 && (( accepted_generation == requested_generation )); then
+        start_health_sampler
+        launch_queue_worker "-switch-$generation"
+        record_switch_outcome "$request_path" success "model_switch_completed" \
+            "$source_model" "$target_model" "$started_epoch" "$(date +%s)"
+        return 0
+    fi
+    terminate_process "${metrics_pid:-}" 0 5
+    terminate_process "${server_pid:-}" 1 60
+    configure_model "$source_model"
+    if validate_task_dependencies && start_server 1; then
+        start_health_sampler
+        launch_queue_worker "-rollback-$generation"
+        record_switch_outcome "$request_path" rolled_back \
+            "target_model_start_failed" "$source_model" "$target_model" \
+            "$started_epoch" "$(date +%s)"
+        return 1
+    fi
+    record_switch_outcome "$request_path" failed "rollback_failed" \
+        "$source_model" "$target_model" "$started_epoch" "$(date +%s)"
+    return 1
 }
 
 validate_task_dependencies || exit 1
@@ -538,7 +677,7 @@ do
             export SERVER_STARTED_EPOCH="$accepted_server_started_epoch"
             export ACTIVE_BINDING="$active_binding"
             record="${SLURM_TMPDIR:-/tmp}/vision-scale-fence-$SLURM_JOB_ID.json"
-            write_record "$record" fenced "scale_restart_disabled"
+            write_record "$record" fenced "automatic_restart_disabled"
             python3 "$session_tool" fence --root "$SERVICE_SESSION_ROOT" \
                 --slot "$SERVICE_SLOT" --generation "$accepted_generation" \
                 --record "$record"
@@ -590,6 +729,14 @@ PY
             failed_probes=0
             while kill -0 "$worker_pid" 2>/dev/null
             do
+                switch_status=2
+                perform_requested_switch || switch_status=$?
+                if (( switch_status < 2 )); then
+                    failed_probes=0
+                    inference_probe_failures=0
+                    last_inference_probe_epoch=0
+                    server_healthy || exit 1
+                fi
                 if ! server_healthy; then
                     failed_probes=$((failed_probes + 1))
                 elif ! probe_inference_if_due; then

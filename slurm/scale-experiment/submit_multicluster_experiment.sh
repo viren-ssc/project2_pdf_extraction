@@ -40,11 +40,14 @@ EXTERNAL_CHANDRA_SERVICES="${EXTERNAL_CHANDRA_SERVICES:-0}"
 RESERVED_ALLOCATION_ID="${RESERVED_ALLOCATION_ID:-}"
 RESERVED_ALLOCATION_CLUSTER="${RESERVED_ALLOCATION_CLUSTER:-gpsc7}"
 SERVICE_SESSION_ROOT="${SERVICE_SESSION_ROOT:-$PROJECT2_STATE_ROOT/service-sessions/$RUN_PREFIX}"
-RESERVED_INITIAL_LAYOUT="${RESERVED_INITIAL_LAYOUT:-3+1}"
+RESERVED_INITIAL_LAYOUT="${RESERVED_INITIAL_LAYOUT:-4+4}"
 REBALANCING_MODE="${REBALANCING_MODE:-disabled}"
-REBALANCE_RATIO="${REBALANCE_RATIO:-2.0}"
-REBALANCE_POLL_SECONDS="${REBALANCE_POLL_SECONDS:-300}"
+REBALANCE_POLL_SECONDS="${REBALANCE_POLL_SECONDS:-60}"
+REBALANCE_PERSISTENCE_SAMPLES="${REBALANCE_PERSISTENCE_SAMPLES:-5}"
 REBALANCE_MIN_DWELL_SECONDS="${REBALANCE_MIN_DWELL_SECONDS:-1800}"
+REBALANCE_BENEFIT_MULTIPLIER="${REBALANCE_BENEFIT_MULTIPLIER:-2.0}"
+REBALANCE_SWITCH_COST_SECONDS="${REBALANCE_SWITCH_COST_SECONDS:-300}"
+REBALANCE_MAX_SWITCH_FAILURES="${REBALANCE_MAX_SWITCH_FAILURES:-2}"
 GRANITE_MODEL_ID="${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}"
 CHANDRA_MODEL_ID="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
 CPU_MAX_ATTEMPTS="${CPU_MAX_ATTEMPTS:-8}"
@@ -199,6 +202,36 @@ do
         exit 2
     }
 done
+
+[[ "$REBALANCING_MODE" == "disabled" || "$REBALANCING_MODE" == "enabled" ]] || {
+    echo "REBALANCING_MODE must be disabled or enabled." >&2
+    exit 2
+}
+if [[ "$REBALANCING_MODE" == "enabled" && "$EXTERNAL_CHANDRA_SERVICES" != "1" ]]; then
+    echo "Dynamic rebalancing requires the eight persistent vision services." >&2
+    exit 2
+fi
+for setting in REBALANCE_POLL_SECONDS REBALANCE_PERSISTENCE_SAMPLES \
+    REBALANCE_MAX_SWITCH_FAILURES
+do
+    value="${!setting}"
+    [[ "$value" =~ ^[1-9][0-9]*$ ]] || {
+        echo "$setting must be a positive integer: $value" >&2
+        exit 2
+    }
+done
+for setting in REBALANCE_MIN_DWELL_SECONDS REBALANCE_SWITCH_COST_SECONDS
+do
+    value="${!setting}"
+    [[ "$value" =~ ^[0-9]+$ ]] || {
+        echo "$setting must be a nonnegative integer: $value" >&2
+        exit 2
+    }
+done
+[[ "$REBALANCE_BENEFIT_MULTIPLIER" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
+    echo "REBALANCE_BENEFIT_MULTIPLIER must be nonnegative." >&2
+    exit 2
+}
 
 if [[ "$EXTERNAL_CHANDRA_SERVICES" == "0" && \
       "$GRANITE_CLIENT_CONCURRENCY" != "1" ]]; then
@@ -462,9 +495,12 @@ configuration = {
         "service_session_root": "$SERVICE_SESSION_ROOT" if ("$RESERVED_ALLOCATION_ID" or "$EXTERNAL_CHANDRA_SERVICES" == "1") else None,
         "initial_layout": "$RESERVED_INITIAL_LAYOUT",
         "rebalancing_mode": "$REBALANCING_MODE",
-        "rebalancing_ratio": float("$REBALANCE_RATIO"),
         "rebalancing_poll_seconds": int("$REBALANCE_POLL_SECONDS"),
+        "rebalancing_persistence_samples": int("$REBALANCE_PERSISTENCE_SAMPLES"),
         "rebalancing_min_dwell_seconds": int("$REBALANCE_MIN_DWELL_SECONDS"),
+        "rebalancing_benefit_multiplier": float("$REBALANCE_BENEFIT_MULTIPLIER"),
+        "rebalancing_switch_cost_seconds": float("$REBALANCE_SWITCH_COST_SECONDS"),
+        "rebalancing_max_switch_failures": int("$REBALANCE_MAX_SWITCH_FAILURES"),
         "granite_model_id": "$GRANITE_MODEL_ID",
         "chandra_model_id": "$CHANDRA_MODEL_ID",
         "service_layout": {"slot_0": "chandra", "slot_1": "chandra", "slot_2": "chandra", "slot_3": "chandra", "slot_4": "granite", "slot_5": "granite", "slot_6": "granite", "slot_7": "granite"},

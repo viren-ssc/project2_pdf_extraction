@@ -58,6 +58,18 @@ if [[ -n "${GPU_QUEUE_ROOT:-}" ]]; then
     if [[ -n "${SERVICE_IDENTITY:-}" ]]; then
         worker_arguments+=(--service-identity "$SERVICE_IDENTITY")
     fi
+    if [[ -n "${SERVICE_MODEL_REVISION:-}" ]]; then
+        worker_arguments+=(--model-revision "$SERVICE_MODEL_REVISION")
+    fi
+    if [[ -n "${SERVICE_GPU_UUID:-}" ]]; then
+        worker_arguments+=(--gpu-uuid "$SERVICE_GPU_UUID")
+    fi
+    if [[ -n "${SERVICE_GENERATION:-}" ]]; then
+        worker_arguments+=(--service-generation "$SERVICE_GENERATION")
+    fi
+    if [[ -n "${SERVICE_LAYOUT:-}" ]]; then
+        worker_arguments+=(--service-layout "$SERVICE_LAYOUT")
+    fi
     if [[ "$MODEL_KIND" == "chandra" ]]; then
         worker_arguments+=(
             --model-id "${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"

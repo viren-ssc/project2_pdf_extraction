@@ -1486,6 +1486,15 @@ def summarize(args: argparse.Namespace) -> dict[str, Any]:
                     int(snapshot.get("model_switch_events", 0) or 0)
                     for snapshot in snapshots
                 ), default=0),
+                "rebalance_snapshots": max((
+                    int(snapshot.get("rebalance_snapshots", 0) or 0)
+                    for snapshot in snapshots
+                ), default=0),
+                "latest_rebalance": next((
+                    snapshot.get("latest_rebalance")
+                    for snapshot in reversed(snapshots)
+                    if snapshot.get("latest_rebalance")
+                ), None),
             },
             "cpu_hours_per_completed_pdf": (
                 round(

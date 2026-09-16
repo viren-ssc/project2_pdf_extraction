@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 
-SCHEMA_VERSION = "vision-service-session-1.0"
+SCHEMA_VERSION = "vision-service-session-1.1"
 PREFLIGHT_SCHEMA_VERSION = "chandra-streaming-preflight-1.1"
 SLOTS = tuple(range(8))
 SLOT_MODEL_KINDS = {
@@ -152,20 +152,28 @@ def validate_live_services(root: Path, now_epoch: int | None = None) -> list[dic
         services.append(accepted)
     if len({item.get("gpu_uuid") for item in services}) != len(SLOTS):
         raise ValueError("Vision services do not use eight distinct GPUs")
-    if {
-        int(item.get("slot", -1)): item.get("model_kind") for item in services
-    } != SLOT_MODEL_KINDS:
-        raise ValueError("Vision services do not provide the required model split")
+    if any(
+        item.get("model_kind") not in {"chandra", "granite"}
+        for item in services
+    ):
+        raise ValueError("Vision services contain an unsupported model assignment")
+    for item in services:
+        slot = int(item.get("slot", -1))
+        if (
+            int(item.get("generation", 0)) == 1
+            and item.get("model_kind") != SLOT_MODEL_KINDS.get(slot)
+        ):
+            raise ValueError("Initial vision services do not provide the 4+4 split")
     session = read_object(root / "session.json")
     expected_models = {
         str(key): str(value)
         for key, value in dict(session.get("models", {})).items()
     }
-    accepted_models = {
-        str(item.get("model_kind")): str(item.get("model_id"))
+    if any(
+        str(item.get("model_id"))
+        != expected_models.get(str(item.get("model_kind")))
         for item in services
-    }
-    if accepted_models != expected_models:
+    ):
         raise ValueError("Vision services do not use the session model IDs")
     return services
 
@@ -181,7 +189,8 @@ def initialize(
     root.mkdir(parents=True, exist_ok=True)
     for name in (
         "accepted", "detached", "exits", "health", "queue-bindings",
-        "scale-fence-acks", "telemetry",
+        "scale-fence-acks", "telemetry", "switch-requests",
+        "model-switch-events", "rebalance-snapshots",
     ):
         (root / name).mkdir()
     write_atomic(root / "session.json", {
@@ -195,7 +204,7 @@ def initialize(
         "slots": [
             {
                 "slot": slot,
-                "model_kind": SLOT_MODEL_KINDS[slot],
+                "initial_model_kind": SLOT_MODEL_KINDS[slot],
                 "port_assignment": "job_id_seeded_available_loopback_port",
                 "gpu_count": 1,
             }

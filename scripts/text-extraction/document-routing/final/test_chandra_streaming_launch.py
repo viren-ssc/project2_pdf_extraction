@@ -53,7 +53,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                 {"chandra": "chandra-id", "granite": "granite-id"},
             )
             self.assertEqual(
-                [item["model_kind"] for item in session["slots"]],
+                [item["initial_model_kind"] for item in session["slots"]],
                 [
                     "chandra", "chandra", "chandra", "chandra",
                     "granite", "granite", "granite", "granite",
@@ -517,9 +517,8 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         post_restart = restart_block[restart_block.index("restart_server"):]
         self.assertIn("inference_probe_failures=0", post_restart)
         self.assertIn("last_inference_probe_epoch=0", post_restart)
-        self.assertGreaterEqual(
-            service.count('[[ -f "$SERVICE_SESSION_ROOT/scale-fence" ]]'), 3
-        )
+        self.assertIn('local allow_fenced_start="${1:-0}"', service)
+        self.assertGreaterEqual(service.count('start_server 1'), 3)
 
     def test_preflight_detachment_matches_model_generation(self) -> None:
         with test_directory() as root:
@@ -622,15 +621,12 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         wrapper = (
             ROOT / "slurm/final/run_model_queue_worker.sh"
         ).read_text()
-        self.assertIn('expected_model_kind="chandra"', service)
         self.assertIn(
             '[[ "$SERVICE_SLOT" =~ ^[0-7]$ ]]',
             service,
         )
-        self.assertIn(
-            '(( SERVICE_SLOT >= 4 )) && expected_model_kind="granite"',
-            service,
-        )
+        self.assertIn('configure_model "$target_model"', service)
+        self.assertIn('perform_requested_switch', service)
         self.assertIn('GRANITE_PYTHON', service)
         self.assertIn('ibm-granite/granite-vision-4.1-4b', service)
         self.assertIn('MODEL_KIND="$SERVICE_MODEL_KIND"', service)
@@ -641,6 +637,26 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         self.assertIn('pipeline.process_granite_endpoint_task(', queue)
         self.assertIn('--chandra-model-id "$CHANDRA_MODEL_ID"', controller)
         self.assertIn('--granite-model-id "$GRANITE_MODEL_ID"', controller)
+
+    def test_dynamic_switching_is_guarded_and_recoverable(self) -> None:
+        service = (
+            ROOT / "slurm/scale-experiment/run_chandra_service.sh"
+        ).read_text()
+        controller = (
+            ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh"
+        ).read_text()
+        submitter = (
+            ROOT / "slurm/scale-experiment/submit_chandra_streaming_pipeline.sh"
+        ).read_text()
+        self.assertIn('REBALANCING_MODE="${REBALANCING_MODE:-disabled}"', submitter)
+        self.assertIn('REBALANCE_PERSISTENCE_SAMPLES="${REBALANCE_PERSISTENCE_SAMPLES:-5}"', submitter)
+        self.assertIn('REBALANCE_POLL_SECONDS="${REBALANCE_POLL_SECONDS:-60}"', controller)
+        self.assertIn('--maximum-switch-failures', controller)
+        self.assertIn('terminate_process "${worker_pid:-}" 1 30', service)
+        self.assertIn('--query-gpu=memory.used', service)
+        self.assertIn('configure_model "$source_model"', service)
+        self.assertIn('record_switch_outcome "$request_path" rolled_back', service)
+        self.assertIn('record_switch_outcome "$request_path" success', service)
 
     def test_completed_finalization_jobs_fall_through_to_accounting(self) -> None:
         coordinator = (
@@ -930,12 +946,32 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
                 )
 
             self.assertEqual(len(SESSION.validate_live_services(root, 120)), 8)
+            switched_path = root / "accepted" / "slot-0-generation-0002.json"
+            switched = {
+                **SESSION.read_object(
+                    root / "accepted" / "slot-0-generation-0001.json"
+                ),
+                "generation": 2,
+                "model_kind": "granite",
+                "model_id": "granite-id",
+                "server_pid": 300,
+            }
+            SESSION.write_atomic(switched_path, switched)
+            SESSION.write_atomic(root / "health" / "slot-0.json", {
+                "service_generation": 2,
+                "sampled_epoch": 121,
+                "vllm_metrics_ok": True,
+                "port": 20_000,
+                "server_pid": 300,
+                "model_kind": "granite",
+            })
+            self.assertEqual(len(SESSION.validate_live_services(root, 125)), 8)
             granite_path = root / "accepted" / "slot-7-generation-0001.json"
             granite = SESSION.read_object(granite_path)
             granite["model_id"] = "wrong-granite-id"
             SESSION.write_atomic(granite_path, granite)
             with self.assertRaisesRegex(ValueError, "session model IDs"):
-                SESSION.validate_live_services(root, 120)
+                SESSION.validate_live_services(root, 125)
 
     def test_health_sampler_and_shutdown_are_recoverable(self) -> None:
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()

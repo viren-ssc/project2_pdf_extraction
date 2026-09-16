@@ -238,6 +238,25 @@ def model_switch_events(configuration: dict[str, Any]) -> list[dict[str, Any]]:
     return events
 
 
+def rebalance_snapshots(configuration: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read durable work estimates and layout decisions in sample order."""
+
+    gpu_configuration = configuration.get("gpu")
+    if not isinstance(gpu_configuration, dict):
+        return []
+    root_value = gpu_configuration.get("service_session_root")
+    if not root_value:
+        return []
+    snapshots = []
+    for path in sorted(
+        (Path(str(root_value)) / "rebalance-snapshots").glob("*.json")
+    ):
+        record = optional_json(path)
+        if record:
+            snapshots.append(record)
+    return snapshots
+
+
 def exact_slurm_jobs(experiment_root: Path, query: bool) -> list[dict[str, Any]]:
     job_file = experiment_root / "job_ids.tsv"
     try:
@@ -493,6 +512,7 @@ def build_status(experiment_root: Path, query_slurm: bool = False) -> dict[str, 
     observed_epoch = int(time.time())
     service_layout = active_service_layout(configuration, observed_epoch)
     switch_events = model_switch_events(configuration)
+    rebalancing = rebalance_snapshots(configuration)
     return {
         "status_schema_version": STATUS_SCHEMA_VERSION,
         "observed_epoch": observed_epoch,
@@ -527,6 +547,8 @@ def build_status(experiment_root: Path, query_slurm: bool = False) -> dict[str, 
             "service_layout": service_layout,
             "model_switch_events": len(switch_events),
             "latest_model_switch": switch_events[-1] if switch_events else None,
+            "rebalance_snapshots": len(rebalancing),
+            "latest_rebalance": rebalancing[-1] if rebalancing else None,
         },
         "finalization": final_status,
         "timing_seconds": {
@@ -664,6 +686,8 @@ def build_queue_snapshot(
         "service_layout": service_layout,
         "model_switch_events": gpu.get("model_switch_events", 0),
         "latest_model_switch": gpu.get("latest_model_switch"),
+        "rebalance_snapshots": gpu.get("rebalance_snapshots", 0),
+        "latest_rebalance": gpu.get("latest_rebalance"),
     }
 
 
