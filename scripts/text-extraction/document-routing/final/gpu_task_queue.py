@@ -23,6 +23,7 @@ import time
 import traceback
 import urllib.error
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +31,9 @@ from types import ModuleType
 from typing import Any, Iterator
 
 
-QUEUE_SCHEMA_VERSION = "1.1"
+QUEUE_SCHEMA_VERSION = "1.2"
+SUPPORTED_QUEUE_SCHEMA_VERSIONS = {"1.1", QUEUE_SCHEMA_VERSION}
+MODEL_KINDS = ("chandra", "granite")
 DEFAULT_BATCH_DOCUMENTS = 1_000
 MAX_TASK_FILE_BYTES = 100_000_000
 MAX_TASKS_PER_DOCUMENT = 100_000
@@ -76,6 +79,16 @@ def chandra_failure_from_metadata(metadata: dict[str, Any]) -> TaskProcessingErr
     return TaskProcessingError(
         str(detail), retryable=bool(metadata.get("retryable"))
     )
+
+
+def model_kind_for_task_type(task_type: str) -> str:
+    """Return the sole model family allowed to process one task type."""
+
+    if task_type == "chandra_ocr":
+        return "chandra"
+    if task_type in {"chart", "photograph", "map"}:
+        return "granite"
+    raise ValueError(f"Unsupported GPU task type: {task_type}")
 
 
 def read_json_object(path: Path) -> dict[str, Any]:
@@ -191,6 +204,7 @@ class QueueConfiguration:
     lease_seconds: int
     batch_documents: int
     initialized_epoch: int
+    schema_version: str
 
 
 @dataclass(frozen=True)
@@ -276,6 +290,7 @@ class GpuTaskQueue:
             "batches",
             "producers",
             "ready-batches",
+            "retired-batches",
             "workers",
             "worker-shell-status",
             "stale-publication-locks",
@@ -283,6 +298,12 @@ class GpuTaskQueue:
             folder = queue_root / folder_name
             folder.mkdir(mode=0o700)
             os.chmod(folder, 0o700)
+
+        for index_name in ("ready-batches", "retired-batches"):
+            for model_kind in MODEL_KINDS:
+                folder = queue_root / index_name / model_kind
+                folder.mkdir(mode=0o700)
+                os.chmod(folder, 0o700)
 
         initialized_epoch = epoch_now()
         metadata = {
@@ -310,7 +331,9 @@ class GpuTaskQueue:
 
         metadata = read_json_object(queue_root / "queue_metadata.json")
 
-        if metadata.get("schema_version") != QUEUE_SCHEMA_VERSION:
+        schema_version = str(metadata.get("schema_version") or "")
+
+        if schema_version not in SUPPORTED_QUEUE_SCHEMA_VERSIONS:
             raise ValueError("Unsupported GPU queue schema version")
 
         configuration = QueueConfiguration(
@@ -325,6 +348,7 @@ class GpuTaskQueue:
             lease_seconds=int(metadata["lease_seconds"]),
             batch_documents=int(metadata["batch_documents"]),
             initialized_epoch=int(metadata["initialized_epoch"]),
+            schema_version=schema_version,
         )
 
         if configuration.experiment_root != queue_root.parent:
@@ -863,23 +887,32 @@ class GpuTaskQueue:
 
         activated = 0
 
+        touched_batches: set[Path] = set()
         for manifest in publication["task_manifests"]:
             document_index = int(manifest["document_index"])
             paths = self.task_paths(document_index, str(manifest["task_id"]))
+            touched_batches.add(paths.batch_root)
 
             was_materialized = paths.task_manifest.is_file()
             self._publish_task_manifest(paths, manifest)
-            create_marker_directory(
-                self.root
-                / "ready-batches"
-                / f"{paths.batch_root.name}.ready"
-            )
 
+            task_type = str(
+                manifest.get("task", {}).get("task_type") or ""
+            )
             if not paths.terminal_marker.exists() and not paths.claim_folder.exists():
-                create_marker_directory(paths.pending_marker)
+                self._mark_task_pending(
+                    paths,
+                    task_type,
+                )
+            else:
+                self._remove_task_from_ready_index(paths, task_type)
 
             if not was_materialized:
                 activated += 1
+
+        for batch_root in touched_batches:
+            for model_kind in MODEL_KINDS:
+                self._retire_ready_batch_if_complete(batch_root, model_kind)
 
         return activated
 
@@ -1132,7 +1165,12 @@ class GpuTaskQueue:
         """Close CPU production after filling any missing producer markers."""
 
         if self.production_complete_path.is_file():
-            return read_json_object(self.production_complete_path)
+            record = read_json_object(self.production_complete_path)
+            self._materialize_committed_publications()
+            self._retire_completed_ready_batches(
+                int(record.get("completed_epoch") or epoch_now())
+            )
+            return record
 
         completed_epoch = completed_epoch or epoch_now()
 
@@ -1168,6 +1206,8 @@ class GpuTaskQueue:
             ),
         }
         write_json_atomically(self.production_complete_path, record)
+        self._materialize_committed_publications()
+        self._retire_completed_ready_batches(completed_epoch)
         return record
 
     def request_stop(self, reason: str) -> dict[str, Any]:
@@ -1186,25 +1226,222 @@ class GpuTaskQueue:
             (self.root / "batches").glob("batch-*/tasks/*.task/task.json")
         )
 
-    def _iter_pending_markers(self) -> Iterator[Path]:
-        # Workers scan bounded ready batches, not every task in the queue.
-        # Ready markers remain for the life of this small experiment. A later
-        # production driver can retire whole batches after reporting.
-        ready_folder = self.root / "ready-batches"
+    def _uses_partitioned_ready_index(self) -> bool:
+        """Return whether this queue uses model-specific ready indexes."""
 
-        for ready_marker in ready_folder.iterdir():
-            if not ready_marker.name.endswith(".ready"):
+        return self.configuration.schema_version == QUEUE_SCHEMA_VERSION
+
+    def _ready_batch_path(self, batch_root: Path, model_kind: str) -> Path:
+        if model_kind not in MODEL_KINDS:
+            raise ValueError(f"Unsupported model kind: {model_kind}")
+        return (
+            self.root
+            / "ready-batches"
+            / model_kind
+            / f"{batch_root.name}.ready"
+        )
+
+    def _retired_batch_path(self, batch_root: Path, model_kind: str) -> Path:
+        return (
+            self.root
+            / "retired-batches"
+            / model_kind
+            / f"{batch_root.name}.json"
+        )
+
+    def _ready_task_marker(
+        self,
+        paths: TaskPaths,
+        task_type: str,
+    ) -> Path:
+        model_kind = model_kind_for_task_type(task_type)
+        return (
+            self._ready_batch_path(paths.batch_root, model_kind)
+            / f"{paths.task_id}.pending"
+        )
+
+    def _mark_task_pending(
+        self,
+        paths: TaskPaths,
+        task_type: str,
+    ) -> None:
+        """Publish canonical pending state and its model-specific index entry."""
+
+        create_marker_directory(paths.pending_marker)
+        if not self._uses_partitioned_ready_index():
+            create_marker_directory(
+                self.root
+                / "ready-batches"
+                / f"{paths.batch_root.name}.ready"
+            )
+            return
+
+        model_kind = model_kind_for_task_type(task_type)
+        retired_path = self._retired_batch_path(paths.batch_root, model_kind)
+        retired_path.unlink(missing_ok=True)
+        ready_batch = self._ready_batch_path(paths.batch_root, model_kind)
+        ready_batch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        create_marker_directory(ready_batch / f"{paths.task_id}.pending")
+        retired_path.unlink(missing_ok=True)
+
+    def _remove_task_from_ready_index(
+        self,
+        paths: TaskPaths,
+        task_type: str,
+    ) -> None:
+        """Remove one task from pending state and its active ready index."""
+
+        remove_empty_directory(paths.pending_marker)
+        if self._uses_partitioned_ready_index():
+            remove_empty_directory(self._ready_task_marker(paths, task_type))
+
+    def _batch_document_bounds(self, batch_root: Path) -> tuple[int, int]:
+        match = re.fullmatch(r"batch-([0-9]+)", batch_root.name)
+        if match is None:
+            raise ValueError(f"Invalid queue batch name: {batch_root.name}")
+        batch_number = int(match.group(1))
+        first = batch_number * self.configuration.batch_documents + 1
+        last = min(
+            first + self.configuration.batch_documents - 1,
+            self.configuration.expected_producers,
+        )
+        return first, last
+
+    def _batch_is_closed(self, batch_root: Path) -> bool:
+        first, last = self._batch_document_bounds(batch_root)
+        return all(
+            self._producer_path(index).is_file()
+            for index in range(first, last + 1)
+        )
+
+    def _batch_has_open_model_work(
+        self,
+        batch_root: Path,
+        model_kind: str,
+    ) -> bool:
+        for folder_name, suffix in (("pending", ".pending"), ("claims", ".claim")):
+            folder = batch_root / folder_name
+            if not folder.is_dir():
                 continue
+            for entry in folder.iterdir():
+                if not entry.name.endswith(suffix):
+                    continue
+                task_id = entry.name.removesuffix(suffix)
+                try:
+                    manifest = read_json_object(
+                        batch_root / "tasks" / f"{task_id}.task" / "task.json"
+                    )
+                    task_type = str(
+                        manifest.get("task", {}).get("task_type") or ""
+                    )
+                    task_model_kind = model_kind_for_task_type(task_type)
+                except (OSError, json.JSONDecodeError, ValueError):
+                    # Keep a questionable batch active so repair tools and
+                    # operators can still find its canonical task state.
+                    return True
+                if task_model_kind == model_kind:
+                    return True
+        return False
 
-            batch_name = ready_marker.name.removesuffix(".ready")
-            pending_folder = self.root / "batches" / batch_name / "pending"
+    def _retire_ready_batch_if_complete(
+        self,
+        batch_root: Path,
+        model_kind: str,
+        retired_epoch: int | None = None,
+    ) -> bool:
+        """Remove a closed model batch from the active ready index."""
 
-            if not pending_folder.is_dir():
-                continue
+        if not self._uses_partitioned_ready_index():
+            return False
+        ready_batch = self._ready_batch_path(batch_root, model_kind)
+        if not ready_batch.is_dir() or not self._batch_is_closed(batch_root):
+            return False
+        try:
+            if any(ready_batch.iterdir()):
+                return False
+        except FileNotFoundError:
+            return False
+        if self._batch_has_open_model_work(batch_root, model_kind):
+            return False
+        try:
+            ready_batch.rmdir()
+        except (FileNotFoundError, OSError):
+            return False
+        retired_path = self._retired_batch_path(batch_root, model_kind)
+        write_json_atomically(
+            retired_path,
+            {
+                "schema_version": QUEUE_SCHEMA_VERSION,
+                "batch": batch_root.name,
+                "model_kind": model_kind,
+                "retired_epoch": retired_epoch or epoch_now(),
+            },
+        )
+        if ready_batch.exists():
+            retired_path.unlink(missing_ok=True)
+            return False
+        return True
 
-            for pending_marker in pending_folder.iterdir():
-                if pending_marker.name.endswith(".pending"):
-                    yield pending_marker
+    def _retire_completed_ready_batches(
+        self,
+        retired_epoch: int | None = None,
+    ) -> int:
+        """Retire every closed model batch that has no remaining work."""
+
+        if not self._uses_partitioned_ready_index():
+            return 0
+        retired = 0
+        for model_kind in MODEL_KINDS:
+            ready_root = self.root / "ready-batches" / model_kind
+            for ready_batch in sorted(ready_root.glob("batch-*.ready")):
+                batch_root = self.root / "batches" / ready_batch.name.removesuffix(
+                    ".ready"
+                )
+                retired += self._retire_ready_batch_if_complete(
+                    batch_root,
+                    model_kind,
+                    retired_epoch,
+                )
+        return retired
+
+    def _iter_pending_markers(
+        self,
+        model_kind: str | None = None,
+    ) -> Iterator[Path]:
+        """Yield canonical pending markers from eligible ready batches."""
+
+        if not self._uses_partitioned_ready_index():
+            ready_folder = self.root / "ready-batches"
+            for ready_marker in ready_folder.iterdir():
+                if not ready_marker.name.endswith(".ready"):
+                    continue
+                batch_name = ready_marker.name.removesuffix(".ready")
+                pending_folder = self.root / "batches" / batch_name / "pending"
+                if pending_folder.is_dir():
+                    yield from (
+                        marker
+                        for marker in pending_folder.iterdir()
+                        if marker.name.endswith(".pending")
+                    )
+            return
+
+        model_kinds = (model_kind,) if model_kind else MODEL_KINDS
+        yielded: set[Path] = set()
+        for indexed_model in model_kinds:
+            if indexed_model not in MODEL_KINDS:
+                raise ValueError(f"Unsupported model kind: {indexed_model}")
+            ready_root = self.root / "ready-batches" / indexed_model
+            for ready_batch in sorted(ready_root.glob("batch-*.ready")):
+                batch_root = self.root / "batches" / ready_batch.name.removesuffix(
+                    ".ready"
+                )
+                for index_marker in sorted(ready_batch.glob("*.pending")):
+                    pending_marker = (
+                        batch_root / "pending" / index_marker.name
+                    )
+                    if pending_marker.is_dir() and pending_marker not in yielded:
+                        yielded.add(pending_marker)
+                        yield pending_marker
 
     def _iter_claim_folders(self) -> Iterator[Path]:
         yield from sorted(
@@ -1333,7 +1570,7 @@ class GpuTaskQueue:
         if recover_before_claim:
             self.recover_expired_claims(worker, now_epoch)
 
-        for pending_marker in self._iter_pending_markers():
+        for pending_marker in self._iter_pending_markers(model_kind):
             task_id = pending_marker.name.removesuffix(".pending")
 
             try:
@@ -1352,7 +1589,10 @@ class GpuTaskQueue:
                 continue
 
             if paths.terminal_marker.exists():
-                remove_empty_directory(pending_marker)
+                self._remove_task_from_ready_index(paths, task_type)
+                self._retire_ready_batch_if_complete(
+                    paths.batch_root, model_kind_for_task_type(task_type)
+                )
                 continue
 
             if not create_marker_directory(paths.claim_folder):
@@ -1376,7 +1616,6 @@ class GpuTaskQueue:
                     continue
 
             if attempt > self.configuration.max_attempts:
-                remove_empty_directory(pending_marker)
                 self._terminalize_without_claim(
                     paths,
                     "failed",
@@ -1413,7 +1652,7 @@ class GpuTaskQueue:
                     "lease_expires_epoch": lease_expires,
                 },
             )
-            remove_empty_directory(pending_marker)
+            self._remove_task_from_ready_index(paths, task_type)
             return TaskClaim(
                 task_id=task_id,
                 document_index=int(task_manifest["document_index"]),
@@ -1659,12 +1898,10 @@ class GpuTaskQueue:
                         },
                     )
                 else:
-                    create_marker_directory(
-                        self.root
-                        / "ready-batches"
-                        / f"{paths.batch_root.name}.ready"
+                    self._mark_task_pending(
+                        paths,
+                        str(task.get("task_type") or ""),
                     )
-                    create_marker_directory(paths.pending_marker)
 
                 reconciled += 1
             finally:
@@ -1883,7 +2120,13 @@ class GpuTaskQueue:
                 return existing
 
         write_json_atomically(paths.terminal_marker, terminal_record)
-        remove_empty_directory(paths.pending_marker)
+        task_type = str(terminal_record.get("task_type") or "")
+        self._remove_task_from_ready_index(paths, task_type)
+        self._retire_ready_batch_if_complete(
+            paths.batch_root,
+            model_kind_for_task_type(task_type),
+            int(terminal_record.get("completed_epoch") or epoch_now()),
+        )
         return terminal_record
 
     def complete_claim_success(
@@ -2041,7 +2284,7 @@ class GpuTaskQueue:
             self._archive_claim(paths, claim_record, attempt_record)
 
             if retryable and claim.attempt < self.configuration.max_attempts:
-                create_marker_directory(paths.pending_marker)
+                self._mark_task_pending(paths, str(task["task_type"]))
                 return {
                     "status": "retry_pending",
                     "task_id": claim.task_id,
@@ -2252,7 +2495,7 @@ class GpuTaskQueue:
                 recovered += 1
 
                 if attempt < self.configuration.max_attempts:
-                    create_marker_directory(paths.pending_marker)
+                    self._mark_task_pending(paths, str(task["task_type"]))
                 else:
                     failure = {
                         "error_type": "ExpiredClaim",
@@ -2443,6 +2686,8 @@ class GpuTaskQueue:
 
         active_claims = 0
         expired_claims = 0
+        active_claim_ids: set[str] = set()
+        expired_claim_ids: set[str] = set()
 
         for claim_folder in claims:
             task_id = claim_folder.name.removesuffix(".claim")
@@ -2455,8 +2700,10 @@ class GpuTaskQueue:
 
             if expired:
                 expired_claims += 1
+                expired_claim_ids.add(task_id)
             else:
                 active_claims += 1
+                active_claim_ids.add(task_id)
 
         terminal_ids = {
             str(record.get("task_id")) for record in terminals if record.get("task_id")
@@ -2494,6 +2741,49 @@ class GpuTaskQueue:
             for task_type, count in task_type_counts.items()
             if count - terminal_task_type_counts.get(task_type, 0) > 0
         }
+        pending_ids = {
+            path.name.removesuffix(".pending") for path in pending
+        }
+
+        def counts_for_task_ids(selected_ids: set[str]) -> dict[str, int]:
+            counts: Counter[str] = Counter()
+            for task_id in selected_ids:
+                task_type = task_types_by_id.get(task_id)
+                if task_type:
+                    counts[task_type] += 1
+            return dict(counts)
+
+        def counts_by_model(
+            task_type_counts_for_state: dict[str, int],
+        ) -> dict[str, int]:
+            counts: Counter[str] = Counter()
+            for task_type, count in task_type_counts_for_state.items():
+                try:
+                    model_kind = model_kind_for_task_type(task_type)
+                except ValueError:
+                    continue
+                counts[model_kind] += count
+            return dict(counts)
+
+        pending_task_type_counts = counts_for_task_ids(pending_ids)
+        active_claim_task_type_counts = counts_for_task_ids(active_claim_ids)
+        expired_claim_task_type_counts = counts_for_task_ids(expired_claim_ids)
+        ready_batches_by_model: dict[str, int] = {}
+        retired_batches_by_model: dict[str, int] = {}
+        if self._uses_partitioned_ready_index():
+            for model_kind in MODEL_KINDS:
+                ready_batches_by_model[model_kind] = sum(
+                    1
+                    for _ in (
+                        self.root / "ready-batches" / model_kind
+                    ).glob("batch-*.ready")
+                )
+                retired_batches_by_model[model_kind] = sum(
+                    1
+                    for _ in (
+                        self.root / "retired-batches" / model_kind
+                    ).glob("batch-*.json")
+                )
         production_complete = self.production_complete_path.is_file()
         complete = bool(
             production_complete
@@ -2518,8 +2808,22 @@ class GpuTaskQueue:
                 item.get("status") == "failed" for item in terminals
             ),
             "task_type_counts": task_type_counts,
+            "pending_task_type_counts": pending_task_type_counts,
+            "active_claim_task_type_counts": active_claim_task_type_counts,
+            "expired_claim_task_type_counts": expired_claim_task_type_counts,
             "terminal_task_type_counts": terminal_task_type_counts,
             "nonterminal_task_type_counts": nonterminal_task_type_counts,
+            "pending_tasks_by_model": counts_by_model(
+                pending_task_type_counts
+            ),
+            "active_claims_by_model": counts_by_model(
+                active_claim_task_type_counts
+            ),
+            "nonterminal_tasks_by_model": counts_by_model(
+                nonterminal_task_type_counts
+            ),
+            "ready_batches_by_model": ready_batches_by_model,
+            "retired_batches_by_model": retired_batches_by_model,
             "complete": complete,
         }
 

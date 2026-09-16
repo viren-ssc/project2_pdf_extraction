@@ -5,11 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import multiprocessing
+import queue as thread_queue
+import shutil
 import sys
-import tempfile
 import threading
 import unittest
 import urllib.error
+import uuid
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -22,6 +25,61 @@ if str(SCRIPT_FOLDER) not in sys.path:
 
 import gpu_task_queue as QUEUE  # noqa: E402
 import ocr_routing as ROUTING  # noqa: E402
+
+
+@contextmanager
+def test_directory():
+    """Create a writable fixture without Windows temporary-folder ACLs."""
+
+    root = (
+        SCRIPT_FOLDER.parents[3]
+        / "outputs"
+        / "test-temp"
+        / f"gpu-{uuid.uuid4().hex[:8]}"
+    )
+    root.mkdir(parents=True)
+
+    if sys.platform == "win32":
+        original_mkdir = QUEUE.os.mkdir
+        original_uuid4 = uuid.uuid4
+
+        def portable_mkdir(
+            path: str | bytes,
+            mode: int = 0o777,
+            *,
+            dir_fd: int | None = None,
+        ) -> None:
+            del mode
+            if dir_fd is None:
+                original_mkdir(path, 0o777)
+            else:
+                original_mkdir(path, 0o777, dir_fd=dir_fd)
+
+        permissions = mock.patch.object(
+            QUEUE.os,
+            "mkdir",
+            new=portable_mkdir,
+        )
+        chmod = mock.patch.object(QUEUE.os, "chmod")
+        identifiers = mock.patch.object(
+            QUEUE.uuid,
+            "uuid4",
+            side_effect=lambda: type(
+                "ShortUuid",
+                (),
+                {"hex": original_uuid4().hex[:8]},
+            )(),
+        )
+    else:
+        permissions = nullcontext()
+        chmod = nullcontext()
+        identifiers = nullcontext()
+
+    try:
+        with permissions, chmod, identifiers:
+            yield root.resolve()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def claim_until_empty(
@@ -225,13 +283,14 @@ class GpuTaskQueueTests(unittest.TestCase):
         return queue, run_folder, tasks
 
     def test_publication_includes_chandra_page_tasks(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             root = Path(temporary_folder)
             queue, run_folder, _ = self.make_queue(root, publish=False)
             source = run_folder / "source.pdf"
             source.write_bytes(b"pdf")
             image = run_folder / "assets" / "chandra-page.png"
             image.write_bytes(b"png")
+            (run_folder / "chandra").mkdir()
             task = {
                 "schema_version": ROUTING.CHANDRA_TASK_SCHEMA_VERSION,
                 "task_type": "chandra_ocr",
@@ -271,16 +330,31 @@ class GpuTaskQueueTests(unittest.TestCase):
                 for manifest in task_publication["task_manifests"]
             }
             self.assertEqual(task_types, {"chart", "chandra_ocr"})
-
-            chandra_claim = queue.claim_next_task(
-                "local",
-                "a100",
-                "job-1",
-                "chandra-worker",
-                allowed_task_types={"chandra_ocr"},
-                model_kind="chandra",
-                model_id="datalab-to/chandra-ocr-2",
+            batch_name = queue._batch_root(1).name
+            granite_index = (
+                queue.root / "ready-batches" / "granite" / f"{batch_name}.ready"
             )
+            chandra_index = (
+                queue.root / "ready-batches" / "chandra" / f"{batch_name}.ready"
+            )
+            self.assertEqual(len(list(granite_index.glob("*.pending"))), 1)
+            self.assertEqual(len(list(chandra_index.glob("*.pending"))), 1)
+
+            with mock.patch.object(
+                queue,
+                "_paths_from_batch_entry",
+                wraps=queue._paths_from_batch_entry,
+            ) as chandra_scans:
+                chandra_claim = queue.claim_next_task(
+                    "local",
+                    "a100",
+                    "job-1",
+                    "chandra-worker",
+                    allowed_task_types={"chandra_ocr"},
+                    model_kind="chandra",
+                    model_id="datalab-to/chandra-ocr-2",
+                )
+            self.assertEqual(chandra_scans.call_count, 1)
             self.assertIsNotNone(chandra_claim)
             assert chandra_claim is not None
             claimed_manifest = queue.claim_task_manifest(chandra_claim)
@@ -298,6 +372,79 @@ class GpuTaskQueueTests(unittest.TestCase):
             self.assertEqual(
                 claim_record["model_id"], "datalab-to/chandra-ocr-2"
             )
+            granite_claim = queue.claim_next_task(
+                "local",
+                "a100",
+                "job-2",
+                "granite-worker",
+                allowed_task_types={"chart", "photograph", "map"},
+                model_kind="granite",
+                model_id="granite-model",
+            )
+            self.assertIsNotNone(granite_claim)
+            assert granite_claim is not None
+            queue.mark_production_complete(completed_epoch=100)
+            queue.complete_claim_failure(
+                chandra_claim,
+                ValueError("synthetic Chandra failure"),
+                completed_epoch=101,
+                retryable=False,
+            )
+            queue.complete_claim_failure(
+                granite_claim,
+                ValueError("synthetic Granite failure"),
+                completed_epoch=102,
+                retryable=False,
+            )
+            status = queue.status(now_epoch=103)
+            self.assertEqual(
+                status["terminal_task_type_counts"],
+                {"chart": 1, "chandra_ocr": 1},
+            )
+            self.assertEqual(
+                status["ready_batches_by_model"],
+                {"chandra": 0, "granite": 0},
+            )
+            self.assertEqual(
+                status["retired_batches_by_model"],
+                {"chandra": 1, "granite": 1},
+            )
+
+    def test_legacy_shared_ready_index_remains_claimable(self) -> None:
+        """Schema 1.1 queues keep their original shared ready-marker layout."""
+
+        with test_directory() as root:
+            queue, run_folder, _ = self.make_queue(root, publish=False)
+            metadata_path = queue.root / "queue_metadata.json"
+            metadata = QUEUE.read_json_object(metadata_path)
+            metadata["schema_version"] = "1.1"
+            QUEUE.write_json_atomically(metadata_path, metadata)
+            queue = QUEUE.GpuTaskQueue.open(queue.root)
+            queue.publish_document(
+                1,
+                run_folder,
+                root / "experiment" / "run_folders.txt",
+                {"cluster": "local", "worker_id": "cpu-1"},
+                published_epoch=90,
+            )
+
+            self.assertEqual(queue.configuration.schema_version, "1.1")
+            self.assertTrue(
+                (
+                    queue.root
+                    / "ready-batches"
+                    / f"{queue._batch_root(1).name}.ready"
+                ).is_dir()
+            )
+            claim = queue.claim_next_task(
+                "local",
+                "a100",
+                "job-1",
+                "granite-worker",
+                allowed_task_types={"chart", "photograph", "map"},
+                model_kind="granite",
+            )
+            self.assertIsNotNone(claim)
 
     @staticmethod
     def make_success_result(path: Path, task: dict[str, Any]) -> None:
@@ -326,14 +473,21 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_two_processes_never_claim_the_same_task(self) -> None:
         """Atomic claim directories prevent competing process duplication."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             root = Path(temporary_folder)
             queue, _, _ = self.make_queue(root, task_count=12, lease_seconds=300)
             context = multiprocessing.get_context("spawn")
-            start_event = context.Event()
-            results = context.Queue()
+            process_workers = True
+            try:
+                start_event = context.Event()
+                results = context.Queue()
+            except PermissionError:
+                process_workers = False
+                start_event = threading.Event()
+                results = thread_queue.Queue()
+            worker_type = context.Process if process_workers else threading.Thread
             workers = [
-                context.Process(
+                worker_type(
                     target=claim_until_empty,
                     args=(
                         str(queue.root),
@@ -356,7 +510,9 @@ class GpuTaskQueueTests(unittest.TestCase):
 
             for worker in workers:
                 worker.join(timeout=20)
-                self.assertEqual(worker.exitcode, 0)
+                self.assertFalse(worker.is_alive())
+                if process_workers:
+                    self.assertEqual(worker.exitcode, 0)
 
             self.assertEqual(len(claimed), 12)
             self.assertEqual(len(set(claimed)), 12)
@@ -366,7 +522,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_expired_claim_is_recovered_as_next_attempt(self) -> None:
         """A worker crash cannot leave a permanent claim."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, _ = self.make_queue(
                 Path(temporary_folder), lease_seconds=2
             )
@@ -402,7 +558,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_uncommitted_document_tasks_are_not_visible(self) -> None:
         """A failure before the producer commit exposes no usable task."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             root = Path(temporary_folder)
             queue, run_folder, _ = self.make_queue(
                 root, task_count=3, publish=False
@@ -480,7 +636,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_interrupted_activation_recovers_all_committed_tasks(self) -> None:
         """A committed document can finish activation after a worker error."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             root = Path(temporary_folder)
             queue, run_folder, _ = self.make_queue(
                 root, task_count=3, publish=False
@@ -547,7 +703,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_success_and_failure_publication_are_serialized(self) -> None:
         """A concurrent failure cannot overwrite a committed producer."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             root = Path(temporary_folder)
             queue, run_folder, _ = self.make_queue(root, publish=False)
             run_list = root / "experiment" / "run_folders.txt"
@@ -633,7 +789,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_heartbeat_recovers_after_one_transient_refresh_error(self) -> None:
         """One metadata error does not abandon a healthy inference claim."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, _ = self.make_queue(Path(temporary_folder))
             claim = queue.claim_next_task(
                 "gpsc7", "a100", "job-1", "worker-1", now_epoch=100
@@ -658,7 +814,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_heartbeat_stops_after_claim_owner_replacement(self) -> None:
         """A definitive owner mismatch still fences the original worker."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, _ = self.make_queue(Path(temporary_folder))
             claim = queue.claim_next_task(
                 "gpsc7", "a100", "job-1", "worker-1", now_epoch=100
@@ -684,7 +840,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_heartbeat_stops_when_transient_errors_reach_lease_expiry(self) -> None:
         """Transient retries remain bounded by the last confirmed lease."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, _ = self.make_queue(
                 Path(temporary_folder), lease_seconds=2
             )
@@ -709,7 +865,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_repeated_document_publication_is_idempotent(self) -> None:
         """A producer retry does not replace stable task definitions."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             root = Path(temporary_folder)
             queue, run_folder, tasks = self.make_queue(root, task_count=2)
             run_list = root / "experiment" / "run_folders.txt"
@@ -770,7 +926,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_completed_task_is_never_claimed_again(self) -> None:
         """A published success takes precedence over queue state."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, tasks = self.make_queue(Path(temporary_folder))
             claim = queue.claim_next_task(
                 "gpsc7", "a100", "job-1", "worker-1", now_epoch=100
@@ -800,7 +956,7 @@ class GpuTaskQueueTests(unittest.TestCase):
             self.assertEqual(status["successful_tasks"], 1)
 
     def test_queue_rejects_current_result_with_wrong_prompt(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, tasks = self.make_queue(Path(temporary_folder))
             output = Path(tasks[0]["output_folder"])
             self.make_success_result(output, tasks[0])
@@ -817,7 +973,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_maximum_attempt_failure_is_terminal(self) -> None:
         """Repeated inference errors stop at the configured attempt bound."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, tasks = self.make_queue(
                 Path(temporary_folder), max_attempts=2
             )
@@ -854,7 +1010,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_nonretryable_failure_is_terminal_on_first_attempt(self) -> None:
         """Configuration failures do not repeat under identical conditions."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, tasks = self.make_queue(
                 Path(temporary_folder), max_attempts=3
             )
@@ -883,7 +1039,7 @@ class GpuTaskQueueTests(unittest.TestCase):
             self.assertFalse(failure_metadata["retryable"])
 
     def test_retry_prefers_another_healthy_worker(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, _ = self.make_queue(Path(temporary_folder))
             first = queue.claim_next_task(
                 "gpsc5", "v100", "job-1", "worker-1", now_epoch=100
@@ -906,7 +1062,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_existing_success_wins_during_stale_recovery(self) -> None:
         """Recovery recognizes a result published before a worker crash."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, tasks = self.make_queue(
                 Path(temporary_folder), lease_seconds=2
             )
@@ -934,7 +1090,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_no_worker_path_terminalizes_pending_and_claimed_tasks(self) -> None:
         """Both failed pool submissions still produce terminal queue state."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, _ = self.make_queue(Path(temporary_folder), task_count=2)
             claim = queue.claim_next_task(
                 "gpsc5", "v100", "job-1", "worker-1", now_epoch=100
@@ -953,7 +1109,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_fail_open_can_terminalize_one_model_family(self) -> None:
         """An exhausted Chandra pool does not fail pending Granite work."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             root = Path(temporary_folder)
             queue, run_folder, _ = self.make_queue(
                 root, publish=False
@@ -1016,7 +1172,7 @@ class GpuTaskQueueTests(unittest.TestCase):
     def test_empty_queue_waits_for_production_complete(self) -> None:
         """No pictures is terminal only after all CPU producers are done."""
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             queue, _, _ = self.make_queue(
                 Path(temporary_folder), task_count=0
             )
@@ -1049,7 +1205,7 @@ class GpuTaskQueueTests(unittest.TestCase):
             def load_granite_model(_model_id: str) -> dict[str, Any]:
                 raise RuntimeError("unsupported allocated GPU")
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
+        with test_directory() as temporary_folder:
             root = Path(temporary_folder)
             queue = FakeQueue(root)
             args = argparse.Namespace(

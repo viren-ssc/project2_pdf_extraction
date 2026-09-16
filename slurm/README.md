@@ -207,6 +207,11 @@ Queue state is divided into bounded document batches:
 ```text
 /gpfs/fs7/ssc/ssc_dsai/.cache/project2-scale-manifests/<run-prefix>/gpu-queue/
   ready-batches/
+    chandra/batch-000000.ready/
+    granite/batch-000000.ready/
+  retired-batches/
+    chandra/
+    granite/
   batches/batch-000000/
     tasks/
     pending/
@@ -214,6 +219,14 @@ Queue state is divided into bounded document batches:
     attempts/
     terminal/
 ```
+
+The model-specific ready indexes contain lightweight task markers, while the
+canonical task state remains under `batches/`. Chandra workers scan only the
+Chandra index and Granite workers scan only the Granite index. After every
+producer in a batch closes and that model has no pending or claimed work, the
+empty active index is replaced by a retirement record. Queue schema 1.1 runs
+remain readable through their shared `ready-batches/batch-*.ready` markers;
+new queues use schema 1.2 and the partitioned indexes.
 
 Workers do not interpret an initially empty queue as completion. They stop
 only after `cpu_production_complete.json` exists and every published task is
