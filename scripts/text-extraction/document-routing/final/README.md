@@ -1423,7 +1423,9 @@ characters instead of silently truncating document content.
 
 ### `document.json`
 
-Docling's machine-readable document representation.
+Docling's machine-readable `DoclingDocument` representation. Page-checkpointed
+runs merge page exports back into this standard contract, including rebased
+internal references and source page numbers.
 
 ### `routing_manifest.json`
 

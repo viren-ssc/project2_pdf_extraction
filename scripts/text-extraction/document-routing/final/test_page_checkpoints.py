@@ -9,6 +9,8 @@ import unittest
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
 
 FINAL = Path(__file__).parent
@@ -16,9 +18,11 @@ sys.path.insert(0, str(FINAL))
 from page_checkpoints import (
     PageCheckpointStore,
     commit_inspection_checkpoint,
+    merge_docling_page_documents,
     merge_page_generations,
     restore_inspection_checkpoint,
 )
+from pipeline import run_docling_extraction
 
 
 @contextmanager
@@ -54,7 +58,32 @@ def page_extractor(fail_page: int | None = None):
         )
         (output / "document_pages.md").write_text(markdown, encoding="utf-8")
         (output / "document.md").write_text(markdown, encoding="utf-8")
-        write_json(output / "document.json", {"page": page_number})
+        write_json(output / "document.json", {
+            "schema_name": "DoclingDocument",
+            "version": "1.10.0",
+            "name": "checkpoint-test",
+            "furniture": {
+                "self_ref": "#/furniture", "children": [],
+            },
+            "body": {
+                "self_ref": "#/body",
+                "children": [{"$ref": "#/texts/0"}],
+            },
+            "groups": [],
+            "texts": [{
+                "self_ref": "#/texts/0",
+                "parent": {"$ref": "#/body"},
+                "text": f"Page {page_number}",
+                "prov": [{"page_no": page_number}],
+            }],
+            "pictures": [],
+            "tables": [],
+            "key_value_items": [],
+            "form_items": [],
+            "pages": {
+                str(page_number): {"page_no": page_number},
+            },
+        })
         page_markdown = output / "pages" / "markdown" / f"page_{page_number:03d}.md"
         page_markdown.write_text(markdown, encoding="utf-8")
         table = output / "tables" / f"page_{page_number:03d}_table_01.csv"
@@ -172,6 +201,37 @@ class PageCheckpointTests(unittest.TestCase):
             self.assertLess(markdown.index("Page 1"), markdown.index("Page 3"))
             self.assertEqual(len(list((output / "tables").glob("*.csv"))), 3)
             self.assertEqual(manifest["page_checkpointing"]["pages_reused"], 2)
+            document = json.loads(
+                (output / "document.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(document["schema_name"], "DoclingDocument")
+            self.assertEqual(list(document["pages"]), ["1", "2", "3"])
+            self.assertEqual(
+                document["body"]["children"],
+                [
+                    {"$ref": "#/texts/0"},
+                    {"$ref": "#/texts/1"},
+                    {"$ref": "#/texts/2"},
+                ],
+            )
+            self.assertEqual(
+                [item["self_ref"] for item in document["texts"]],
+                ["#/texts/0", "#/texts/1", "#/texts/2"],
+            )
+
+    def test_real_docling_fixture_matches_merged_document_contract(self) -> None:
+        fixture_path = (
+            FINAL.parents[3]
+            / "data" / "fixtures" / "docling"
+            / "cross_page_paragraph.json"
+        )
+        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+        merged = merge_docling_page_documents([fixture])
+
+        self.assertEqual(merged, fixture)
+        self.assertEqual(merged["schema_name"], "DoclingDocument")
+        self.assertIsInstance(merged["pages"], dict)
+        self.assertIsInstance(merged["texts"], list)
 
     def test_inspection_checkpoint_restores_files_and_rewrites_paths(self) -> None:
         with test_directory() as root:
@@ -208,6 +268,106 @@ class PageCheckpointTests(unittest.TestCase):
             self.assertFalse(restore_inspection_checkpoint(
                 root / "checkpoints", source, root / "attempt-three", configuration
             ))
+
+
+class DoclingPageRangeTests(unittest.TestCase):
+    def test_requested_source_page_number_is_preserved(self) -> None:
+        with test_directory() as root:
+            source = root / "source.pdf"
+            source.write_bytes(b"synthetic pdf")
+            inspection = root / "inspection.json"
+            write_json(inspection, {
+                "document_is_scanned_candidate": False,
+                "inspection_runtime_seconds": 0.1,
+                "widgets": [],
+                "pages": [{
+                    "page_number": 7,
+                    "width": 612,
+                    "height": 792,
+                    "native_text_characters": 0,
+                    "image_count": 0,
+                    "is_scanned_candidate": False,
+                }],
+            })
+            output = root / "output"
+            captured_arguments = {}
+
+            class FakeOptions:
+                def __init__(self, **values):
+                    self.__dict__.update(values)
+
+            class FakeDocument:
+                texts = []
+                tables = []
+                pictures = []
+                pages = {7: SimpleNamespace(image=None)}
+
+                def export_to_markdown(self, page_no=None):
+                    return "Source page 7" if page_no == 7 else "Document"
+
+                def export_to_dict(self):
+                    return {
+                        "schema_name": "DoclingDocument",
+                        "version": "1.10.0",
+                        "name": "page-range-test",
+                        "furniture": {"self_ref": "#/furniture", "children": []},
+                        "body": {"self_ref": "#/body", "children": []},
+                        "groups": [],
+                        "texts": [],
+                        "pictures": [],
+                        "tables": [],
+                        "key_value_items": [],
+                        "form_items": [],
+                        "pages": {"7": {"page_no": 7}},
+                    }
+
+            class FakeConverter:
+                def __init__(self, **_values):
+                    pass
+
+                def convert(self, _source, **values):
+                    captured_arguments.update(values)
+                    return SimpleNamespace(document=FakeDocument())
+
+            base_models = ModuleType("docling.datamodel.base_models")
+            base_models.InputFormat = SimpleNamespace(PDF="pdf")
+            pipeline_options = ModuleType("docling.datamodel.pipeline_options")
+            pipeline_options.PdfPipelineOptions = FakeOptions
+            pipeline_options.TableStructureOptions = FakeOptions
+            pipeline_options.TesseractCliOcrOptions = FakeOptions
+            document_converter = ModuleType("docling.document_converter")
+            document_converter.DocumentConverter = FakeConverter
+            document_converter.PdfFormatOption = FakeOptions
+
+            with (
+                patch.dict(sys.modules, {
+                    "docling": ModuleType("docling"),
+                    "docling.datamodel": ModuleType("docling.datamodel"),
+                    "docling.datamodel.base_models": base_models,
+                    "docling.datamodel.pipeline_options": pipeline_options,
+                    "docling.document_converter": document_converter,
+                }),
+                patch.dict("os.environ", {"DOCLING_ARTIFACTS_PATH": str(root)}),
+            ):
+                run_docling_extraction(
+                    source,
+                    output,
+                    inspection,
+                    ["eng", "fra"],
+                    "shadow",
+                    set(),
+                    page_range=(7, 7),
+                )
+
+            self.assertEqual(captured_arguments["page_range"], (7, 7))
+            manifest = json.loads(
+                (output / "routing_manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["source_page_numbers"], [7])
+            self.assertEqual(manifest["pages"][0]["page_number"], 7)
+            self.assertTrue(
+                (output / "pages" / "markdown" / "page_007.md").is_file()
+            )
 
 
 if __name__ == "__main__":

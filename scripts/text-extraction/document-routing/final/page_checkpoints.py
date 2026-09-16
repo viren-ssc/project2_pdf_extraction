@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -16,6 +17,17 @@ from typing import Any, Callable
 
 DEFAULT_SCHEMA_VERSION = "page-checkpoint-1.0"
 INSPECTION_SCHEMA_VERSION = "inspection-checkpoint-1.0"
+DOCLING_COLLECTIONS = (
+    "groups",
+    "texts",
+    "pictures",
+    "tables",
+    "key_value_items",
+    "form_items",
+)
+DOCLING_REFERENCE_PATTERN = re.compile(
+    r"^#/(groups|texts|pictures|tables|key_value_items|form_items)/(\d+)$"
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -343,6 +355,77 @@ def copy_page_artifacts(source: Path, output: Path) -> None:
             shutil.copy2(path, target)
 
 
+def rebase_docling_references(value: Any, offsets: dict[str, int]) -> Any:
+    """Rebase collection indexes in a serialized Docling value."""
+
+    if isinstance(value, dict):
+        return {
+            key: rebase_docling_references(item, offsets)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [rebase_docling_references(item, offsets) for item in value]
+    if isinstance(value, str):
+        match = DOCLING_REFERENCE_PATTERN.fullmatch(value)
+        if match:
+            collection, index = match.groups()
+            return f"#/{collection}/{int(index) + offsets[collection]}"
+    return value
+
+
+def merge_docling_page_documents(
+    page_documents: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Merge page exports while retaining the DoclingDocument JSON contract."""
+
+    if not page_documents:
+        raise ValueError("At least one Docling page document is required")
+    first = page_documents[0]
+    if first.get("schema_name") != "DoclingDocument":
+        raise ValueError("Page export is not a DoclingDocument")
+
+    merged = {
+        key: value
+        for key, value in first.items()
+        if key not in {*DOCLING_COLLECTIONS, "furniture", "body", "pages"}
+    }
+    merged.update({collection: [] for collection in DOCLING_COLLECTIONS})
+    merged["furniture"] = {**first.get("furniture", {}), "children": []}
+    merged["body"] = {**first.get("body", {}), "children": []}
+    merged["pages"] = {}
+
+    for document in page_documents:
+        if (
+            document.get("schema_name") != first.get("schema_name")
+            or document.get("version") != first.get("version")
+        ):
+            raise ValueError("Docling page documents use incompatible schemas")
+        offsets = {
+            collection: len(merged[collection])
+            for collection in DOCLING_COLLECTIONS
+        }
+        rebased = rebase_docling_references(document, offsets)
+        for collection in DOCLING_COLLECTIONS:
+            values = rebased.get(collection, [])
+            if not isinstance(values, list):
+                raise ValueError(f"Docling field {collection} must be a list")
+            merged[collection].extend(values)
+        for root_name in ("furniture", "body"):
+            children = rebased.get(root_name, {}).get("children", [])
+            merged[root_name]["children"].extend(children)
+        pages = rebased.get("pages", {})
+        if not isinstance(pages, dict):
+            raise ValueError("Docling field pages must be an object")
+        duplicate_pages = set(merged["pages"]).intersection(pages)
+        if duplicate_pages:
+            raise ValueError(
+                f"Duplicate Docling source pages: {sorted(duplicate_pages)}"
+            )
+        merged["pages"].update(pages)
+
+    return merged
+
+
 def inspection_checkpoint_root(
     root: Path, source_pdf: Path, configuration: dict[str, Any]
 ) -> Path:
@@ -506,17 +589,17 @@ def merge_page_generations(
             generation,
             output_folder,
         ))
-        page_documents.append({
-            "page_number": int(manifest["source_page_numbers"][0]),
-            "docling_document": read_object(generation / "document.json"),
-        })
+        page_documents.append((
+            int(manifest["source_page_numbers"][0]),
+            read_object(generation / "document.json"),
+        ))
         asset_manifest = read_object(generation / "assets" / "manifest.json")
         assets.extend(rewrite_paths(
             asset_manifest.get("assets", []), generation, output_folder
         ))
 
     pages.sort(key=lambda item: int(item["page_number"]))
-    page_documents.sort(key=lambda item: item["page_number"])
+    page_documents.sort(key=lambda item: item[0])
     chandra_tasks.sort(key=lambda item: int(item["page_number"]))
     picture_tasks.sort(key=lambda item: (
         int(item["page_number"]), int(item.get("picture_number", 0))
@@ -568,12 +651,12 @@ def merge_page_generations(
     merged_markdown = "\n".join(markdown).strip() + "\n"
     write_text_atomic(output_folder / "document_pages.md", merged_markdown)
     write_text_atomic(output_folder / "document.md", merged_markdown)
-    write_json_atomic(output_folder / "document.json", {
-        "schema_version": "docling-page-merge-1.0",
-        "source_pdf": str(source_pdf),
-        "page_count": page_count,
-        "pages": page_documents,
-    })
+    write_json_atomic(
+        output_folder / "document.json",
+        merge_docling_page_documents([
+            document for _page_number, document in page_documents
+        ]),
+    )
     write_jsonl(output_folder / "routing_decisions.jsonl", routing)
     write_jsonl(output_folder / "chandra_tasks.jsonl", chandra_tasks)
     write_jsonl(output_folder / "picture_tasks.jsonl", picture_tasks)
