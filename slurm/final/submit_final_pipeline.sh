@@ -15,6 +15,8 @@ PDF_PATH="$(realpath "$1")"
 RUN_NAME="${2:-$(basename "${PDF_PATH%.pdf}")}"
 GPU_TARGET="${GPU_TARGET:-v100}"
 CHANDRA_ROUTING_MODE="${CHANDRA_ROUTING_MODE:-shadow}"
+CPU_PARTITION="standard"
+CPU_ACCOUNT="ssc_dsai"
 
 case "$GPU_TARGET" in
     v100)
@@ -66,6 +68,8 @@ CPU_EXPORTS="ALL,RUN_GROUP=,PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PRO
 CPU_JOB="$(
     sbatch --parsable \
         --clusters="$TARGET_CLUSTER" \
+        --partition="$CPU_PARTITION" \
+        --account="$CPU_ACCOUNT" \
         --export="$CPU_EXPORTS" \
         "$PROJECT_ROOT/slurm/final/run_final_cpu.sh"
 )"
@@ -89,6 +93,8 @@ if [[ "$CHANDRA_ROUTING_MODE" == "enabled" ]]; then
     CHANDRA_JOB="$(
         sbatch --parsable \
             --clusters="$TARGET_CLUSTER" \
+            --partition="$CPU_PARTITION" \
+            --account="$CPU_ACCOUNT" \
             --dependency="afterok:$CPU_JOB" \
             --cpus-per-task=2 \
             --mem=8G \
@@ -107,6 +113,8 @@ fi
 FINAL_JOB="$(
     sbatch --parsable \
         --clusters="$TARGET_CLUSTER" \
+        --partition="$CPU_PARTITION" \
+        --account="$CPU_ACCOUNT" \
         --dependency="$FINAL_DEPENDENCY" \
         --export=ALL,RUN_GROUP=,PROJECT_ROOT="$PROJECT_ROOT",PROJECT2_OUTPUT_ROOT="$PROJECT2_OUTPUT_ROOT",RUN_NAME="$RUN_NAME" \
         "$PROJECT_ROOT/slurm/final/run_final_finalize.sh"

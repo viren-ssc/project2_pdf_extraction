@@ -1068,6 +1068,18 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertIn('FINAL_DEPENDENCY="afterok:$GPU_JOB:$CHANDRA_JOB"', submit_script)
         self.assertIn("run_model_queue_worker.sh", submit_script)
 
+    def test_single_pdf_submitter_uses_valid_cpu_and_gpu_accounts(self) -> None:
+        repository_root = SCRIPT_FOLDER.parents[3]
+        submit_script = (
+            repository_root / "slurm" / "final" / "submit_final_pipeline.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn('CPU_PARTITION="standard"', submit_script)
+        self.assertIn('CPU_ACCOUNT="ssc_dsai"', submit_script)
+        self.assertEqual(submit_script.count('--partition="$CPU_PARTITION"'), 3)
+        self.assertEqual(submit_script.count('--account="$CPU_ACCOUNT"'), 3)
+        self.assertEqual(submit_script.count('--partition="$GPU_PARTITION"'), 1)
+        self.assertEqual(submit_script.count('--account="$GPU_ACCOUNT"'), 1)
+
     def test_model_workers_bypass_http_proxies(self) -> None:
         repository_root = SCRIPT_FOLDER.parents[3]
         worker_script = (
