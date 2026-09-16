@@ -108,6 +108,17 @@ class OcrRoutingTests(unittest.TestCase):
         )
         self.assertTrue(deployable["submit"])
 
+    def test_catastrophic_quality_failure_uses_existing_retry_route(self) -> None:
+        decision = ROUTING.route_page(
+            ROUTING.compute_quality_features("xqqzz 11lll //// @@@"),
+            mode="enabled",
+            is_scan_candidate=True,
+            extraction_partial=True,
+        )
+        self.assertTrue(decision["submit"])
+        self.assertEqual(decision["selected_text_source"], "chandra")
+        self.assertIn("docling_extraction_failure", decision["reasons"])
+
     def test_routing_decision_preserves_scan_candidate_input(self) -> None:
         decision = ROUTING.route_page(
             ROUTING.compute_quality_features("short"),

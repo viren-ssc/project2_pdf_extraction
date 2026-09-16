@@ -31,6 +31,7 @@ import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
+from text_quality import clean_document, clean_page, load_config
 
 
 # ---------------------------------------------------------------------------
@@ -2639,6 +2640,20 @@ def run_docling_extraction(
             form_coverage=form_coverage,
             text_like_coverage=text_coverage,
         )
+        quality_config, quality_policy = load_config()
+        page_quality = clean_page(
+            text,
+            quality_config,
+            page_number=page_number,
+            ocr_confidence=tesseract_quality or None,
+        )
+        quality_retry = quality_policy["quality_retry"]
+        quality_failure = bool(
+            is_scanned
+            and page_quality.page_failures
+            and quality_retry["enabled"]
+            and int(quality_retry["max_attempts"]) > 0
+        )
         decision = route_page(
             features,
             mode=chandra_routing_mode,
@@ -2655,7 +2670,7 @@ def run_docling_extraction(
             # Page escalation is based on the independent Tesseract probe.
             # A weak Docling page alone must not override acceptable CPU OCR.
             extraction_failed=False,
-            extraction_partial=False,
+            extraction_partial=quality_failure,
         )
         decision["reasons"] = list(dict.fromkeys([
             *class_reasons,
@@ -2665,7 +2680,9 @@ def run_docling_extraction(
                 else []
             ),
             *decision["reasons"],
+            *(["TEXT_QUALITY_OCR_FAILURE"] if quality_failure else []),
         ]))
+        decision["text_quality"] = page_quality.metadata()
         decision["page_number"] = page_number
         routing_decisions.append(decision)
 
@@ -4855,6 +4872,8 @@ def training_form_text(form: dict[str, Any]) -> tuple[str, int]:
 def build_training_markdown(
     document_markdown: str,
     forms: list[dict[str, Any]] | None = None,
+    *,
+    page_confidences: dict[int, dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Create a conservative semantic Markdown view for LLM training."""
 
@@ -4895,6 +4914,13 @@ def build_training_markdown(
         1 for _ in chart_marker_pattern.finditer(rendered)
     )
     rendered = chart_marker_pattern.sub("", rendered)
+    quality_config, quality_policy = load_config()
+    quality_result = clean_document(
+        rendered,
+        quality_config,
+        page_confidences=page_confidences,
+    )
+    rendered = quality_result.text
     rendered = re.sub(r"[ \t]+\n", "\n", rendered)
     rendered = re.sub(r"\n{3,}", "\n\n", rendered).strip() + "\n"
     rendered = restore_math_segments(rendered, protected_math)
@@ -4915,6 +4941,8 @@ def build_training_markdown(
         ),
         "internal_comments_discarded": internal_comments_discarded,
         "html_tables_preserved": True,
+        "quality_policy_version": quality_policy["policy_version"],
+        **quality_result.metadata(),
     }
     return rendered, metadata
 
@@ -6308,6 +6336,8 @@ def run_finalize(args: argparse.Namespace) -> None:
     chandra_successful_pages = 0
     chandra_failed_pages = 0
     chandra_merge_partial_pages = 0
+    quality_retry_improved_pages = 0
+    quality_retry_not_improved_pages = 0
     page_markdown = read_optional_text(output_folder / "document_pages.md") or ""
 
     for page in manifest.get("pages", []):
@@ -6345,13 +6375,54 @@ def run_finalize(args: argparse.Namespace) -> None:
             reconciled, reconciliation = reconcile_chandra_page_blocks(
                 page, result
             )
+            quality_config, _ = load_config()
+            original_path = Path(str(page.get("docling_markdown_file") or ""))
+            original_page = (
+                read_optional_text(original_path)
+                if original_path.is_file()
+                else ""
+            ) or ""
+            original_quality = clean_page(
+                original_page,
+                quality_config,
+                page_number=page_number,
+                ocr_confidence=page.get("tesseract_quality") or None,
+            )
+            retry_quality = clean_page(
+                reconciled,
+                quality_config,
+                page_number=page_number,
+            )
+            is_quality_retry = "TEXT_QUALITY_OCR_FAILURE" in page.get(
+                "route_reason_codes", []
+            )
+            retry_improved = not is_quality_retry or (
+                not original_page.strip()
+                or retry_quality.quality_score > original_quality.quality_score
+            )
+            if is_quality_retry:
+                page["quality_retry"] = {
+                    "attempts": 1,
+                    "original_quality_score": original_quality.quality_score,
+                    "retry_quality_score": retry_quality.quality_score,
+                    "improved": retry_improved,
+                    "selected_attempt": 2 if retry_improved else 1,
+                }
+                if retry_improved:
+                    quality_retry_improved_pages += 1
+                else:
+                    quality_retry_not_improved_pages += 1
             page["block_reconciliation"] = reconciliation
             page["merge_status"] = reconciliation["status"]
-            page_markdown, replaced = replace_page_boundary_markdown(
-                page_markdown,
-                page_number,
-                reconciled,
-            )
+            if retry_improved:
+                page_markdown, replaced = replace_page_boundary_markdown(
+                    page_markdown,
+                    page_number,
+                    reconciled,
+                )
+            else:
+                replaced = True
+                page["selected_text_source"] = "docling_quality_retained"
             chandra_successful_pages += 1
             if reconciliation["status"] == "merge_partial":
                 chandra_merge_partial_pages += 1
@@ -6587,6 +6658,11 @@ def run_finalize(args: argparse.Namespace) -> None:
         "chandra_successful_page_count": chandra_successful_pages,
         "chandra_failed_page_count": chandra_failed_pages,
         "chandra_merge_partial_page_count": chandra_merge_partial_pages,
+        "pages_retried_for_quality": (
+            quality_retry_improved_pages + quality_retry_not_improved_pages
+        ),
+        "retry_improved_page_count": quality_retry_improved_pages,
+        "retry_failed_to_improve_count": quality_retry_not_improved_pages,
     }
 
     rendered_chart_markdown, chart_placement = (
@@ -6658,6 +6734,11 @@ def run_finalize(args: argparse.Namespace) -> None:
     training_markdown, training_text_metadata = build_training_markdown(
         training_document_markdown,
         native_widget_forms,
+        page_confidences={
+            int(page["page_number"]): dict(page.get("tesseract_quality") or {})
+            for page in manifest.get("pages", [])
+            if page.get("tesseract_quality")
+        },
     )
     training_text_metadata["action_buttons_discarded"] = sum(
         training_form_text(form)[1] for form in all_native_widget_forms
@@ -6829,6 +6910,23 @@ def run_finalize(args: argparse.Namespace) -> None:
         ],
         "training_image_placeholders_discarded": training_text_metadata[
             "unresolved_image_placeholders_discarded"
+        ],
+        "training_lines_processed": training_text_metadata["line_count"],
+        "training_lines_removed": training_text_metadata["removed_line_count"],
+        "training_characters_removed": training_text_metadata["removed_char_count"],
+        "training_quality_score": training_text_metadata["quality_score"],
+        "training_quality_flags": training_text_metadata["flags"],
+        "documents_with_quality_warnings": int(
+            bool(training_text_metadata["flags"])
+        ),
+        "pages_retried_for_quality": document_result[
+            "pages_retried_for_quality"
+        ],
+        "retry_improved_page_count": document_result[
+            "retry_improved_page_count"
+        ],
+        "retry_failed_to_improve_count": document_result[
+            "retry_failed_to_improve_count"
         ],
         "document_is_scanned_candidate": manifest[
             "document_is_scanned_candidate"

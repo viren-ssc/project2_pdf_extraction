@@ -1,0 +1,21 @@
+{
+  "schema_version": "text-quality-policy-1.0",
+  "policy_version": "conservative-training-cleanup-1.0",
+  "thresholds": {
+    "enabled": true,
+    "max_symbol_ratio": 0.82,
+    "max_repeated_character_ratio": 0.7,
+    "max_suspicious_token_ratio": 0.6,
+    "max_replacement_ratio": 0.08,
+    "min_printable_ratio": 0.9,
+    "min_garbage_evidence": 2,
+    "page_failure_bad_line_ratio": 0.7,
+    "page_failure_removed_char_ratio": 0.6,
+    "min_ocr_mean_confidence": 35.0,
+    "max_low_confidence_word_ratio": 0.75
+  },
+  "quality_retry": {
+    "enabled": true,
+    "max_attempts": 1
+  }
+}
