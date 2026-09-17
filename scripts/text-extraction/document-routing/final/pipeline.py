@@ -50,6 +50,7 @@ LEGACY_PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.0"
 # Docling's picture classifier uses these labels for chart-like pictures.
 CHART_CLASSES = {
     "bar_chart",
+    "flow_chart",
     "line_chart",
     "pie_chart",
     "scatter_plot",

@@ -380,6 +380,7 @@ class TrainingCleanupTests(unittest.TestCase):
         )
         logo = PIPELINE.picture_classification(Picture("logo"))
         chart = PIPELINE.picture_classification(Picture("bar_chart"))
+        flow_chart = PIPELINE.picture_classification(Picture("flow_chart"))
 
         self.assertEqual(photograph["granite_task_type"], "photograph")
         self.assertTrue(photograph["is_photograph"])
@@ -392,6 +393,7 @@ class TrainingCleanupTests(unittest.TestCase):
         self.assertTrue(logo["is_excluded"])
         self.assertIsNone(logo["granite_task_type"])
         self.assertEqual(chart["granite_task_type"], "chart")
+        self.assertEqual(flow_chart["granite_task_type"], "chart")
 
     def test_photograph_summary_is_retained_in_training_text(self) -> None:
         page = {"page_number": 2, "detected_language": {"language": "en"}}
