@@ -14,6 +14,7 @@
 #SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04"
 
 set -euo pipefail
+umask 0077
 
 : "${PROJECT_ROOT:?PROJECT_ROOT was not supplied}"
 : "${DOCUMENT_MANIFEST:?DOCUMENT_MANIFEST was not supplied}"

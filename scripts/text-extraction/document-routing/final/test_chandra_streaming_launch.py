@@ -44,6 +44,20 @@ def test_directory():
 
 
 class ChandraStreamingLaunchTests(unittest.TestCase):
+    def test_cpu_workers_enforce_owner_only_run_directories(self) -> None:
+        """Every cluster must create runs with the finalizer's required mode."""
+
+        cpu_worker = (
+            ROOT / "slurm/scale-experiment/run_scale_cpu_array.sh"
+        ).read_text()
+        pipeline = (FINAL / "pipeline.py").read_text(encoding="utf-8")
+        self.assertIn("umask 0077", cpu_worker)
+        self.assertIn(
+            "output_folder.mkdir(parents=True, exist_ok=True, mode=0o700)",
+            pipeline,
+        )
+        self.assertIn("os.chmod(output_folder, 0o700)", pipeline)
+
     def test_gpu_queue_loads_pipeline_with_sibling_imports(self) -> None:
         """Reproduce the isolated file-based import used on GPU workers."""
 

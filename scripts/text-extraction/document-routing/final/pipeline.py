@@ -3739,7 +3739,11 @@ def process_granite_picture_task(
         raise ValueError(f"Picture exceeds byte limit: {image_path}")
 
     output_folder = Path(task["output_folder"])
-    output_folder.mkdir(parents=True, exist_ok=True)
+    output_folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name != "nt":
+        # SLURM clusters do not consistently preserve the submitter's umask.
+        # Correct an existing run directory before downstream security checks.
+        os.chmod(output_folder, 0o700)
     task_type = task["task_type"]
     output_language, language_source = chart_output_language(
         task,
