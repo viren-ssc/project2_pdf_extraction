@@ -3316,8 +3316,8 @@ def allowed_task_types_for_model(model_kind: str) -> set[str]:
 def validate_worker_concurrency(args: argparse.Namespace) -> None:
     """Reject unsafe caller layouts before a worker begins processing."""
 
-    if args.client_concurrency not in {1, 2, 3}:
-        raise ValueError("client_concurrency must be 1, 2, or 3")
+    if not 1 <= args.client_concurrency <= 32:
+        raise ValueError("client_concurrency must be from 1 to 32")
     if not 0 <= args.caller_index < args.client_concurrency:
         raise ValueError("caller_index must identify one configured caller")
     if args.client_concurrency > 1 and not args.model_endpoint:

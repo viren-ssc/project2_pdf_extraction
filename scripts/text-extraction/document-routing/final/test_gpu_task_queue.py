@@ -128,12 +128,12 @@ class GpuTaskQueueTests(unittest.TestCase):
         """Multiple callers are valid only for one isolated service endpoint."""
 
         QUEUE.validate_worker_concurrency(argparse.Namespace(
-            client_concurrency=2,
-            caller_index=1,
+            client_concurrency=32,
+            caller_index=31,
             model_endpoint="http://127.0.0.1:8000/v1/chat/completions",
         ))
         for concurrency, caller_index, endpoint, message in (
-            (4, 0, "http://127.0.0.1:8000", "must be 1, 2, or 3"),
+            (33, 0, "http://127.0.0.1:8000", "must be from 1 to 32"),
             (2, 2, "http://127.0.0.1:8000", "configured caller"),
             (2, 0, None, "isolated model service endpoint"),
         ):

@@ -87,16 +87,21 @@ The streaming submitter requires the 1,000-PDF manifest and its source root:
 SCALE_PDF_LIST=/path/to/scale-list.txt \
 SCALE_PDF_ROOT=/path/to/scale-pdfs \
 CPU_CONCURRENCY=unlimited \
-CHANDRA_CLIENT_CONCURRENCY=1 \
-GRANITE_CLIENT_CONCURRENCY=1 \
+CHANDRA_CLIENT_CONCURRENCY=16 \
+GRANITE_CLIENT_CONCURRENCY=16 \
+VISION_GPU_MEMORY_UTILIZATION=0.90 \
+VISION_MAX_NUM_SEQS=16 \
 bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```
 
-The two client concurrency settings accept 1, 2, or 3 and are recorded
-separately in the experiment configuration. The safe default remains one.
-Raise one model at a time for an isolated benchmark, and only change a
-production default after throughput improves by at least 15 percent without
-lower output quality or more terminal failures.
+The two client concurrency settings accept 1 through 32 and are recorded
+separately in the experiment configuration. The streaming defaults expose 16
+requests per service while vLLM admits up to 16 sequences using its KV-cache
+aware scheduler. The 0.90 memory target leaves room for CUDA runtime and
+multimodal encoder memory spikes. Set 0.95 explicitly only for a later stress
+test after the 0.90 canary is stable.
+Compare throughput, latency, retries, and terminal failures before promoting
+these maximum-throughput settings beyond experiments.
 
 The root must be a readable directory. Manifest entries remain relative to it.
 The generated multicluster summary includes throughput, latency percentiles,

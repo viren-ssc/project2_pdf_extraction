@@ -100,8 +100,10 @@ the number that run concurrently:
 SCALE_PDF_LIST=/path/to/scale-list.txt \
 SCALE_PDF_ROOT=/path/to/scale-pdfs \
 CPU_CONCURRENCY=unlimited \
-CHANDRA_CLIENT_CONCURRENCY=1 \
-GRANITE_CLIENT_CONCURRENCY=1 \
+CHANDRA_CLIENT_CONCURRENCY=16 \
+GRANITE_CLIENT_CONCURRENCY=16 \
+VISION_GPU_MEMORY_UTILIZATION=0.90 \
+VISION_MAX_NUM_SEQS=16 \
 RUN_FAMILY=direct_1000_run_name \
 bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```

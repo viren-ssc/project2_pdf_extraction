@@ -242,7 +242,11 @@ assert pipeline.load_config
             ROOT / "slurm/scale-experiment/run_multicluster_coordinator.sh"
         ).read_text()
         self.assertIn("--host 127.0.0.1", service)
-        self.assertIn("--max-num-seqs 2", service)
+        self.assertIn('--max-num-seqs "$VISION_MAX_NUM_SEQS"', service)
+        self.assertIn(
+            '--gpu-memory-utilization "$VISION_GPU_MEMORY_UTILIZATION"',
+            service,
+        )
         self.assertIn("--max-num-batched-tokens 4096", service)
         self.assertIn(
             "--mm-processor-kwargs '{\"min_pixels\": 3136, "
@@ -250,7 +254,9 @@ assert pipeline.load_config
             service,
         )
         self.assertIn(
-            '"max_num_seqs": {"chandra": 2, "granite": 2}', submitter
+            '"max_num_seqs": {"chandra": $VISION_MAX_NUM_SEQS, '
+            '"granite": $VISION_MAX_NUM_SEQS}',
+            submitter,
         )
         self.assertIn('"chandra_max_num_batched_tokens": 4096', submitter)
         self.assertIn('"chandra_multimodal_pixel_bounds"', submitter)
@@ -287,11 +293,19 @@ assert pipeline.load_config
         ).read_text()
 
         self.assertIn(
-            'CHANDRA_CLIENT_CONCURRENCY="${CHANDRA_CLIENT_CONCURRENCY:-1}"',
+            'CHANDRA_CLIENT_CONCURRENCY="${CHANDRA_CLIENT_CONCURRENCY:-16}"',
             outer_submitter,
         )
         self.assertIn(
-            'GRANITE_CLIENT_CONCURRENCY="${GRANITE_CLIENT_CONCURRENCY:-1}"',
+            'GRANITE_CLIENT_CONCURRENCY="${GRANITE_CLIENT_CONCURRENCY:-16}"',
+            outer_submitter,
+        )
+        self.assertIn(
+            'VISION_GPU_MEMORY_UTILIZATION="${VISION_GPU_MEMORY_UTILIZATION:-0.90}"',
+            outer_submitter,
+        )
+        self.assertIn(
+            'VISION_MAX_NUM_SEQS="${VISION_MAX_NUM_SEQS:-16}"',
             outer_submitter,
         )
         self.assertIn(
@@ -302,6 +316,11 @@ assert pipeline.load_config
             "GRANITE_CLIENT_CONCURRENCY=$GRANITE_CLIENT_CONCURRENCY",
             controller,
         )
+        self.assertIn(
+            "VISION_GPU_MEMORY_UTILIZATION=$VISION_GPU_MEMORY_UTILIZATION",
+            controller,
+        )
+        self.assertIn("VISION_MAX_NUM_SEQS=$VISION_MAX_NUM_SEQS", controller)
         self.assertIn('"client_concurrency": {', inner_submitter)
         self.assertIn('"chandra": $CHANDRA_CLIENT_CONCURRENCY', inner_submitter)
         self.assertIn('"granite": $GRANITE_CLIENT_CONCURRENCY', inner_submitter)

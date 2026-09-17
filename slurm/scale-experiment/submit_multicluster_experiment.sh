@@ -30,6 +30,8 @@ GPU_WORKER_IDLE_SECONDS="${GPU_WORKER_IDLE_SECONDS:-30}"
 GPU_WORKER_MAX_TASKS="${GPU_WORKER_MAX_TASKS:-1000}"
 CHANDRA_CLIENT_CONCURRENCY="${CHANDRA_CLIENT_CONCURRENCY:-1}"
 GRANITE_CLIENT_CONCURRENCY="${GRANITE_CLIENT_CONCURRENCY:-1}"
+VISION_GPU_MEMORY_UTILIZATION="${VISION_GPU_MEMORY_UTILIZATION:-0.90}"
+VISION_MAX_NUM_SEQS="${VISION_MAX_NUM_SEQS:-16}"
 POLL_SECONDS="${POLL_SECONDS:-30}"
 QUEUE_SNAPSHOT_SECONDS="${QUEUE_SNAPSHOT_SECONDS:-60}"
 TIMEOUT_SECONDS="${TIMEOUT_SECONDS:-100800}"
@@ -205,11 +207,28 @@ done
 for setting in CHANDRA_CLIENT_CONCURRENCY GRANITE_CLIENT_CONCURRENCY
 do
     value="${!setting}"
-    [[ "$value" =~ ^[1-3]$ ]] || {
-        echo "$setting must be 1, 2, or 3: $value" >&2
+    [[ "$value" =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || {
+        echo "$setting must be from 1 to 32: $value" >&2
         exit 2
     }
 done
+[[ "$VISION_GPU_MEMORY_UTILIZATION" =~ ^0[.][0-9]+$ ]] || {
+    echo "VISION_GPU_MEMORY_UTILIZATION must be between 0 and 1" >&2
+    exit 2
+}
+if ! python3 - "$VISION_GPU_MEMORY_UTILIZATION" <<'PY'
+import sys
+value = float(sys.argv[1])
+raise SystemExit(0 if 0.5 <= value < 1.0 else 1)
+PY
+then
+    echo "VISION_GPU_MEMORY_UTILIZATION must be at least 0.5 and below 1" >&2
+    exit 2
+fi
+[[ "$VISION_MAX_NUM_SEQS" =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || {
+    echo "VISION_MAX_NUM_SEQS must be from 1 to 32" >&2
+    exit 2
+}
 
 [[ "$REBALANCING_MODE" == "disabled" || "$REBALANCING_MODE" == "enabled" ]] || {
     echo "REBALANCING_MODE must be disabled or enabled." >&2
@@ -547,10 +566,10 @@ configuration = {
         "granite_model_id": "$GRANITE_MODEL_ID",
         "chandra_model_id": "$CHANDRA_MODEL_ID",
         "service_layout": {"slot_0": "chandra", "slot_1": "chandra", "slot_2": "chandra", "slot_3": "chandra", "slot_4": "granite", "slot_5": "granite", "slot_6": "granite", "slot_7": "granite"},
-        "max_num_seqs": {"chandra": 2, "granite": 2},
+        "max_num_seqs": {"chandra": $VISION_MAX_NUM_SEQS, "granite": $VISION_MAX_NUM_SEQS},
         "max_model_length": {"chandra": 18000, "granite": 16384},
         "chandra_max_num_batched_tokens": 4096,
-        "gpu_memory_utilization": 0.85,
+        "gpu_memory_utilization": $VISION_GPU_MEMORY_UTILIZATION,
         "chandra_multimodal_pixel_bounds": {"min": 3136, "max": 6291456},
         "port_assignment": "job_id_seeded_available_loopback_port",
     },

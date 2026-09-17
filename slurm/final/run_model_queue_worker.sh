@@ -37,8 +37,8 @@ if [[ -n "${GPU_QUEUE_ROOT:-}" ]]; then
     : "${GPU_WORKER_MAX_TASKS:?GPU_WORKER_MAX_TASKS was not supplied}"
     : "${GPU_WORKER_IDLE_SECONDS:?GPU_WORKER_IDLE_SECONDS was not supplied}"
     MODEL_CLIENT_CONCURRENCY="${MODEL_CLIENT_CONCURRENCY:-1}"
-    [[ "$MODEL_CLIENT_CONCURRENCY" =~ ^[1-3]$ ]] || {
-        echo "MODEL_CLIENT_CONCURRENCY must be 1, 2, or 3." >&2
+    [[ "$MODEL_CLIENT_CONCURRENCY" =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || {
+        echo "MODEL_CLIENT_CONCURRENCY must be from 1 to 32." >&2
         exit 2
     }
     ARRAY_TASK_ID="${SLURM_ARRAY_TASK_ID:-0}"

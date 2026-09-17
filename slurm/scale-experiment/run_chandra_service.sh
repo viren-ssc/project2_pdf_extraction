@@ -19,7 +19,8 @@ umask 0077
 
 for name in PROJECT_ROOT SERVICE_SESSION_ROOT SERVICE_SLOT SERVICE_MODEL_KIND \
     PROJECT_COMMIT SLURM_JOB_ID CHANDRA_CLIENT_CONCURRENCY \
-    GRANITE_CLIENT_CONCURRENCY
+    GRANITE_CLIENT_CONCURRENCY VISION_GPU_MEMORY_UTILIZATION \
+    VISION_MAX_NUM_SEQS
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
 done
@@ -43,8 +44,8 @@ configure_model() {
         echo "Unsupported service model kind: $SERVICE_MODEL_KIND" >&2
         return 1
     fi
-    [[ "$client_concurrency" =~ ^[1-3]$ ]] || {
-        echo "Client concurrency must be 1, 2, or 3" >&2
+    [[ "$client_concurrency" =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || {
+        echo "Client concurrency must be from 1 to 32" >&2
         return 1
     }
     [[ -x "$model_python" ]] || {
@@ -162,6 +163,9 @@ Path(sys.argv[1]).write_text(json.dumps({
     "model_id": os.environ["SERVICE_MODEL_ID"],
     "model_revision": os.environ["SERVICE_MODEL_REVISION"],
     "model_path": os.environ["SERVICE_MODEL_PATH"],
+    "client_concurrency": int(os.environ["SERVICE_CLIENT_CONCURRENCY"]),
+    "gpu_memory_utilization": float(os.environ["VISION_GPU_MEMORY_UTILIZATION"]),
+    "max_num_seqs": int(os.environ["VISION_MAX_NUM_SEQS"]),
     "server_pid": int(os.environ.get("SERVER_PID", "0")),
     "server_started_epoch": int(os.environ.get("SERVER_STARTED_EPOCH", "0")),
     "binding_generation": int(os.environ.get("ACTIVE_BINDING", "0")),
@@ -171,6 +175,7 @@ PY
 }
 
 export SERVICE_GPU_UUID="$gpu_uuid" SERVICE_PORT="$port"
+export SERVICE_CLIENT_CONCURRENCY="$client_concurrency"
 export SERVICE_SLOT SERVICE_MODEL_KIND
 mkdir -m 700 -p "$SERVICE_SESSION_ROOT/slots/$SERVICE_SLOT"
 
@@ -296,7 +301,7 @@ start_server() {
         return 1
     fi
     server_arguments=(
-        --max-num-seqs 2
+        --max-num-seqs "$VISION_MAX_NUM_SEQS"
         --limit-mm-per-prompt '{"image": 1, "video": 0}'
     )
     if [[ "$SERVICE_MODEL_KIND" == "chandra" ]]; then
@@ -311,7 +316,8 @@ start_server() {
     fi
     setsid "$model_python" -m vllm.entrypoints.openai.api_server \
         --model "$model_path" --served-model-name "$model_id" --host 127.0.0.1 \
-        --port "$port" --dtype bfloat16 --gpu-memory-utilization 0.85 \
+        --port "$port" --dtype bfloat16 \
+        --gpu-memory-utilization "$VISION_GPU_MEMORY_UTILIZATION" \
         "${server_arguments[@]}" \
         > "$generation_root/server.log" 2>&1 &
     server_pid=$!
