@@ -624,7 +624,7 @@ for index_list in "$INDEX_FOLDER"/cpu-initial-*.txt
 do
     [[ -f "$index_list" ]] || continue
     profile_name="$(basename "$index_list" .txt)"
-    if [[ ! "$profile_name" =~ ^cpu-initial-(gpsc[567])-m([0-9]+)-t([0-9]+)$ ]]; then
+    if [[ ! "$profile_name" =~ ^cpu-initial-(gpsc[5678])-m([0-9]+)-t([0-9]+)$ ]]; then
         echo "Unexpected initial CPU profile file: $index_list" >&2
         exit 2
     fi

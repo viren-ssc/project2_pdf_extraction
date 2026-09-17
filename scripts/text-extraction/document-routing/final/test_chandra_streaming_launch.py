@@ -360,6 +360,10 @@ assert pipeline.load_config
         self.assertLess(submitter.index(cpu_reservation), submitter.index('if submission="$(sbatch'))
         self.assertIn('stage="cpu_initial_m${memory_gb}_t${walltime_seconds}"', submitter)
         self.assertIn('cpu-initial-${cluster}-${profile_key}.txt', submitter)
+        self.assertIn(
+            '^cpu-initial-(gpsc[5678])-m([0-9]+)-t([0-9]+)$',
+            submitter,
+        )
         self.assertIn('--mem="${memory_gb}G"', submitter)
         self.assertIn('--time="$walltime"', submitter)
         self.assertIn('^cpu_initial_m([0-9]+)_t([0-9]+)$', coordinator)
