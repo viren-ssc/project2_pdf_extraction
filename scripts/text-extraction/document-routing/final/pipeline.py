@@ -56,7 +56,7 @@ CHART_CLASSES = {
     "box_plot",
 }
 PHOTOGRAPH_CLASSES = {"photograph"}
-MAP_CLASSES = {"map"}
+MAP_CLASSES = {"map", "geographical_map", "topographical_map"}
 EXCLUDED_PICTURE_CLASSES = {"icon", "logo"}
 
 PDF_FIELD_IS_PASSWORD = 1 << 13

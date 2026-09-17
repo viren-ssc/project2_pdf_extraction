@@ -372,6 +372,12 @@ class TrainingCleanupTests(unittest.TestCase):
 
         photograph = PIPELINE.picture_classification(Picture("photograph"))
         map_picture = PIPELINE.picture_classification(Picture("map"))
+        geographical_map = PIPELINE.picture_classification(
+            Picture("geographical_map")
+        )
+        topographical_map = PIPELINE.picture_classification(
+            Picture("topographical_map")
+        )
         logo = PIPELINE.picture_classification(Picture("logo"))
         chart = PIPELINE.picture_classification(Picture("bar_chart"))
 
@@ -379,6 +385,10 @@ class TrainingCleanupTests(unittest.TestCase):
         self.assertTrue(photograph["is_photograph"])
         self.assertEqual(map_picture["granite_task_type"], "map")
         self.assertTrue(map_picture["is_map"])
+        self.assertEqual(geographical_map["granite_task_type"], "map")
+        self.assertTrue(geographical_map["is_map"])
+        self.assertEqual(topographical_map["granite_task_type"], "map")
+        self.assertTrue(topographical_map["is_map"])
         self.assertTrue(logo["is_excluded"])
         self.assertIsNone(logo["granite_task_type"])
         self.assertEqual(chart["granite_task_type"], "chart")
