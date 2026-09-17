@@ -855,6 +855,7 @@ assert pipeline.load_config
         self.assertNotIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" env', submit_phase_block)
         self.assertIn('setsid bash "$submitter" &', submit_phase_block)
         self.assertIn('local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"', submit_phase_block)
+        self.assertIn('local binding_phase="scale"', submit_phase_block)
         self.assertNotIn('if [[ "$phase" == "preflight" ]]', submit_phase_block)
         self.assertIn('CHANDRA_ROUTING_MODE="$routing_mode"', submit_phase_block)
         self.assertIn('ACTIVE_SUBMITTER_PID=$!', submit_phase_block)
@@ -864,6 +865,7 @@ assert pipeline.load_config
         self.assertIn('kill -KILL -- "-$ACTIVE_SUBMITTER_PID"', signal_block)
         self.assertIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s"', submit_phase_block)
         self.assertIn('python3 "$session_tool" bind', submit_phase_block)
+        self.assertIn('--generation "$generation" --phase "$binding_phase"', submit_phase_block)
         self.assertIn('scheduler_query squeue', submit_phase_block)
         self.assertIn('scheduler_query sacct', submit_phase_block)
 

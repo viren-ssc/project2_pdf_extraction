@@ -579,6 +579,7 @@ submit_phase() {
     local phase="$1" list="$2" pdf_root="$3" size="$4" generation="$5"
     local prefix="${RUN_FAMILY}_${phase}"
     local experiment_root="$PROJECT2_STATE_ROOT/$prefix" coordinator live_jobs state
+    local binding_phase="scale"
     local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"
     validate_service_jobs || { echo "All vision services must be running before phase submission" >&2; return 1; }
     ACTIVE_EXPERIMENT_ROOT="$experiment_root"
@@ -618,7 +619,7 @@ submit_phase() {
     fi
     if ! timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
         python3 "$session_tool" bind --root "$SERVICE_SESSION_ROOT" \
-        --generation "$generation" --phase "$phase" \
+        --generation "$generation" --phase "$binding_phase" \
         --experiment-root "$experiment_root" --queue-root "$experiment_root/gpu-queue" \
         --producer-count "$size" --project-commit "$project_commit" \
         --configuration "$experiment_root/resource_configuration.json"; then
