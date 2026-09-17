@@ -44,6 +44,40 @@ def test_directory():
 
 
 class ChandraStreamingLaunchTests(unittest.TestCase):
+    def test_gpu_queue_loads_pipeline_with_sibling_imports(self) -> None:
+        """Reproduce the isolated file-based import used on GPU workers."""
+
+        queue_path = FINAL / "gpu_task_queue.py"
+        command = f"""
+import importlib.util
+import sys
+from pathlib import Path
+
+path = Path({str(queue_path)!r})
+spec = importlib.util.spec_from_file_location("isolated_gpu_queue", path)
+if spec is None or spec.loader is None:
+    raise ImportError(f"Cannot load GPU queue: {{path}}")
+queue = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = queue
+spec.loader.exec_module(queue)
+pipeline = queue.load_pipeline_module()
+assert pipeline.load_config
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", command],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_granite_preflight_exposes_pipeline_siblings(self) -> None:
+        service_script = (
+            ROOT / "slurm" / "scale-experiment" / "run_chandra_service.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn('sys.path.insert(0, str(path.parent))', service_script)
+
     def test_session_records_four_services_for_each_model(self) -> None:
         with test_directory() as root:
             SESSION.initialize(root, "chandra-id", "granite-id", "commit")

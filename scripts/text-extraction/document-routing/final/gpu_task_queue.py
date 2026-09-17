@@ -216,6 +216,14 @@ def load_pipeline_module() -> ModuleType:
         return _PIPELINE_MODULE
 
     pipeline_path = Path(__file__).with_name("pipeline.py")
+    pipeline_folder = str(pipeline_path.parent)
+
+    # spec_from_file_location does not add the loaded module's folder to the
+    # import path. Pipeline has maintained sibling modules such as
+    # text_quality.py that must remain importable in queue-worker processes.
+    if pipeline_folder not in sys.path:
+        sys.path.insert(0, pipeline_folder)
+
     spec = importlib.util.spec_from_file_location(
         "final_pipeline_for_gpu_queue", pipeline_path
     )

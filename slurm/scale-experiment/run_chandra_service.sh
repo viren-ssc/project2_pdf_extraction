@@ -266,6 +266,9 @@ from pathlib import Path
 from PIL import Image
 
 path = Path(sys.argv[1])
+# Loading a module by file path does not make its sibling modules importable.
+# Pipeline imports text_quality.py, so expose the maintained final directory.
+sys.path.insert(0, str(path.parent))
 spec = importlib.util.spec_from_file_location("final_pipeline", path)
 if spec is None or spec.loader is None:
     raise ImportError(f"Cannot load pipeline module: {path}")
