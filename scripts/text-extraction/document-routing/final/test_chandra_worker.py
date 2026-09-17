@@ -338,7 +338,7 @@ class ChandraWorkerTests(unittest.TestCase):
                     max_attempts=1,
                 )
             self.assertEqual(result["status"], "failed")
-            self.assertFalse(result["retryable"])
+            self.assertTrue(result["retryable"])
             self.assertFalse(result["output_validation"]["nontruncated"])
 
     def test_readable_form_text_survives_missing_field_structure(self) -> None:

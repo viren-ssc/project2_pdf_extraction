@@ -62,7 +62,12 @@ def prepare_fallback(pdf_path: Path, run_folder: Path, document_id: str) -> dict
     run_folder = run_folder.expanduser().resolve(strict=False)
     if run_folder.exists():
         raise FileExistsError(f"Fallback run folder already exists: {run_folder}")
-    run_folder.mkdir(parents=True)
+    if os.name == "posix":
+        run_folder.mkdir(mode=0o700, parents=True)
+        # Shared filesystems can apply inherited ACLs despite the requested mode.
+        os.chmod(run_folder, 0o700)
+    else:
+        run_folder.mkdir(parents=True)
     assets = run_folder / "assets"
     page_images = assets / "chandra-pages"
     page_images.mkdir(parents=True)

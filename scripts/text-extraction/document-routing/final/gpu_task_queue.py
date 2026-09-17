@@ -3590,15 +3590,37 @@ def worker_process(args: argparse.Namespace) -> int:
                             document_detection_cache[source_run] = detection
 
                         if model_endpoint:
-                            metadata = pipeline.process_granite_endpoint_task(
-                                worker_task,
-                                source_run / "picture_tasks.jsonl",
-                                args.output_language,
-                                detection,
-                                model_endpoint,
-                                args.model_id,
-                                temporary_output,
-                            )
+                            try:
+                                metadata = pipeline.process_granite_endpoint_task(
+                                    worker_task,
+                                    source_run / "picture_tasks.jsonl",
+                                    args.output_language,
+                                    detection,
+                                    model_endpoint,
+                                    args.model_id,
+                                    temporary_output,
+                                )
+                            except ValueError as error:
+                                # The task was validated before inference. A value
+                                # error here describes a stochastic model response,
+                                # so let another queue attempt request it again.
+                                retryable_error = TaskProcessingError(
+                                    str(error), retryable=True
+                                )
+                                raw_summaries = [
+                                    raw_path.read_text(encoding="utf-8")
+                                    for raw_path in sorted(
+                                        temporary_output.glob(
+                                            "raw_summary_attempt_*.txt"
+                                        )
+                                    )
+                                ]
+                                setattr(
+                                    retryable_error,
+                                    "raw_summary_attempts",
+                                    raw_summaries,
+                                )
+                                raise retryable_error from error
                             task_runtime["model_requests"] = metadata.get(
                                 "model_requests", []
                             )
@@ -3700,6 +3722,11 @@ def worker_process(args: argparse.Namespace) -> int:
                     task_runtime["attempt_runtime_seconds"] = round(
                         time.perf_counter() - attempt_started, 4
                     )
+                    if not queue.result_is_successful(temporary_output, task):
+                        raise TaskProcessingError(
+                            "Vision model result files failed validation",
+                            retryable=True,
+                        )
                     terminal = queue.complete_claim_success(
                         claim, temporary_output, task_runtime
                     )

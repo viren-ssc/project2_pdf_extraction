@@ -82,9 +82,11 @@ if [[ "${FAIL_IF_OUTPUT_EXISTS:-0}" == "1" ]]; then
         exit 1
     fi
     OUTPUT_FOLDER="$(realpath -e -- "$OUTPUT_CANDIDATE")"
+    chmod 700 -- "$OUTPUT_FOLDER"
 else
     rm -rf -- "$OUTPUT_FOLDER"
     mkdir -m 700 -p "$OUTPUT_FOLDER"
+    chmod 700 -- "$OUTPUT_FOLDER"
 fi
 
 echo "Source PDF: $PDF_PATH"

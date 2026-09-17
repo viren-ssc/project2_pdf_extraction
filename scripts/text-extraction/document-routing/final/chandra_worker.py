@@ -442,7 +442,7 @@ def process_task(
             final_text = extract_response_text(response)
             finish_reason = response_finish_reason(response)
             if finish_reason not in {"stop", "eos_token"}:
-                raise ValueError(
+                raise RetryableOutputValidationError(
                     f"Chandra generation may be truncated: {finish_reason}"
                 )
             parsed_markdown = str(parse_markdown(final_text) or "").strip()

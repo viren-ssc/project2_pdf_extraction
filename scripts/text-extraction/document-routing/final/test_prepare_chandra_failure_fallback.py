@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import unittest
@@ -60,6 +61,8 @@ class ChandraFailureFallbackTests(unittest.TestCase):
 
             self.assertEqual(result, {"document_id": "doc-1", "page_count": 2, "task_count": 1})
             self.assertEqual(manifest["fallback_type"], "chandra_failure")
+            if os.name == "posix":
+                self.assertEqual(run.stat().st_mode & 0o777, 0o700)
             self.assertEqual(manifest["pages"][1]["routes"], ["chandra_failure_fallback_blank"])
             self.assertEqual(len(tasks), 1)
             ROUTING.validate_chandra_task(tasks[0], {run})
