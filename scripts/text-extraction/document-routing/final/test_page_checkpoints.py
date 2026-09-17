@@ -20,6 +20,7 @@ from page_checkpoints import (
     commit_inspection_checkpoint,
     merge_docling_page_documents,
     merge_page_generations,
+    rewrite_paths,
     restore_inspection_checkpoint,
 )
 import pipeline as PIPELINE
@@ -136,6 +137,20 @@ def page_extractor(fail_page: int | None = None):
 
 
 class PageCheckpointTests(unittest.TestCase):
+    def test_rewrite_paths_rebases_precommit_temporary_generation(self) -> None:
+        generation = Path("/checkpoints/document/p000001/g0001")
+        output = Path("/outputs/run")
+        image = generation.with_name("g0001.tmp") / "assets" / "page.png"
+
+        rewritten = rewrite_paths(
+            {"image": str(image), "output_folder": str(image.parent)},
+            generation,
+            output,
+        )
+
+        self.assertEqual(rewritten["image"], str(output / "assets/page.png"))
+        self.assertEqual(rewritten["output_folder"], str(output / "assets"))
+
     def make_store(self, root: Path, configuration: dict | None = None):
         source = root / "source.pdf"
         source.write_bytes(b"synthetic pdf")

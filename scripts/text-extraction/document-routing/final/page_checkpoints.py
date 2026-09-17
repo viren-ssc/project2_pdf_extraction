@@ -316,8 +316,12 @@ def rewrite_paths(value: Any, source_root: Path, output_root: Path) -> Any:
         return [rewrite_paths(item, source_root, output_root) for item in value]
     if isinstance(value, str):
         source = str(source_root)
-        if value == source or value.startswith(source + os.sep):
-            return str(output_root) + value[len(source):]
+        # Extractors run inside gNNNN.tmp before the checkpoint is atomically
+        # renamed to gNNNN. Persisted task manifests therefore contain the
+        # temporary prefix even though callers receive the committed path.
+        for candidate in (source, source + ".tmp"):
+            if value == candidate or value.startswith(candidate + os.sep):
+                return str(output_root) + value[len(candidate):]
     return value
 
 
