@@ -31,8 +31,8 @@ HEALTH_MAX_AGE_SECONDS = 60
 
 
 def validate_binding_identity(generation: int, phase: str) -> None:
-    if (generation, phase) != (1, "scale"):
-        raise ValueError("The direct scale binding must be generation 1")
+    if generation < 1 or phase != "scale":
+        raise ValueError("Scale bindings require a positive generation")
 
 
 def service_is_current(
@@ -248,6 +248,11 @@ def publish_binding(
     configuration: Path,
 ) -> Path:
     validate_binding_identity(generation, phase)
+    active_path = root / "active-binding.json"
+    if active_path.is_file():
+        active = read_object(active_path)
+        if generation <= int(active.get("binding_generation", 0)):
+            raise ValueError("Scale binding generation must increase")
     live_services = validate_live_services(root)
     expected_services = [canonical_service(item) for item in live_services]
     binding = {
@@ -264,7 +269,7 @@ def publish_binding(
     }
     path = root / "queue-bindings" / f"{generation:04d}-{phase}.json"
     write_atomic(path, binding)
-    write_atomic(root / "active-binding.json", binding)
+    write_atomic(active_path, binding)
     return path
 
 

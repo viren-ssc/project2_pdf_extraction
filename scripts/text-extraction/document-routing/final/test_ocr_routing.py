@@ -768,6 +768,12 @@ class OcrRoutingTests(unittest.TestCase):
             self.assertTrue((output / "raw_summary_attempt_1.txt").is_file())
             self.assertEqual(len(raised.exception.model_requests), 3)
             self.assertEqual(len(raised.exception.raw_summary_attempts), 1)
+            self.assertEqual(
+                len(raised.exception.task_telemetry["model_requests"]), 3
+            )
+            self.assertIn(
+                "validation_seconds", raised.exception.task_telemetry
+            )
 
     def test_endpoint_retry_validation_failure_preserves_both_raw_photos(self) -> None:
         with test_directory() as run:
@@ -813,6 +819,9 @@ class OcrRoutingTests(unittest.TestCase):
 
             self.assertEqual(len(raised.exception.model_requests), 2)
             self.assertEqual(len(raised.exception.raw_summary_attempts), 2)
+            self.assertEqual(
+                len(raised.exception.task_telemetry["model_requests"]), 2
+            )
             self.assertTrue((output / "raw_summary_attempt_1.txt").is_file())
             self.assertTrue((output / "raw_summary_attempt_2.txt").is_file())
 

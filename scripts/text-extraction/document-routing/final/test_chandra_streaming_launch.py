@@ -231,9 +231,10 @@ assert pipeline.load_config
                 4: "granite", 5: "granite", 6: "granite", 7: "granite",
             },
         )
+        self.assertIn("initial_model_kinds=(", controller)
         self.assertIn(
-            "service_model_kinds=(chandra chandra chandra chandra "
-            "granite granite granite granite)", controller
+            "chandra chandra chandra chandra granite granite granite granite",
+            controller,
         )
         self.assertIn("SERVICE_MODEL_KIND=$service_model_kind", controller)
         self.assertIn(
@@ -934,7 +935,8 @@ assert pipeline.load_config
 
     def test_direct_scale_binding_has_strict_identity(self) -> None:
         SESSION.validate_binding_identity(1, "scale")
-        for generation, phase in ((1, "preflight"), (2, "scale"), (2, "preflight")):
+        SESSION.validate_binding_identity(2, "scale")
+        for generation, phase in ((0, "scale"), (1, "preflight"), (2, "preflight")):
             with self.assertRaises(ValueError):
                 SESSION.validate_binding_identity(generation, phase)
 
@@ -973,6 +975,60 @@ assert pipeline.load_config
                 value["expected_services"],
                 [SESSION.canonical_service(item) for item in services],
             )
+            with self.assertRaisesRegex(ValueError, "must increase"):
+                SESSION.publish_binding(
+                    root,
+                    1,
+                    "scale",
+                    root / "experiment",
+                    root / "queue",
+                    4,
+                    "abc123",
+                    configuration,
+                )
+            with mock.patch.object(
+                SESSION, "validate_live_services", return_value=services
+            ):
+                second = SESSION.publish_binding(
+                    root,
+                    2,
+                    "scale",
+                    root / "experiment",
+                    root / "queue",
+                    4,
+                    "abc123",
+                    configuration,
+                )
+            self.assertEqual(SESSION.read_object(second)["binding_generation"], 2)
+
+    def test_idle_gpu_release_is_bounded_and_rebinds_on_new_work(self) -> None:
+        submitter = (
+            ROOT / "slurm" / "scale-experiment" /
+            "submit_chandra_streaming_pipeline.sh"
+        ).read_text(encoding="utf-8")
+        controller = (
+            ROOT / "slurm" / "scale-experiment" /
+            "run_chandra_streaming_controller.sh"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn(
+            'GPU_IDLE_RELEASE_SECONDS="${GPU_IDLE_RELEASE_SECONDS:-900}"',
+            submitter,
+        )
+        self.assertIn("stop_service_jobs", controller)
+        self.assertIn("production_complete == 0", controller)
+        self.assertIn("pending_tasks == 0 && active_claims == 0", controller)
+        self.assertIn("services_active == 0 && pending_tasks > 0", controller)
+        self.assertIn("binding_generation=$((binding_generation + 1))", controller)
+        self.assertIn("gpu-lifecycle.tsv", controller)
+        self.assertIn("CHANDRA_MAX_SOURCE_PIXELS", submitter)
+        self.assertIn("CHANDRA_MAX_INPUT_PIXELS", submitter)
+        self.assertIn("CHANDRA_MAX_INPUT_EDGE", submitter)
+
+        service = (
+            ROOT / "slurm" / "scale-experiment" / "run_chandra_service.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("--enable-request-id-headers", service)
 
     def test_service_health_is_fresh_and_generation_matched(self) -> None:
         accepted = {

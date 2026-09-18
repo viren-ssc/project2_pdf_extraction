@@ -385,20 +385,24 @@ def gpu_task_metrics(
         for key in (f"task_type:{category}", f"model:{model_kind}"):
             group = result.setdefault(key, {
                 "created": 0,
+                "logical_tasks": 0,
                 "completed": 0,
                 "successful": 0,
                 "failed": 0,
+                "attempts": 0,
                 "retries": 0,
                 "queue_wait_seconds": [],
                 "inference_seconds": [],
             })
             group["created"] += 1
+            group["logical_tasks"] += 1
             terminal = terminals_by_id.get(task_id)
             if terminal:
                 group["completed"] += 1
                 group["successful"] += terminal.get("status") == "success"
                 group["failed"] += terminal.get("status") == "failed"
             task_attempts = attempts_by_id.get(task_id, [])
+            group["attempts"] += len(task_attempts)
             group["retries"] += sum(
                 int(attempt.get("attempt", 1) or 1) > 1
                 for attempt in task_attempts

@@ -303,6 +303,7 @@ start_server() {
     server_arguments=(
         --max-num-seqs "$VISION_MAX_NUM_SEQS"
         --limit-mm-per-prompt '{"image": 1, "video": 0}'
+        --enable-request-id-headers
     )
     if [[ "$SERVICE_MODEL_KIND" == "chandra" ]]; then
         server_arguments+=(
@@ -547,6 +548,7 @@ PY
     SERVICE_GPU_UUID="$gpu_uuid" \
     SERVICE_GENERATION="$generation" \
     SERVICE_LAYOUT="$service_layout" \
+    SERVICE_REQUEST_LOG="$generation_root/request-telemetry.jsonl" \
     WORKER_ID="$worker_name" \
     SLURM_ARRAY_TASK_ID="$SERVICE_SLOT" \
     CHANDRA_MODEL_ID="$model_id" \

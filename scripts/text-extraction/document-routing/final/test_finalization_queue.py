@@ -235,6 +235,7 @@ class FinalizationQueueTests(unittest.TestCase):
             self.assertEqual(retry["outcome"], "pipeline_incomplete")
             self.assertFalse(retry["pipeline_complete"])
             self.assertIn("pipeline_complete=true", retry["error"])
+            self.assertIn("terminally_failed_gpu_tasks=1", retry["error"])
 
             self.assertIsNone(final.plan_batch("gpsc5", 1, now_epoch=163))
             batch = final.plan_batch("gpsc6", 1, now_epoch=163)
@@ -262,7 +263,15 @@ class FinalizationQueueTests(unittest.TestCase):
             abandoned = final.abandon_claim(
                 first, "node loss", now_epoch=102
             )
-            second = final.claim_document(1, {"worker_id": "b"}, now_epoch=103)
+            second = final.claim_document(
+                1,
+                {
+                    "cluster": "gpsc6",
+                    "slurm_job_id": "456",
+                    "worker_id": "b",
+                },
+                now_epoch=103,
+            )
 
             self.assertEqual(abandoned["terminal_status"], "retry_pending")
             self.assertEqual(first["attempt"], 1)
@@ -405,6 +414,8 @@ class FinalizationQueueTests(unittest.TestCase):
                 second, False, None, "second failure", now_epoch=104
             )
             self.assertEqual(terminal["terminal_status"], "failed")
+            self.assertEqual(terminal["cluster"], "gpsc6")
+            self.assertEqual(terminal["slurm_job_id"], "456")
             self.assertEqual(final.status()["finalization_command_failures"], 1)
 
     def test_cpu_failure_is_not_a_finalization_command_failure(self) -> None:

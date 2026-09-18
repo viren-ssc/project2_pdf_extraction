@@ -91,6 +91,10 @@ CHANDRA_CLIENT_CONCURRENCY=16 \
 GRANITE_CLIENT_CONCURRENCY=16 \
 VISION_GPU_MEMORY_UTILIZATION=0.90 \
 VISION_MAX_NUM_SEQS=16 \
+GPU_IDLE_RELEASE_SECONDS=900 \
+CHANDRA_MAX_SOURCE_PIXELS=100000000 \
+CHANDRA_MAX_INPUT_PIXELS=6291456 \
+CHANDRA_MAX_INPUT_EDGE=4096 \
 bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```
 
@@ -102,6 +106,27 @@ multimodal encoder memory spikes. Set 0.95 explicitly only for a later stress
 test after the 0.90 canary is stable.
 Compare throughput, latency, retries, and terminal failures before promoting
 these maximum-throughput settings beyond experiments.
+
+The controller releases all eight services after 15 idle minutes while CPU
+production remains open. Tasks produced during that tail stay durable in the
+queue. When new GPU work appears, the controller reacquires the services,
+preserves the last model layout, publishes a higher binding generation, and
+drains the work. Set `GPU_IDLE_RELEASE_SECONDS=0` to keep services allocated
+continuously.
+
+Chandra reads image dimensions before decoding. Images above the source-pixel
+ceiling fail deterministically with their dimensions retained. Accepted images
+use Chandra's native preparation and then a final aspect-preserving bound before
+encoding. Queue attempts retain source and input dimensions, encoded bytes,
+decoded pixels, resize policy, request IDs, request timestamps, queue wait,
+preprocessing, inference, validation, and output-writing durations. The vLLM
+services accept `X-Request-Id`, allowing a queue task attempt to be correlated
+with server-side request records.
+
+Configured client concurrency and `max_num_seqs` are ceilings, not evidence of
+achieved concurrency. Report logical tasks by unique `task_id`; report attempts
+and retries separately. A lower observed peak can result from arrival pressure,
+slot imbalance, preprocessing, validation, short requests, or vLLM batching.
 
 The root must be a readable directory. Manifest entries remain relative to it.
 The generated multicluster summary includes throughput, latency percentiles,

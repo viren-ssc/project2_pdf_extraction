@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
+from PIL import Image
+
 
 SCRIPT_FOLDER = Path(__file__).resolve().parent
 if str(SCRIPT_FOLDER) not in sys.path:
@@ -65,6 +67,41 @@ class ChandraWorkerTests(unittest.TestCase):
             "expected_language": "unknown",
             "formula_region_hints": [],
         }
+
+    def test_prepare_image_bounds_pixels_and_records_provenance(self) -> None:
+        with test_directory() as run:
+            task = self.make_task(run)
+            Image.new("RGB", (200, 100), "white").save(task["image"])
+            fake_util = types.SimpleNamespace(scale_to_fit=lambda image: image)
+            with mock.patch.dict(
+                sys.modules, {"chandra.model.util": fake_util}
+            ), mock.patch.object(
+                WORKER, "CHANDRA_MAX_INPUT_PIXELS", 5_000
+            ), mock.patch.object(
+                WORKER, "CHANDRA_MAX_INPUT_EDGE", 1_000
+            ):
+                image_bytes, provenance = WORKER.prepare_image(task)
+
+            self.assertGreater(len(image_bytes), 0)
+            self.assertEqual(provenance["source_decoded_pixels"], 20_000)
+            self.assertLessEqual(provenance["input_decoded_pixels"], 5_000)
+            self.assertTrue(provenance["image_resized"])
+            self.assertTrue(
+                provenance["resize_policy"]["preserve_aspect_ratio"]
+            )
+
+    def test_prepare_image_rejects_source_above_hard_pixel_limit(self) -> None:
+        with test_directory() as run:
+            task = self.make_task(run)
+            Image.new("RGB", (20, 20), "white").save(task["image"])
+            fake_util = types.SimpleNamespace(scale_to_fit=lambda image: image)
+            with mock.patch.dict(
+                sys.modules, {"chandra.model.util": fake_util}
+            ), mock.patch.object(
+                WORKER, "CHANDRA_MAX_SOURCE_PIXELS", 399
+            ):
+                with self.assertRaisesRegex(ValueError, "pixel limit"):
+                    WORKER.prepare_image(task)
 
     def test_math_and_layout_records_preserve_latex(self) -> None:
         raw = (
@@ -220,6 +257,10 @@ class ChandraWorkerTests(unittest.TestCase):
             self.assertEqual(captured[0]["temperature"], 0)
             self.assertEqual(captured[0]["top_p"], 0.1)
             self.assertEqual(captured[0]["max_tokens"], 12_384)
+            self.assertGreaterEqual(result["inference_seconds"], 0.0)
+            self.assertGreaterEqual(result["validation_seconds"], 0.0)
+            self.assertIn("request_started_epoch", result["attempts"][0])
+            self.assertIn("request_ended_epoch", result["attempts"][0])
 
     def test_missing_chandra_package_fails_before_request(self) -> None:
         with test_directory() as run:

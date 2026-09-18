@@ -469,6 +469,18 @@ class MulticlusterSummaryTests(unittest.TestCase):
                 ],
                 2,
             )
+            self.assertEqual(
+                result["baseline_metrics"]["gpu_tasks"]["model:granite"][
+                    "logical_tasks"
+                ],
+                2,
+            )
+            self.assertEqual(
+                result["baseline_metrics"]["gpu_tasks"]["model:granite"][
+                    "attempts"
+                ],
+                3,
+            )
 
     def test_cpu_retry_metrics_measure_repeated_work(self) -> None:
         with test_directory() as experiment:

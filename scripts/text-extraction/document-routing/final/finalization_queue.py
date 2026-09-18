@@ -578,7 +578,13 @@ class FinalizationQueue:
         effective_success = command_success and pipeline_complete is True
         effective_error = error
         if command_success and pipeline_complete is not True and not effective_error:
-            effective_error = "Finalization did not publish pipeline_complete=true"
+            failed_gpu_tasks = int(
+                claim.get("terminally_failed_gpu_tasks", 0) or 0
+            )
+            effective_error = (
+                "Finalization did not publish pipeline_complete=true; "
+                f"terminally_failed_gpu_tasks={failed_gpu_tasks}"
+            )
         attempt = {
             **claim,
             "command_attempt": True,
@@ -610,6 +616,8 @@ class FinalizationQueue:
                 "pipeline_complete": pipeline_complete,
                 "terminal_status": "success" if effective_success else "failed",
                 "terminal_epoch": now_epoch,
+                "cluster": claim.get("cluster"),
+                "slurm_job_id": claim.get("slurm_job_id"),
                 "final_cluster": claim.get("cluster"),
                 "final_slurm_job_id": claim.get("slurm_job_id"),
                 "error": effective_error,

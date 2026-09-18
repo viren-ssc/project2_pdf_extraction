@@ -3933,10 +3933,17 @@ def granite_service_request_record(
     model_id: str,
     image_path: Path,
     prompt: dict[str, Any],
+    request_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Return Granite content plus request-level vLLM telemetry."""
 
-    image_data = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    preprocessing_started = time.perf_counter()
+    image_bytes = image_path.read_bytes()
+    image_data = base64.b64encode(image_bytes).decode("ascii")
+    from PIL import Image
+    with Image.open(image_path) as image:
+        image_width, image_height = image.size
+    preprocessing_seconds = time.perf_counter() - preprocessing_started
     payload = {
         "model": model_id,
         "messages": [
@@ -3958,10 +3965,13 @@ def granite_service_request_record(
         "max_tokens": prompt["max_tokens"],
     }
     payload_bytes = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if request_id:
+        headers["X-Request-Id"] = request_id
     request = urllib.request.Request(
         endpoint,
         data=payload_bytes,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     # Cluster-local vLLM traffic must never use login-node HTTP proxies.
@@ -3988,7 +3998,22 @@ def granite_service_request_record(
         },
         "request_started_epoch": request_started,
         "request_ended_epoch": request_ended,
+        "request_id": request_id,
+        "response_id": result.get("id"),
         "latency_seconds": round(request_ended - request_started, 4),
+        "inference_seconds": round(request_ended - request_started, 4),
+        "preprocessing_seconds": round(preprocessing_seconds, 4),
+        "image_provenance": {
+            "source_width": image_width,
+            "source_height": image_height,
+            "source_encoded_bytes": len(image_bytes),
+            "source_decoded_pixels": image_width * image_height,
+            "input_width": image_width,
+            "input_height": image_height,
+            "input_encoded_bytes": len(image_bytes),
+            "input_decoded_pixels": image_width * image_height,
+            "image_resized": False,
+        },
         "http_outcome": int(http_status),
         "finish_reason": choice.get("finish_reason"),
         "prompt_tokens": usage.get("prompt_tokens"),
@@ -4006,6 +4031,7 @@ def process_granite_endpoint_task(
     endpoint: str,
     model_id: str,
     output_folder: Path | None = None,
+    request_id_prefix: str | None = None,
 ) -> dict[str, Any]:
     """Process one Granite endpoint task with the full language contract."""
 
@@ -4020,6 +4046,8 @@ def process_granite_endpoint_task(
     started = time.perf_counter()
     model_requests: list[dict[str, Any]] = []
     output_warnings: list[dict[str, str]] = []
+    validation_seconds = 0.0
+    output_writing_seconds = 0.0
 
     summary_attempts: list[str] = []
 
@@ -4028,6 +4056,24 @@ def process_granite_endpoint_task(
 
         setattr(error, "model_requests", list(model_requests))
         setattr(error, "raw_summary_attempts", list(summary_attempts))
+        setattr(error, "task_telemetry", {
+            "image_provenance": next((
+                request.get("image_provenance")
+                for request in model_requests
+                if request.get("image_provenance")
+            ), None),
+            "preprocessing_seconds": round(sum(
+                float(request.get("preprocessing_seconds", 0.0) or 0.0)
+                for request in model_requests
+            ), 4),
+            "inference_seconds": round(sum(
+                float(request.get("inference_seconds", 0.0) or 0.0)
+                for request in model_requests
+            ), 4),
+            "validation_seconds": round(validation_seconds, 4),
+            "output_writing_seconds": round(output_writing_seconds, 4),
+            "model_requests": list(model_requests),
+        })
 
     def postprocess(action: Any) -> Any:
         """Run response processing while preserving earlier model output."""
@@ -4038,26 +4084,57 @@ def process_granite_endpoint_task(
             attach_failure_provenance(error)
             raise
 
+    def validate_output(action: Any) -> Any:
+        """Measure deterministic response validation separately."""
+
+        nonlocal validation_seconds
+        validation_started = time.perf_counter()
+        try:
+            return postprocess(action)
+        finally:
+            validation_seconds += time.perf_counter() - validation_started
+
+    def write_output(action: Any) -> Any:
+        """Measure durable result writing separately from inference."""
+
+        nonlocal output_writing_seconds
+        writing_started = time.perf_counter()
+        try:
+            return postprocess(action)
+        finally:
+            output_writing_seconds += time.perf_counter() - writing_started
+
     def retain_raw_summary(raw_summary: str) -> None:
         """Persist model text before normalization or semantic validation."""
 
         summary_attempts.append(raw_summary)
         attempt_number = len(summary_attempts)
-        postprocess(lambda: write_text_secure(
+        write_output(lambda: write_text_secure(
             destination / f"raw_summary_attempt_{attempt_number}.txt",
             raw_summary.strip() + "\n",
         ))
 
     def request(prompt: dict[str, Any]) -> str:
+        nonlocal validation_seconds
         request_started = time.time()
         previous_request_count = len(model_requests)
+        request_id = (
+            f"{request_id_prefix}-request-{previous_request_count + 1}"
+            if request_id_prefix
+            else None
+        )
         try:
-            content, request_record = granite_service_request_record(
-                endpoint,
-                model_id,
-                Path(task["image"]),
-                prompt,
+            request_arguments = (
+                (endpoint, model_id, Path(task["image"]), prompt)
             )
+            if request_id:
+                content, request_record = granite_service_request_record(
+                    *request_arguments, request_id=request_id
+                )
+            else:
+                content, request_record = granite_service_request_record(
+                    *request_arguments
+                )
             model_requests.append(request_record)
             if request_record.get("finish_reason") == "length":
                 expanded_prompt = {
@@ -4068,27 +4145,40 @@ def process_granite_endpoint_task(
                         + "-length-retry"
                     ),
                 }
-                content, request_record = granite_service_request_record(
-                    endpoint,
-                    model_id,
-                    Path(task["image"]),
-                    expanded_prompt,
+                retry_request_id = (
+                    f"{request_id_prefix}-request-{len(model_requests) + 1}"
+                    if request_id_prefix
+                    else None
                 )
+                retry_arguments = (
+                    endpoint, model_id, Path(task["image"]), expanded_prompt
+                )
+                if retry_request_id:
+                    content, request_record = granite_service_request_record(
+                        *retry_arguments, request_id=retry_request_id
+                    )
+                else:
+                    content, request_record = granite_service_request_record(
+                        *retry_arguments
+                    )
                 model_requests.append(request_record)
             finish_reason = str(request_record.get("finish_reason") or "unknown")
-            if finish_reason == "length":
-                # The expanded request already used the larger token budget. A
-                # readable final response is useful even when the server again
-                # reaches that bound, so publish it with explicit uncertainty.
-                validate_service_generation(
-                    content, request_record, allow_truncated=True
-                )
-                output_warnings.append({
-                    "code": "truncated_generation_accepted",
-                    "detail": f"finish_reason={finish_reason}",
-                })
-            else:
-                validate_service_generation(content, request_record)
+            validation_started = time.perf_counter()
+            try:
+                if finish_reason == "length":
+                    # The expanded request already used the larger token bound.
+                    # Retain readable output with explicit uncertainty.
+                    validate_service_generation(
+                        content, request_record, allow_truncated=True
+                    )
+                    output_warnings.append({
+                        "code": "truncated_generation_accepted",
+                        "detail": f"finish_reason={finish_reason}",
+                    })
+                else:
+                    validate_service_generation(content, request_record)
+            finally:
+                validation_seconds += time.perf_counter() - validation_started
             return content
         except Exception as error:
             error_text = f"{type(error).__name__}: {error}"
@@ -4098,6 +4188,7 @@ def process_granite_endpoint_task(
                     "prompt_version": prompt.get("prompt_version"),
                     "request_started_epoch": request_started,
                     "request_ended_epoch": time.time(),
+                    "request_id": request_id,
                     "http_outcome": "failure",
                     "error": error_text,
                 })
@@ -4111,30 +4202,32 @@ def process_granite_endpoint_task(
         raw_chart_data = request(csv_prompt)
         chart_data = ""
         try:
-            chart_data = localize_generic_csv_headers(
-                normalize_chart_csv(
-                    strip_markdown_code_fence(raw_chart_data) or ""
-                ),
-                language,
+            chart_data = validate_output(
+                lambda: localize_generic_csv_headers(
+                    normalize_chart_csv(
+                        strip_markdown_code_fence(raw_chart_data) or ""
+                    ),
+                    language,
+                )
             )
         except ValueError as error:
             output_warnings.append({
                 "code": "chart_csv_rejected",
                 "detail": str(error),
             })
-            postprocess(lambda: write_text_secure(
+            write_output(lambda: write_text_secure(
                 destination / "raw_chart_data.txt",
                 raw_chart_data.strip() + "\n",
             ))
         summary = request(summary_prompt)
         retain_raw_summary(summary)
         if chart_data:
-            postprocess(
+            write_output(
                 lambda: write_text_secure(
                     destination / "chart_data.csv", chart_data + "\n"
                 )
             )
-            postprocess(
+            write_output(
                 lambda: write_text_secure(
                     destination / "chart_data.txt", chart_data + "\n"
                 )
@@ -4149,14 +4242,14 @@ def process_granite_endpoint_task(
         )
         raw_summary = request(summary_prompt)
         retain_raw_summary(raw_summary)
-        summary = postprocess(
+        summary = validate_output(
             lambda: normalize_granite_photo_description(raw_summary)
         )
-        postprocess(lambda: validate_photo_description(summary))
+        validate_output(lambda: validate_photo_description(summary))
         summary_name = "picture_summary.txt"
         prompts = {task["task_type"]: summary_prompt}
 
-    response_validation = postprocess(
+    response_validation = validate_output(
         lambda: response_language_validation(summary, language)
     )
     retry_outcome = "not_required"
@@ -4166,11 +4259,11 @@ def process_granite_endpoint_task(
         retain_raw_summary(raw_summary)
         summary = raw_summary
         if task["task_type"] in {"photograph", "map"}:
-            summary = postprocess(
+            summary = validate_output(
                 lambda: normalize_granite_photo_description(raw_summary)
             )
-            postprocess(lambda: validate_photo_description(summary))
-        response_validation = postprocess(
+            validate_output(lambda: validate_photo_description(summary))
+        response_validation = validate_output(
             lambda: response_language_validation(summary, language)
         )
         retry_outcome = (
@@ -4181,7 +4274,7 @@ def process_granite_endpoint_task(
 
     published_summary = summary.strip()
     if published_summary:
-        postprocess(
+        write_output(
             lambda: write_text_secure(
                 destination / summary_name, published_summary + "\n"
             )
@@ -4216,7 +4309,22 @@ def process_granite_endpoint_task(
         }),
         "prompts": prompts,
         "generation_settings": {"temperature": 0},
-        "inference_seconds": round(time.perf_counter() - started, 4),
+        "image_provenance": next((
+            request.get("image_provenance")
+            for request in model_requests
+            if request.get("image_provenance")
+        ), None),
+        "preprocessing_seconds": round(sum(
+            float(request.get("preprocessing_seconds", 0.0) or 0.0)
+            for request in model_requests
+        ), 4),
+        "inference_seconds": round(sum(
+            float(request.get("inference_seconds", 0.0) or 0.0)
+            for request in model_requests
+        ), 4),
+        "validation_seconds": round(validation_seconds, 4),
+        "output_writing_seconds": round(output_writing_seconds, 4),
+        "runtime_seconds": round(time.perf_counter() - started, 4),
     }
 
 

@@ -104,16 +104,36 @@ CHANDRA_CLIENT_CONCURRENCY=16 \
 GRANITE_CLIENT_CONCURRENCY=16 \
 VISION_GPU_MEMORY_UTILIZATION=0.90 \
 VISION_MAX_NUM_SEQS=16 \
+GPU_IDLE_RELEASE_SECONDS=900 \
+CHANDRA_MAX_SOURCE_PIXELS=100000000 \
+CHANDRA_MAX_INPUT_PIXELS=6291456 \
+CHANDRA_MAX_INPUT_EDGE=4096 \
 RUN_FAMILY=direct_1000_run_name \
 bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```
 
-Each service can run one, two, or three independent queue callers against its
-local vLLM endpoint. Chandra and Granite are configured separately. Both
-default to one until isolated 1, 2, and 3 caller benchmarks show at least a 15
-percent throughput gain without a quality or terminal-failure regression.
+Each service can run 1 through 32 independent queue callers against its local
+vLLM endpoint. Chandra and Granite are configured separately and default to 16.
 Every caller keeps its own claim, lease, result, retry, and provenance record.
 The selected values are stored in `resource_configuration.json`.
+
+When CPU producers remain open but the GPU queue has been idle for 15 minutes,
+the controller releases all eight GPU jobs. CPU producers continue publishing
+durable tasks without workers. When new GPU work appears, the controller
+reacquires the services, preserves the latest model layout, publishes a new
+queue binding, and drains the work. Set
+`GPU_IDLE_RELEASE_SECONDS=0` to disable this long-tail resource policy.
+
+The Chandra limits bound original decoded pixels and the post-preparation image
+sent to vLLM. Resizing preserves aspect ratio, and both original and input
+dimensions and byte counts are retained in queue provenance. Request telemetry
+also separates queue wait, preprocessing, inference, validation, and output
+writing. vLLM request-ID headers are enabled so queue task attempts can be
+correlated with service requests.
+
+The configured caller count and `max_num_seqs` are upper bounds. Use observed
+request concurrency and the deduplicated logical-task and attempt metrics when
+evaluating a canary. Do not interpret a lower observed peak as a safety limit.
 
 Dynamic two-way reassignment is available for controlled canaries and remains
 disabled by default. Enable it with `REBALANCING_MODE=enabled`. The controller

@@ -61,6 +61,49 @@ def epoch_now() -> int:
     return int(time.time())
 
 
+def append_service_request_log(
+    task_id: str,
+    attempt: int,
+    model_kind: str,
+    requests: list[dict[str, Any]],
+) -> None:
+    """Append bounded request correlation records beside the vLLM log."""
+
+    path_value = os.environ.get("SERVICE_REQUEST_LOG")
+    if not path_value:
+        return
+    path = Path(path_value)
+    records = []
+    for request in requests:
+        records.append(json.dumps({
+            "schema_version": "vision-request-telemetry-1.0",
+            "task_id": task_id,
+            "queue_attempt": attempt,
+            "model_kind": model_kind,
+            "request_id": request.get("request_id"),
+            "response_id": request.get("response_id"),
+            "request_started_epoch": request.get("request_started_epoch"),
+            "request_ended_epoch": request.get("request_ended_epoch"),
+            "http_outcome": request.get("http_outcome"),
+        }, ensure_ascii=False, separators=(",", ":")))
+    if not records:
+        return
+    payload = ("\n".join(records) + "\n").encode("utf-8")
+    try:
+        descriptor = os.open(
+            path,
+            os.O_APPEND | os.O_CREAT | os.O_WRONLY,
+            0o600,
+        )
+        try:
+            os.write(descriptor, payload)
+        finally:
+            os.close(descriptor)
+    except OSError:
+        # Request telemetry must never change the task outcome.
+        return
+
+
 def failure_is_retryable(error: BaseException) -> bool:
     """Retry transport/runtime failures, but not deterministic task defects."""
 
@@ -82,9 +125,19 @@ def chandra_failure_from_metadata(metadata: dict[str, Any]) -> TaskProcessingErr
         if attempts
         else "Chandra OCR task failed without attempt metadata"
     )
-    return TaskProcessingError(
+    error = TaskProcessingError(
         str(detail), retryable=bool(metadata.get("retryable"))
     )
+    setattr(error, "task_telemetry", {
+        key: metadata.get(key)
+        for key in (
+            "image_provenance",
+            "preprocessing_seconds",
+            "inference_seconds",
+            "validation_seconds",
+        )
+    })
+    return error
 
 
 def model_kind_for_task_type(task_type: str) -> str:
@@ -3508,7 +3561,7 @@ def worker_process(args: argparse.Namespace) -> int:
                 "service_layout": getattr(args, "service_layout", None),
                 "client_concurrency": client_concurrency,
                 "caller_index": caller_index,
-                "request_started_epoch": epoch_now(),
+                "request_started_epoch": time.time(),
             }
 
             try:
@@ -3545,6 +3598,7 @@ def worker_process(args: argparse.Namespace) -> int:
                             {source_run},
                             endpoint=model_endpoint,
                             model_id=args.model_id,
+                            request_id_prefix=claim.task_id,
                             # Queue claims own retries. One request per claim
                             # keeps the document-wide ceiling at three.
                             max_attempts=1,
@@ -3599,6 +3653,7 @@ def worker_process(args: argparse.Namespace) -> int:
                                     model_endpoint,
                                     args.model_id,
                                     temporary_output,
+                                    request_id_prefix=claim.task_id,
                                 )
                             except ValueError as error:
                                 # The task was validated before inference. A value
@@ -3700,6 +3755,7 @@ def worker_process(args: argparse.Namespace) -> int:
                             ],
                         }
                     )
+                    output_writing_started = time.perf_counter()
                     if task.get("task_type") in {"chart", "photograph", "map"}:
                         pipeline.write_json(
                             temporary_output / "granite_metadata.json", metadata
@@ -3708,6 +3764,11 @@ def worker_process(args: argparse.Namespace) -> int:
                         pipeline.write_json(
                             temporary_output / "result.json", metadata
                         )
+                    task_runtime["output_writing_seconds"] = round(
+                        time.perf_counter() - output_writing_started
+                        + float(metadata.get("output_writing_seconds", 0.0) or 0.0),
+                        4,
+                    )
                     task_runtime.update(
                         {
                             "inference_seconds": float(
@@ -3717,8 +3778,32 @@ def worker_process(args: argparse.Namespace) -> int:
                             "model_requests": metadata.get("model_requests")
                             or metadata.get("attempts")
                             or [],
+                            "image_provenance": metadata.get(
+                                "image_provenance"
+                            ) or next((
+                                request.get("image_provenance")
+                                for request in metadata.get("model_requests", [])
+                                if request.get("image_provenance")
+                            ), None),
+                            "preprocessing_seconds": float(
+                                metadata.get("preprocessing_seconds", 0.0)
+                                or sum(
+                                    float(request.get("preprocessing_seconds", 0.0) or 0.0)
+                                    for request in metadata.get("model_requests", [])
+                                )
+                            ),
+                            "validation_seconds": float(
+                                metadata.get("validation_seconds", 0.0) or 0.0
+                            ),
                         }
                     )
+                    append_service_request_log(
+                        claim.task_id,
+                        claim.attempt,
+                        model_kind,
+                        list(task_runtime.get("model_requests") or []),
+                    )
+                    task_runtime["request_ended_epoch"] = time.time()
                     task_runtime["attempt_runtime_seconds"] = round(
                         time.perf_counter() - attempt_started, 4
                     )
@@ -3735,12 +3820,35 @@ def worker_process(args: argparse.Namespace) -> int:
                         "completed_epoch"
                     ]
             except Exception as error:
+                task_runtime["request_ended_epoch"] = time.time()
                 task_runtime["attempt_runtime_seconds"] = round(
                     time.perf_counter() - attempt_started, 4
                 )
                 failure_requests = getattr(error, "model_requests", None)
                 if failure_requests:
                     task_runtime["model_requests"] = failure_requests
+                    task_runtime["image_provenance"] = next((
+                        request.get("image_provenance")
+                        for request in failure_requests
+                        if request.get("image_provenance")
+                    ), None)
+                    task_runtime["preprocessing_seconds"] = sum(
+                        float(request.get("preprocessing_seconds", 0.0) or 0.0)
+                        for request in failure_requests
+                    )
+                    task_runtime["inference_seconds"] = sum(
+                        float(request.get("inference_seconds", 0.0) or 0.0)
+                        for request in failure_requests
+                    )
+                append_service_request_log(
+                    claim.task_id,
+                    claim.attempt,
+                    model_kind,
+                    list(task_runtime.get("model_requests") or []),
+                )
+                task_telemetry = getattr(error, "task_telemetry", None)
+                if task_telemetry:
+                    task_runtime.update(task_telemetry)
                 raw_summary_attempts = getattr(error, "raw_summary_attempts", None)
                 if raw_summary_attempts:
                     task_runtime["raw_summary_attempts"] = raw_summary_attempts

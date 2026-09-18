@@ -50,6 +50,10 @@ REBALANCE_MIN_DWELL_SECONDS="${REBALANCE_MIN_DWELL_SECONDS:-1800}"
 REBALANCE_BENEFIT_MULTIPLIER="${REBALANCE_BENEFIT_MULTIPLIER:-2.0}"
 REBALANCE_SWITCH_COST_SECONDS="${REBALANCE_SWITCH_COST_SECONDS:-300}"
 REBALANCE_MAX_SWITCH_FAILURES="${REBALANCE_MAX_SWITCH_FAILURES:-2}"
+GPU_IDLE_RELEASE_SECONDS="${GPU_IDLE_RELEASE_SECONDS:-900}"
+CHANDRA_MAX_SOURCE_PIXELS="${CHANDRA_MAX_SOURCE_PIXELS:-100000000}"
+CHANDRA_MAX_INPUT_PIXELS="${CHANDRA_MAX_INPUT_PIXELS:-6291456}"
+CHANDRA_MAX_INPUT_EDGE="${CHANDRA_MAX_INPUT_EDGE:-4096}"
 GRANITE_MODEL_ID="${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}"
 CHANDRA_MODEL_ID="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
 CPU_MAX_ATTEMPTS="${CPU_MAX_ATTEMPTS:-8}"
@@ -247,11 +251,21 @@ do
         exit 2
     }
 done
-for setting in REBALANCE_MIN_DWELL_SECONDS REBALANCE_SWITCH_COST_SECONDS
+for setting in REBALANCE_MIN_DWELL_SECONDS REBALANCE_SWITCH_COST_SECONDS \
+    GPU_IDLE_RELEASE_SECONDS
 do
     value="${!setting}"
     [[ "$value" =~ ^[0-9]+$ ]] || {
         echo "$setting must be a nonnegative integer: $value" >&2
+        exit 2
+    }
+done
+for setting in CHANDRA_MAX_SOURCE_PIXELS CHANDRA_MAX_INPUT_PIXELS \
+    CHANDRA_MAX_INPUT_EDGE
+do
+    value="${!setting}"
+    [[ "$value" =~ ^[1-9][0-9]*$ ]] || {
+        echo "$setting must be a positive integer: $value" >&2
         exit 2
     }
 done
@@ -563,6 +577,10 @@ configuration = {
         "rebalancing_benefit_multiplier": float("$REBALANCE_BENEFIT_MULTIPLIER"),
         "rebalancing_switch_cost_seconds": float("$REBALANCE_SWITCH_COST_SECONDS"),
         "rebalancing_max_switch_failures": int("$REBALANCE_MAX_SWITCH_FAILURES"),
+        "idle_release_seconds": int("$GPU_IDLE_RELEASE_SECONDS"),
+        "chandra_max_source_pixels": int("$CHANDRA_MAX_SOURCE_PIXELS"),
+        "chandra_max_input_pixels": int("$CHANDRA_MAX_INPUT_PIXELS"),
+        "chandra_max_input_edge": int("$CHANDRA_MAX_INPUT_EDGE"),
         "granite_model_id": "$GRANITE_MODEL_ID",
         "chandra_model_id": "$CHANDRA_MODEL_ID",
         "service_layout": {"slot_0": "chandra", "slot_1": "chandra", "slot_2": "chandra", "slot_3": "chandra", "slot_4": "granite", "slot_5": "granite", "slot_6": "granite", "slot_7": "granite"},

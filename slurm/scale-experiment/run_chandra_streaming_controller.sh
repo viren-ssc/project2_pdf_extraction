@@ -52,7 +52,12 @@ REBALANCE_MIN_DWELL_SECONDS="${REBALANCE_MIN_DWELL_SECONDS:-1800}"
 REBALANCE_BENEFIT_MULTIPLIER="${REBALANCE_BENEFIT_MULTIPLIER:-2.0}"
 REBALANCE_SWITCH_COST_SECONDS="${REBALANCE_SWITCH_COST_SECONDS:-300}"
 REBALANCE_MAX_SWITCH_FAILURES="${REBALANCE_MAX_SWITCH_FAILURES:-2}"
+GPU_IDLE_RELEASE_SECONDS="${GPU_IDLE_RELEASE_SECONDS:-900}"
+CHANDRA_MAX_SOURCE_PIXELS="${CHANDRA_MAX_SOURCE_PIXELS:-100000000}"
+CHANDRA_MAX_INPUT_PIXELS="${CHANDRA_MAX_INPUT_PIXELS:-6291456}"
+CHANDRA_MAX_INPUT_EDGE="${CHANDRA_MAX_INPUT_EDGE:-4096}"
 rebalancer="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/dynamic_gpu_rebalancer.py"
+queue_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
 
 handle_signal() {
     local status="$1"
@@ -550,29 +555,73 @@ PY
 service_tag="$(printf '%s' "$RUN_FAMILY" | sha256sum | cut -c1-12)"
 printf 'stage\tcluster\tjob_name\tstatus\tjob_id\n' > "$SERVICE_RESERVATIONS"
 
-service_model_kinds=(chandra chandra chandra chandra granite granite granite granite)
-for slot in 0 1 2 3 4 5 6 7
-do
-    service_model_kind="${service_model_kinds[$slot]}"
-    service_export="PROJECT_ROOT=$PROJECT_ROOT,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,SERVICE_SLOT=$slot,SERVICE_MODEL_KIND=$service_model_kind,PROJECT_COMMIT=$project_commit,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,CHANDRA_CLIENT_CONCURRENCY=$CHANDRA_CLIENT_CONCURRENCY,GRANITE_CLIENT_CONCURRENCY=$GRANITE_CLIENT_CONCURRENCY,VISION_GPU_MEMORY_UTILIZATION=$VISION_GPU_MEMORY_UTILIZATION,VISION_MAX_NUM_SEQS=$VISION_MAX_NUM_SEQS,HOME=$HOME,PATH=$PATH"
-    service_job_name="p2-${service_tag}-${service_model_kind}-${slot}"
-    printf 'vision_service\tgpsc7\t%s\tsubmitting\t-\n' \
-        "$service_job_name" >> "$SERVICE_RESERVATIONS"
-    job="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
-        sbatch --parsable --clusters=gpsc7 --job-name="$service_job_name" \
-        --export="$service_export" \
-        "$PROJECT_ROOT/slurm/scale-experiment/run_chandra_service.sh")"
-    job="${job%%;*}"
-    if [[ ! "$job" =~ ^[0-9]+$ ]]; then
-        printf 'vision_service\tgpsc7\t%s\tfailed\t-\n' \
+submit_service_jobs() {
+    local slot service_model_kind service_export service_job_name job
+    local -a initial_model_kinds=(
+        chandra chandra chandra chandra granite granite granite granite
+    )
+    : > "$SERVICE_SESSION_ROOT/service_jobs.tsv"
+    for slot in 0 1 2 3 4 5 6 7
+    do
+        service_model_kind="$(python3 - "$SERVICE_SESSION_ROOT" "$slot" \
+            "${initial_model_kinds[$slot]}" <<'PY'
+import json, re, sys
+from pathlib import Path
+root, slot, fallback = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+pattern = re.compile(rf"slot-{slot}-generation-(\d{{4}})\.json")
+records = [(int(match.group(1)), path) for path in (root / "accepted").glob(
+    f"slot-{slot}-generation-*.json") if (match := pattern.fullmatch(path.name))]
+print(json.loads(max(records)[1].read_text())["model_kind"] if records else fallback)
+PY
+        )"
+        service_export="PROJECT_ROOT=$PROJECT_ROOT,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,SERVICE_SLOT=$slot,SERVICE_MODEL_KIND=$service_model_kind,PROJECT_COMMIT=$project_commit,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,CHANDRA_CLIENT_CONCURRENCY=$CHANDRA_CLIENT_CONCURRENCY,GRANITE_CLIENT_CONCURRENCY=$GRANITE_CLIENT_CONCURRENCY,VISION_GPU_MEMORY_UTILIZATION=$VISION_GPU_MEMORY_UTILIZATION,VISION_MAX_NUM_SEQS=$VISION_MAX_NUM_SEQS,CHANDRA_MAX_SOURCE_PIXELS=$CHANDRA_MAX_SOURCE_PIXELS,CHANDRA_MAX_INPUT_PIXELS=$CHANDRA_MAX_INPUT_PIXELS,CHANDRA_MAX_INPUT_EDGE=$CHANDRA_MAX_INPUT_EDGE,HOME=$HOME,PATH=$PATH"
+        service_job_name="p2-${service_tag}-${service_model_kind}-${slot}"
+        printf 'vision_service\tgpsc7\t%s\tsubmitting\t-\n' \
             "$service_job_name" >> "$SERVICE_RESERVATIONS"
-        echo "Unexpected vision service job ID: $job" >&2
-        exit 1
-    fi
-    printf '%s\t%s\n' "$slot" "$job" >> "$SERVICE_SESSION_ROOT/service_jobs.tsv"
-    printf 'vision_service\tgpsc7\t%s\taccepted\t%s\n' \
-        "$service_job_name" "$job" >> "$SERVICE_RESERVATIONS"
-done
+        job="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+            sbatch --parsable --clusters=gpsc7 --job-name="$service_job_name" \
+            --export="$service_export" \
+            "$PROJECT_ROOT/slurm/scale-experiment/run_chandra_service.sh")"
+        job="${job%%;*}"
+        if [[ ! "$job" =~ ^[0-9]+$ ]]; then
+            printf 'vision_service\tgpsc7\t%s\tfailed\t-\n' \
+                "$service_job_name" >> "$SERVICE_RESERVATIONS"
+            echo "Unexpected vision service job ID: $job" >&2
+            return 1
+        fi
+        printf '%s\t%s\n' "$slot" "$job" \
+            >> "$SERVICE_SESSION_ROOT/service_jobs.tsv"
+        printf 'vision_service\tgpsc7\t%s\taccepted\t%s\n' \
+            "$service_job_name" "$job" >> "$SERVICE_RESERVATIONS"
+    done
+}
+
+stop_service_jobs() {
+    local job live_jobs deadline still_running
+    local -a service_job_ids=()
+    mapfile -t service_job_ids < <(awk -F '\t' '$2 ~ /^[0-9]+$/ {print $2}' \
+        "$SERVICE_SESSION_ROOT/service_jobs.tsv")
+    (( ${#service_job_ids[@]} > 0 )) || return 0
+    timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+        scancel -M gpsc7 "${service_job_ids[@]}"
+    deadline=$(($(date +%s) + 120))
+    while (( $(date +%s) < deadline )); do
+        live_jobs="$(scheduler_query squeue -h -M gpsc7 -r -u \
+            "$controller_user" -o '%A')" || return 1
+        still_running=0
+        for job in "${service_job_ids[@]}"; do
+            grep -Fqx "$job" <<< "$live_jobs" && still_running=1
+        done
+        if (( still_running == 0 )); then
+            return 0
+        fi
+        sleep 2
+    done
+    echo "Vision services did not settle after idle release" >&2
+    return 1
+}
+
+submit_service_jobs
 
 wait_for_services
 
@@ -582,6 +631,8 @@ submit_phase() {
     local experiment_root="$PROJECT2_STATE_ROOT/$prefix" coordinator live_jobs state
     local binding_phase="scale"
     local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"
+    local services_active=1 idle_since=0 binding_generation="$generation"
+    local queue_values production_complete pending_tasks active_claims
     validate_service_jobs || { echo "All vision services must be running before phase submission" >&2; return 1; }
     ACTIVE_EXPERIMENT_ROOT="$experiment_root"
     ACTIVE_PHASE="$phase"
@@ -602,6 +653,10 @@ submit_phase() {
         REBALANCE_BENEFIT_MULTIPLIER="$REBALANCE_BENEFIT_MULTIPLIER" \
         REBALANCE_SWITCH_COST_SECONDS="$REBALANCE_SWITCH_COST_SECONDS" \
         REBALANCE_MAX_SWITCH_FAILURES="$REBALANCE_MAX_SWITCH_FAILURES" \
+        GPU_IDLE_RELEASE_SECONDS="$GPU_IDLE_RELEASE_SECONDS" \
+        CHANDRA_MAX_SOURCE_PIXELS="$CHANDRA_MAX_SOURCE_PIXELS" \
+        CHANDRA_MAX_INPUT_PIXELS="$CHANDRA_MAX_INPUT_PIXELS" \
+        CHANDRA_MAX_INPUT_EDGE="$CHANDRA_MAX_INPUT_EDGE" \
         CPU_MAX_ATTEMPTS=8 CPU_MEMORY_TIERS=7G,14G,28G,56G \
         CPU_WALLTIME_TIERS=01:00:00,02:00:00,04:00:00,08:00:00 \
         setsid bash "$submitter" &
@@ -640,20 +695,71 @@ submit_phase() {
             return 1
         fi
         grep -Fqx "$coordinator" <<< "$live_jobs" || break
-        if service_failure; then
-            abort_phase "$experiment_root" "$phase" \
-                "a vision service terminated" || return 2
-            return 1
-        else
-            service_status=$?
-            if (( service_status == 2 )); then
+        if (( services_active == 1 )); then
+            if service_failure; then
                 abort_phase "$experiment_root" "$phase" \
-                    "Vision service accounting query failed" || return 2
+                    "a vision service terminated" || return 2
                 return 1
+            else
+                service_status=$?
+                if (( service_status == 2 )); then
+                    abort_phase "$experiment_root" "$phase" \
+                        "Vision service accounting query failed" || return 2
+                    return 1
+                fi
             fi
         fi
         now_epoch="$(date +%s)"
-        if [[ "$REBALANCING_MODE" == "enabled" && \
+        queue_values="$(python3 "$queue_tool" status \
+            --queue-root "$experiment_root/gpu-queue" | python3 -c \
+            'import json,sys; v=json.load(sys.stdin); print(int(bool(v["production_complete"])), v["pending_tasks"], v["active_claims"])')" || {
+                abort_phase "$experiment_root" "$phase" \
+                    "GPU queue status query failed" || return 2
+                return 1
+            }
+        read -r production_complete pending_tasks active_claims <<< "$queue_values"
+        if (( services_active == 1 && production_complete == 0 && \
+              pending_tasks == 0 && active_claims == 0 && \
+              GPU_IDLE_RELEASE_SECONDS > 0 )); then
+            (( idle_since > 0 )) || idle_since="$now_epoch"
+            if (( now_epoch - idle_since >= GPU_IDLE_RELEASE_SECONDS )); then
+                stop_service_jobs || {
+                    abort_phase "$experiment_root" "$phase" \
+                        "idle vision services could not be released" || return 2
+                    return 1
+                }
+                services_active=0
+                printf '%s\treleased\n' "$now_epoch" \
+                    >> "$SERVICE_SESSION_ROOT/gpu-lifecycle.tsv"
+            fi
+        elif (( services_active == 1 )); then
+            idle_since=0
+        fi
+        if (( services_active == 0 && pending_tasks > 0 )); then
+            submit_service_jobs && wait_for_services || {
+                abort_phase "$experiment_root" "$phase" \
+                    "vision services could not resume after idle release" || return 2
+                return 1
+            }
+            binding_generation=$((binding_generation + 1))
+            timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+                python3 "$session_tool" bind --root "$SERVICE_SESSION_ROOT" \
+                --generation "$binding_generation" --phase "$binding_phase" \
+                --experiment-root "$experiment_root" \
+                --queue-root "$experiment_root/gpu-queue" \
+                --producer-count "$size" --project-commit "$project_commit" \
+                --configuration "$experiment_root/resource_configuration.json" || {
+                    abort_phase "$experiment_root" "$phase" \
+                        "resumed service queue binding failed" || return 2
+                    return 1
+                }
+            services_active=1
+            idle_since=0
+            printf '%s\tresumed\tbinding-%s\n' "$(date +%s)" \
+                "$binding_generation" >> "$SERVICE_SESSION_ROOT/gpu-lifecycle.tsv"
+        fi
+        if (( services_active == 1 )) && \
+           [[ "$REBALANCING_MODE" == "enabled" && \
               $((now_epoch - last_rebalance_epoch)) -ge "$REBALANCE_POLL_SECONDS" ]]; then
             if ! python3 "$rebalancer" \
                 --queue-root "$experiment_root/gpu-queue" \

@@ -6,6 +6,8 @@ import argparse
 import base64
 import io
 import json
+import math
+import os
 import re
 import time
 import urllib.error
@@ -22,6 +24,15 @@ CHANDRA_PROMPT_VERSION = "chandra-packaged-ocr-layout-1"
 CHANDRA_RESULT_SCHEMA_VERSION = "chandra-result-2.0"
 MAX_ATTEMPTS = 3
 CHANDRA_BBOX_SCALE = 1000.0
+CHANDRA_MAX_SOURCE_PIXELS = int(
+    os.environ.get("CHANDRA_MAX_SOURCE_PIXELS", "100000000")
+)
+CHANDRA_MAX_INPUT_PIXELS = int(
+    os.environ.get("CHANDRA_MAX_INPUT_PIXELS", "6291456")
+)
+CHANDRA_MAX_INPUT_EDGE = int(
+    os.environ.get("CHANDRA_MAX_INPUT_EDGE", "4096")
+)
 HTML_VOID_ELEMENTS = {
     "area", "base", "br", "col", "embed", "hr", "img", "input",
     "link", "meta", "param", "source", "track", "wbr",
@@ -30,6 +41,14 @@ HTML_VOID_ELEMENTS = {
 
 class RetryableOutputValidationError(ValueError):
     """A model-output defect that may be corrected by one queue retry."""
+
+
+class ImagePolicyError(ValueError):
+    """A deterministic image bound violation with retained provenance."""
+
+    def __init__(self, message: str, provenance: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.task_telemetry = {"image_provenance": provenance}
 
 
 class _LayoutParser(HTMLParser):
@@ -321,24 +340,72 @@ def refusal_detected(text: str) -> bool:
     ))
 
 
-def prepare_image(task: dict[str, Any]) -> tuple[bytes, dict[str, int]]:
-    """Apply Chandra's packaged image preprocessing before inference."""
+def prepare_image(task: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
+    """Apply Chandra preprocessing with explicit source and input bounds."""
 
     from chandra.model.util import scale_to_fit
     from PIL import Image
 
-    with Image.open(task["image"]) as source:
+    image_path = Path(str(task["image"]))
+    encoded_source_bytes = image_path.stat().st_size
+    with Image.open(image_path) as source:
+        source_width, source_height = source.size
+        source_pixels = source_width * source_height
+        if source_pixels > CHANDRA_MAX_SOURCE_PIXELS:
+            raise ImagePolicyError(
+                "Chandra source image exceeds pixel limit: "
+                f"{source_pixels}>{CHANDRA_MAX_SOURCE_PIXELS}",
+                {
+                    "source_width": source_width,
+                    "source_height": source_height,
+                    "source_encoded_bytes": encoded_source_bytes,
+                    "source_decoded_pixels": source_pixels,
+                    "image_resized": False,
+                    "rejected_by_policy": True,
+                    "maximum_source_pixels": CHANDRA_MAX_SOURCE_PIXELS,
+                },
+            )
         source_image = source.convert("RGB")
         prepared_image = scale_to_fit(source_image)
+        prepared_pixels = prepared_image.width * prepared_image.height
+        scale = min(
+            1.0,
+            CHANDRA_MAX_INPUT_EDGE / max(prepared_image.width, 1),
+            CHANDRA_MAX_INPUT_EDGE / max(prepared_image.height, 1),
+            math.sqrt(CHANDRA_MAX_INPUT_PIXELS / max(prepared_pixels, 1)),
+        )
+        if scale < 1.0:
+            bounded_size = (
+                max(1, int(prepared_image.width * scale)),
+                max(1, int(prepared_image.height * scale)),
+            )
+            prepared_image = prepared_image.resize(
+                bounded_size, Image.Resampling.LANCZOS
+            )
         buffer = io.BytesIO()
         prepared_image.save(buffer, format="PNG")
+        image_bytes = buffer.getvalue()
         dimensions = {
-            "source_width": source_image.width,
-            "source_height": source_image.height,
+            "source_width": source_width,
+            "source_height": source_height,
+            "source_encoded_bytes": encoded_source_bytes,
+            "source_decoded_pixels": source_pixels,
             "input_width": prepared_image.width,
             "input_height": prepared_image.height,
+            "input_encoded_bytes": len(image_bytes),
+            "input_decoded_pixels": prepared_image.width * prepared_image.height,
+            "image_resized": (
+                (source_width, source_height)
+                != (prepared_image.width, prepared_image.height)
+            ),
+            "resize_policy": {
+                "preserve_aspect_ratio": True,
+                "maximum_source_pixels": CHANDRA_MAX_SOURCE_PIXELS,
+                "maximum_input_pixels": CHANDRA_MAX_INPUT_PIXELS,
+                "maximum_input_edge": CHANDRA_MAX_INPUT_EDGE,
+            },
         }
-    return buffer.getvalue(), dimensions
+    return image_bytes, dimensions
 
 
 def build_request(
@@ -369,11 +436,19 @@ def build_request(
     }
 
 
-def post_json(url: str, payload: dict[str, Any], timeout_seconds: float) -> dict[str, Any]:
+def post_json(
+    url: str,
+    payload: dict[str, Any],
+    timeout_seconds: float,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    headers = {"Content-Type": "application/json"}
+    if request_id:
+        headers["X-Request-Id"] = request_id
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     # Cluster-local vLLM traffic must never use login-node HTTP proxies.
@@ -410,6 +485,7 @@ def process_task(
     sender: Callable[[str, dict[str, Any], float], dict[str, Any]] = post_json,
     timeout_seconds: float = 900.0,
     max_attempts: int = MAX_ATTEMPTS,
+    request_id_prefix: str | None = None,
 ) -> dict[str, Any]:
     """Process one page with two bounded retries and retain every attempt."""
 
@@ -417,7 +493,9 @@ def process_task(
     prompt = load_packaged_ocr_layout_prompt()
     from chandra.output import parse_markdown
 
+    preprocessing_started = time.perf_counter()
     image_bytes, image_dimensions = prepare_image(task)
+    preprocessing_seconds = time.perf_counter() - preprocessing_started
     attempts: list[dict[str, Any]] = []
     started = time.perf_counter()
     final_text = ""
@@ -431,14 +509,26 @@ def process_task(
     for attempt_number in range(1, max_attempts + 1):
         attempt_started = time.perf_counter()
         request_started_epoch = int(time.time() * 1000) / 1000
+        request_id = (
+            f"{request_id_prefix}-request-{attempt_number}"
+            if request_id_prefix
+            else None
+        )
         payload = build_request(task, prompt, model_id, image_bytes)
         response: dict[str, Any] | None = None
+        inference_seconds = 0.0
+        validation_seconds = 0.0
+        validation_started: float | None = None
         try:
-            response = sender(
-                endpoint,
-                payload,
-                timeout_seconds,
-            )
+            inference_started = time.perf_counter()
+            if sender is post_json:
+                response = sender(
+                    endpoint, payload, timeout_seconds, request_id=request_id
+                )
+            else:
+                response = sender(endpoint, payload, timeout_seconds)
+            inference_seconds = time.perf_counter() - inference_started
+            validation_started = time.perf_counter()
             final_text = extract_response_text(response)
             finish_reason = response_finish_reason(response)
             if finish_reason not in {"stop", "eos_token"}:
@@ -474,12 +564,17 @@ def process_task(
                     ),
                 })
             repeated = repetition_detected(parsed_markdown)
+            validation_seconds = time.perf_counter() - validation_started
             attempts.append({
                 "attempt": attempt_number,
                 "status": "repetition" if repeated else "success",
                 "runtime_seconds": round(time.perf_counter() - attempt_started, 4),
                 "request_started_epoch": request_started_epoch,
                 "request_ended_epoch": int(time.time() * 1000) / 1000,
+                "request_id": request_id,
+                "response_id": response.get("id"),
+                "inference_seconds": round(inference_seconds, 4),
+                "validation_seconds": round(validation_seconds, 4),
                 "http_outcome": "success",
                 "payload_bytes": len(json.dumps(payload).encode("utf-8")),
                 "raw_response": response,
@@ -491,12 +586,20 @@ def process_task(
                 status = "success"
                 break
         except (OSError, ValueError, urllib.error.URLError) as error:
+            if inference_seconds == 0.0:
+                inference_seconds = time.perf_counter() - inference_started
+            elif validation_started is not None:
+                validation_seconds = time.perf_counter() - validation_started
             attempts.append({
                 "attempt": attempt_number,
                 "status": "request_failure",
                 "runtime_seconds": round(time.perf_counter() - attempt_started, 4),
                 "request_started_epoch": request_started_epoch,
                 "request_ended_epoch": int(time.time() * 1000) / 1000,
+                "request_id": request_id,
+                "response_id": response.get("id") if response else None,
+                "inference_seconds": round(inference_seconds, 4),
+                "validation_seconds": round(validation_seconds, 4),
                 "http_outcome": "failure",
                 "payload_bytes": len(json.dumps(payload).encode("utf-8")),
                 "error": f"{type(error).__name__}: {error}",
@@ -573,6 +676,16 @@ def process_task(
         "output_quality": "partial" if output_warnings else "complete",
         "output_warnings": output_warnings,
         "attempts": attempts,
+        "image_provenance": image_dimensions,
+        "preprocessing_seconds": round(preprocessing_seconds, 4),
+        "inference_seconds": round(sum(
+            float(attempt.get("inference_seconds", 0.0) or 0.0)
+            for attempt in attempts
+        ), 4),
+        "validation_seconds": round(sum(
+            float(attempt.get("validation_seconds", 0.0) or 0.0)
+            for attempt in attempts
+        ), 4),
         "retryable": retryable if status == "failed" else False,
         "runtime_seconds": round(time.perf_counter() - started, 4),
     }
