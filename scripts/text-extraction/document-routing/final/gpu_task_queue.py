@@ -3213,11 +3213,18 @@ class GpuTaskQueue:
                 "gpu_terminal": False,
             }
 
-        producer, _ = committed
+        producer, publication = committed
         terminals: list[dict[str, Any]] = []
+        task_manifests = {
+            str(manifest["task_id"]): manifest
+            for manifest in publication["task_manifests"]
+        }
 
         for task_id in producer["task_ids"]:
-            paths = self.paths_for_task_id(task_id)
+            manifest = task_manifests[task_id]
+            paths = self.task_paths(
+                int(manifest["document_index"]), task_id
+            )
 
             try:
                 terminal = read_json_object(paths.terminal_marker)

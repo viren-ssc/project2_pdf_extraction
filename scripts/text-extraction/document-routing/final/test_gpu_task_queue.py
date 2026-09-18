@@ -679,6 +679,11 @@ class GpuTaskQueueTests(unittest.TestCase):
             initial_status = queue.status(now_epoch=100)
             self.assertEqual(initial_status["task_count"], 3)
             self.assertEqual(initial_status["pending_tasks"], 1)
+            document_status = queue.document_status(1)
+            self.assertTrue(document_status["publication_committed"])
+            self.assertEqual(document_status["expected_gpu_tasks"], 3)
+            self.assertEqual(document_status["terminal_gpu_tasks"], 0)
+            self.assertFalse(document_status["gpu_terminal"])
 
             reconciled = queue.reconcile_orphaned_tasks(producer, now_epoch=100)
             self.assertGreaterEqual(reconciled, 2)
