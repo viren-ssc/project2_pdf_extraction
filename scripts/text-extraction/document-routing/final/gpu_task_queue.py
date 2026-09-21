@@ -55,6 +55,10 @@ class TaskProcessingError(RuntimeError):
         self.retryable = retryable
 
 
+class PublicationConsistencyError(ValueError):
+    """A producer and its document publication came from different updates."""
+
+
 def epoch_now() -> int:
     """Return the current whole-second Unix time."""
 
@@ -992,7 +996,7 @@ class GpuTaskQueue:
             or digest != producer["publication_digest"]
             or int(publication.get("task_count", -1)) != len(manifests)
         ):
-            raise ValueError(
+            raise PublicationConsistencyError(
                 f"Task publication does not match producer commit for document "
                 f"{document_index}"
             )
@@ -3204,7 +3208,18 @@ class GpuTaskQueue:
     def document_status(self, document_index: int) -> dict[str, Any]:
         """Return authoritative readiness inputs for one committed document."""
 
-        committed = self._read_committed_document_publication(document_index)
+        try:
+            committed = self._read_committed_document_publication(
+                document_index
+            )
+        except PublicationConsistencyError:
+            # Page publication replaces the document record before it updates
+            # the producer commit. A reader can briefly observe one version of
+            # each file even though both writes are individually atomic.
+            with self._locked_document_publication(document_index):
+                committed = self._read_committed_document_publication(
+                    document_index
+                )
 
         if committed is None:
             return {

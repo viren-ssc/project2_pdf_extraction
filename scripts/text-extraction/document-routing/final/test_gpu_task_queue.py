@@ -705,6 +705,34 @@ class GpuTaskQueueTests(unittest.TestCase):
             }
             self.assertEqual(len(claimed), 3)
 
+    def test_document_status_retries_cross_version_publication_read(self) -> None:
+        """A transient producer/publication mismatch waits for the writer."""
+
+        with test_directory() as temporary_folder:
+            queue, _, _ = self.make_queue(Path(temporary_folder))
+            committed = queue._read_committed_document_publication(1)
+            mismatch = QUEUE.PublicationConsistencyError(
+                "synthetic cross-version publication read"
+            )
+
+            with mock.patch.object(
+                queue,
+                "_read_committed_document_publication",
+                side_effect=[mismatch, committed],
+            ) as reader:
+                status = queue.document_status(1)
+
+            self.assertEqual(reader.call_count, 2)
+            self.assertTrue(status["publication_committed"])
+            self.assertFalse(status["gpu_terminal"])
+
+            with mock.patch.object(
+                queue,
+                "_read_committed_document_publication",
+                side_effect=[mismatch, mismatch],
+            ), self.assertRaises(QUEUE.PublicationConsistencyError):
+                queue.document_status(1)
+
     def test_success_and_failure_publication_are_serialized(self) -> None:
         """A concurrent failure cannot overwrite a committed producer."""
 
