@@ -38,7 +38,7 @@ from text_quality import clean_document, clean_page, load_config
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-2.2"
+PIPELINE_VERSION = "final-2.3"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 GRANITE_PROMPT_VERSION = "granite-grounded-1.0"
 CHANDRA_MODEL_ID = "datalab-to/chandra-ocr-2"
@@ -46,6 +46,13 @@ PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.1"
 PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.1"
 LEGACY_PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.0"
 LEGACY_PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.0"
+PICTURE_PLACEHOLDER_PATTERN = re.compile(
+    r"<!--\s*image\s*-->", re.IGNORECASE
+)
+PICTURE_ANCHOR_PATTERN = re.compile(
+    r"<!--\s*picture-anchor:(?P<identifier>page_\d+_picture_\d+)\s*-->",
+    re.IGNORECASE,
+)
 
 # Docling's picture classifier uses these labels for chart-like pictures.
 CHART_CLASSES = {
@@ -229,6 +236,7 @@ DOCUMENT_MARKDOWN_LABELS = {
         "extracted_table": "Extracted table",
         "charts_not_positioned": "Charts not positioned in document",
         "pictures_not_positioned": "Pictures not positioned in document",
+        "pictures_not_positioned_on_page": "Pictures not positioned inline",
     },
     "fr": {
         "final_title": "Résultat final de l’extraction PDF",
@@ -238,6 +246,7 @@ DOCUMENT_MARKDOWN_LABELS = {
         "extracted_table": "Tableau extrait",
         "charts_not_positioned": "Graphiques non positionnés dans le document",
         "pictures_not_positioned": "Images non positionnées dans le document",
+        "pictures_not_positioned_on_page": "Images non positionnées dans la page",
     },
 }
 
@@ -490,6 +499,7 @@ def validate_granite_task(
         "language_detection",
     }
     optional = {
+        "anchor_id",
         "classification_confidence",
         "model_id",
         "prompt_version",
@@ -516,6 +526,12 @@ def validate_granite_task(
 
     if type(task["picture_number"]) is not int or task["picture_number"] < 1:
         raise ValueError("Granite task picture_number must be a positive integer")
+
+    anchor_id = task.get("anchor_id")
+    if anchor_id is not None and anchor_id != picture_anchor_identifier(
+        task["page_number"], task["picture_number"]
+    ):
+        raise ValueError("Granite task anchor_id does not match its page and picture")
 
     if not isinstance(task["classification"], str):
         raise ValueError("Granite task classification must be text")
@@ -1769,6 +1785,105 @@ def docling_item_bounding_box(item: Any) -> dict[str, Any] | None:
     return result
 
 
+def docling_item_self_ref(item: Any) -> str | None:
+    """Return Docling's stable item reference when the version exposes it."""
+
+    value = getattr(item, "self_ref", None)
+    text = str(value or "").strip()
+    return text or None
+
+
+def docling_pictures_in_reading_order(
+    document: Any,
+) -> list[tuple[Any, int | None, bool]]:
+    """Return pictures in the same traversal order used by Docling export."""
+
+    pictures = list(document.pictures)
+    pictures_by_ref = {
+        reference: picture
+        for picture in pictures
+        if (reference := docling_item_self_ref(picture)) is not None
+    }
+    remaining_ids = {id(picture) for picture in pictures}
+    ordered: list[tuple[Any, int | None, bool]] = []
+    iterate_items = getattr(document, "iterate_items", None)
+
+    if callable(iterate_items):
+        try:
+            for reading_order_index, entry in enumerate(iterate_items()):
+                item = entry[0] if isinstance(entry, tuple) else entry
+                reference = docling_item_self_ref(item)
+                picture = pictures_by_ref.get(reference) if reference else None
+                if picture is None and id(item) in remaining_ids:
+                    picture = item
+                if picture is None or id(picture) not in remaining_ids:
+                    continue
+                remaining_ids.remove(id(picture))
+                ordered.append((picture, reading_order_index, True))
+        except (AttributeError, TypeError):
+            # A later page-level count check prevents fallback collection order
+            # from being treated as a verified Markdown position.
+            ordered = []
+            remaining_ids = {id(picture) for picture in pictures}
+
+    for picture in pictures:
+        if id(picture) in remaining_ids:
+            ordered.append((picture, None, False))
+
+    return ordered
+
+
+def picture_anchor_identifier(page_number: int, picture_number: int) -> str:
+    """Return the stable internal Markdown anchor for one Docling picture."""
+
+    return f"page_{page_number:03d}_picture_{picture_number:02d}"
+
+
+def anchor_page_picture_markdown(
+    page_markdown: str,
+    pictures: list[dict[str, Any]],
+) -> tuple[str, dict[str, Any]]:
+    """Replace verified page-local placeholders with identity-bearing anchors."""
+
+    matches = list(PICTURE_PLACEHOLDER_PATTERN.finditer(page_markdown))
+    order_verified = all(
+        picture.get("reading_order_index") is not None for picture in pictures
+    )
+    exact = len(matches) == len(pictures) and order_verified
+    status = "exact" if exact else "page_fallback"
+    reason = None
+    if not order_verified and pictures:
+        reason = "docling_reading_order_unavailable"
+    elif len(matches) != len(pictures):
+        reason = "page_placeholder_count_mismatch"
+
+    for picture in pictures:
+        picture["anchor_status"] = status
+        picture["anchor_fallback_reason"] = reason
+
+    if not exact:
+        return page_markdown, {
+            "status": status,
+            "placeholder_count": len(matches),
+            "picture_count": len(pictures),
+            "reason": reason,
+        }
+
+    output: list[str] = []
+    cursor = 0
+    for match, picture in zip(matches, pictures):
+        output.append(page_markdown[cursor:match.start()])
+        output.append(f"<!-- picture-anchor:{picture['anchor_id']} -->")
+        cursor = match.end()
+    output.append(page_markdown[cursor:])
+    return "".join(output), {
+        "status": status,
+        "placeholder_count": len(matches),
+        "picture_count": len(pictures),
+        "reason": reason,
+    }
+
+
 def clipped_box_coverage(
     boxes: list[dict[str, float]], page_width: float, page_height: float
 ) -> float:
@@ -2352,7 +2467,12 @@ def run_docling_extraction(
     picture_tasks: list[dict[str, Any]] = []
     asset_records: list[dict[str, Any]] = []
 
-    for global_index, picture in enumerate(document.pictures, start=1):
+    ordered_pictures = docling_pictures_in_reading_order(document)
+    for global_index, (
+        picture,
+        reading_order_index,
+        reading_order_verified,
+    ) in enumerate(ordered_pictures, start=1):
         page_number = docling_item_page_number(picture) or 1
         picture_counters[page_number] += 1
         page_picture_number = picture_counters[page_number]
@@ -2383,6 +2503,13 @@ def run_docling_extraction(
         picture_record: dict[str, Any] = {
             "global_picture_number": global_index,
             "page_picture_number": page_picture_number,
+            "anchor_id": picture_anchor_identifier(
+                page_number, page_picture_number
+            ),
+            "anchor_status": "pending",
+            "docling_self_ref": docling_item_self_ref(picture),
+            "reading_order_index": reading_order_index,
+            "reading_order_verified": reading_order_verified,
             "image_file": str(image_path) if image_saved else None,
             "image_error": image_error,
             "classification": classification,
@@ -2409,6 +2536,7 @@ def run_docling_extraction(
                     "source_run_folder": str(output_folder),
                     "page_number": page_number,
                     "picture_number": page_picture_number,
+                    "anchor_id": picture_record["anchor_id"],
                     "classification": classification["top_class"],
                     "classification_confidence": classification[
                         "top_confidence"
@@ -2509,6 +2637,10 @@ def run_docling_extraction(
         page_markdown_path = page_markdown_folder / f"page_{page_number:03d}.md"
         structured_page, page_markdown_method = export_docling_page_markdown(
             document, page_number, text
+        )
+        structured_page, picture_anchor_metadata = anchor_page_picture_markdown(
+            structured_page,
+            pictures,
         )
         page_markdown = (
             f"<!-- page-boundary:start:{page_number} -->\n"
@@ -2696,11 +2828,23 @@ def run_docling_extraction(
             if decision["selected_text_source"] == "native"
             else ""
         )
-        if selected_source_text.strip():
+        if selected_source_text.strip() and pictures:
+            # Plain native or Tesseract text has no picture identity. Keep the
+            # structured Docling page so its verified anchors are not lost.
+            source_reconciliation = {
+                "status": "docling_structure_preserved",
+                "method": "picture_anchor_guard",
+                "preserved_picture_count": len(pictures),
+                "requested_text_source": decision["selected_text_source"],
+            }
+            decision["selected_text_source"] = "docling_structure_preserved"
+            page_merge_status = "docling_structure_preserved"
+        elif selected_source_text.strip():
             temporary_page = {
                 "docling_markdown_file": str(page_markdown_path),
                 "tables": tables,
                 "pictures": pictures,
+                "picture_anchors": picture_anchor_metadata,
                 "routing_provenance": {
                     "page_width": page_width,
                     "page_height": page_height,
@@ -2868,6 +3012,7 @@ def run_docling_extraction(
                 },
                 "tables": tables,
                 "pictures": pictures,
+                "picture_anchors": picture_anchor_metadata,
                 "routes": routes,
                 "chandra_routing": decision,
             }
@@ -2923,7 +3068,7 @@ def run_docling_extraction(
     )
 
     manifest = {
-        "schema_version": "routing-manifest-2.0",
+        "schema_version": "routing-manifest-2.1",
         "pipeline_version": PIPELINE_VERSION,
         "source_pdf": str(pdf_path),
         "output_folder": str(output_folder),
@@ -2936,7 +3081,7 @@ def run_docling_extraction(
         "page_count": len(processed_page_numbers),
         "source_page_numbers": processed_page_numbers,
         "table_count": len(document.tables),
-        "picture_count": len(document.pictures),
+        "picture_count": len(ordered_pictures),
         "chart_task_count": sum(
             task["task_type"] == "chart" for task in picture_tasks
         ),
@@ -5018,6 +5163,10 @@ def build_training_markdown(
         rendered,
         flags=re.IGNORECASE,
     )
+    unresolved_picture_anchors = len(
+        PICTURE_ANCHOR_PATTERN.findall(rendered)
+    )
+    rendered = PICTURE_ANCHOR_PATTERN.sub("", rendered)
 
     chart_marker_pattern = re.compile(
         r"<!--\s*/?extracted-(?:chart|picture):[^>]*-->",
@@ -5050,7 +5199,7 @@ def build_training_markdown(
         "form_blocks_simplified": form_blocks_simplified,
         "action_buttons_discarded": action_buttons_discarded,
         "unresolved_image_placeholders_discarded": (
-            unresolved_images_discarded
+            unresolved_images_discarded + unresolved_picture_anchors
         ),
         "internal_comments_discarded": internal_comments_discarded,
         "html_tables_preserved": True,
@@ -6043,107 +6192,126 @@ def place_chart_results_in_document(
     output_folder: Path,
     document_language: str,
 ) -> tuple[str, dict[str, Any]]:
-    """
-    Replace Docling image placeholders with Granite picture results.
-
-    Docling places ``<!-- image -->`` markers in Markdown at picture locations.
-    Pictures are mapped to those markers in their original document order. A
-    successful chart receives its extracted CSV and summary in place, while a
-    successful photograph receives its grounded summary. Crops are used only
-    for Granite inference and are not embedded in Markdown. Placeholders for
-    explicitly excluded logos and icons are removed. Informative pictures with
-    failed processing and unsupported picture types keep their placeholders.
-    Results that cannot be matched safely are appended as explicit fallbacks
-    instead of being lost.
-    """
+    """Place each Granite result at its identity-bearing page anchor."""
 
     document_language = normalized_output_language(document_language)
     document_labels = DOCUMENT_MARKDOWN_LABELS[document_language]
-    picture_entries: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    picture_entries: list[tuple[int, int, dict[str, Any], dict[str, Any]]] = []
 
     for page in document_result.get("pages", []):
         for picture in page.get("pictures", []):
-            global_number = int(
-                picture.get("global_picture_number")
-                or len(picture_entries) + 1
-            )
-            picture_entries.append((global_number, page, picture))
+            picture_entries.append((
+                int(page.get("page_number", 1)),
+                int(picture.get("page_picture_number", 1)),
+                page,
+                picture,
+            ))
 
-    picture_entries.sort(key=lambda entry: entry[0])
-    placeholder_pattern = re.compile(r"<!--\s*image\s*-->", re.IGNORECASE)
-    matches = list(placeholder_pattern.finditer(document_markdown))
-    output_parts: list[str] = []
-    cursor = 0
+    picture_entries.sort(key=lambda entry: (entry[0], entry[1]))
+    generic_placeholders = list(
+        PICTURE_PLACEHOLDER_PATTERN.finditer(document_markdown)
+    )
+    anchor_matches = list(PICTURE_ANCHOR_PATTERN.finditer(document_markdown))
+    rendered = document_markdown
     inline_picture_types: dict[str, str] = {}
+    fallback_blocks_by_page: dict[int, list[str]] = defaultdict(list)
+    fallback_types: list[str] = []
+    placement_records: list[dict[str, Any]] = []
     ignored_picture_placeholders_removed = 0
     informative_picture_placeholders_preserved = 0
     unsupported_picture_placeholders_preserved = 0
+    found_anchor_ids = {
+        match.group("identifier").lower() for match in anchor_matches
+    }
 
-    for placeholder_index, match in enumerate(matches):
-        output_parts.append(document_markdown[cursor:match.start()])
-
-        if placeholder_index >= len(picture_entries):
-            output_parts.append(match.group(0))
-            cursor = match.end()
-            continue
-
-        _, page, picture = picture_entries[placeholder_index]
+    for page_number, _, page, picture in picture_entries:
+        identifier = str(
+            picture.get("anchor_id") or chart_identifier(page, picture)
+        ).lower()
+        marker_pattern = re.compile(
+            rf"<!--\s*picture-anchor:{re.escape(identifier)}\s*-->",
+            re.IGNORECASE,
+        )
+        anchor_occurrences = len(marker_pattern.findall(rendered))
+        has_exact_anchor = (
+            picture.get("anchor_status") == "exact"
+            and anchor_occurrences == 1
+        )
+        task_type = granite_task_type_for_picture(picture)
         chart_block = inline_granite_picture_markdown(
             page, picture, output_folder
         )
 
-        if chart_block:
-            output_parts.append(chart_block)
-            identifier = chart_identifier(page, picture)
+        if chart_block and has_exact_anchor:
+            rendered = marker_pattern.sub(
+                lambda _: chart_block, rendered, count=1
+            )
             inline_picture_types[identifier] = str(
                 (picture.get("granite_result") or {}).get("task_type")
                 or "chart"
             )
-        elif granite_task_type_for_picture(picture):
-            output_parts.append(match.group(0))
-            informative_picture_placeholders_preserved += 1
-        elif picture_is_explicitly_excluded(picture):
-            # Consume decorative placeholders while retaining their
-            # classification records in the routing manifest.
-            ignored_picture_placeholders_removed += 1
-        else:
-            output_parts.append(match.group(0))
-            unsupported_picture_placeholders_preserved += 1
-
-        cursor = match.end()
-
-    output_parts.append(document_markdown[cursor:])
-    rendered = "".join(output_parts).strip()
-    fallback_blocks: list[str] = []
-    fallback_types: list[str] = []
-
-    for _, page, picture in picture_entries:
-        chart_block = inline_granite_picture_markdown(
-            page, picture, output_folder
-        )
-
-        if not chart_block:
-            continue
-
-        identifier = chart_identifier(page, picture)
-
-        if identifier not in inline_picture_types:
-            fallback_blocks.append(chart_block)
-            fallback_types.append(
-                str(
-                    (picture.get("granite_result") or {}).get("task_type")
-                    or "chart"
-                )
+            outcome = "exact"
+        elif chart_block:
+            fallback_blocks_by_page[page_number].append(chart_block)
+            fallback_type = str(
+                (picture.get("granite_result") or {}).get("task_type")
+                or "chart"
             )
+            fallback_types.append(fallback_type)
+            if anchor_occurrences:
+                rendered = marker_pattern.sub("", rendered)
+            outcome = "page_fallback"
+        elif task_type:
+            if anchor_occurrences:
+                rendered = marker_pattern.sub("<!-- image -->", rendered)
+            informative_picture_placeholders_preserved += 1
+            outcome = "informative_placeholder_preserved"
+        elif picture_is_explicitly_excluded(picture):
+            if anchor_occurrences:
+                rendered = marker_pattern.sub("", rendered)
+            ignored_picture_placeholders_removed += 1
+            outcome = "excluded"
+        else:
+            if anchor_occurrences:
+                rendered = marker_pattern.sub("<!-- image -->", rendered)
+            unsupported_picture_placeholders_preserved += 1
+            outcome = "unsupported_placeholder_preserved"
 
-    if fallback_blocks:
-        rendered = "\n\n".join(
-            [
-                rendered,
-                f"## {document_labels['pictures_not_positioned']}",
-                *fallback_blocks,
-            ]
+        placement_records.append({
+            "anchor_id": identifier,
+            "page_number": page_number,
+            "picture_number": int(picture.get("page_picture_number", 1)),
+            "task_type": task_type,
+            "status": outcome,
+            "anchor_status": picture.get("anchor_status", "page_fallback"),
+            "fallback_reason": picture.get("anchor_fallback_reason"),
+        })
+
+    page_fallbacks_inserted = 0
+    document_fallbacks: list[str] = []
+    for page_number, blocks in sorted(fallback_blocks_by_page.items()):
+        heading = (
+            f"## {document_labels['pictures_not_positioned_on_page']} "
+            f"- page {page_number}"
         )
+        fallback_section = "\n\n".join([heading, *blocks])
+        end_marker = f"<!-- page-boundary:end:{page_number} -->"
+        if end_marker in rendered:
+            rendered = rendered.replace(
+                end_marker,
+                f"{fallback_section}\n\n{end_marker}",
+                1,
+            )
+            page_fallbacks_inserted += len(blocks)
+        else:
+            document_fallbacks.extend(blocks)
+
+    if document_fallbacks:
+        rendered = "\n\n".join([
+            rendered.strip(),
+            f"## {document_labels['pictures_not_positioned']}",
+            *document_fallbacks,
+        ])
 
     inline_type_counts = Counter(inline_picture_types.values())
     fallback_type_counts = Counter(fallback_types)
@@ -6156,8 +6324,14 @@ def place_chart_results_in_document(
     )
     successful_map_count = inline_type_counts["map"] + fallback_type_counts["map"]
     metadata = {
-        "placement_method": "docling_image_placeholder_order",
-        "image_placeholders_found": len(matches),
+        "placement_method": "stable_page_picture_anchor",
+        "picture_placement_status": (
+            "exact" if not fallback_types else "partial"
+        ),
+        "image_placeholders_found": (
+            len(generic_placeholders) + len(anchor_matches)
+        ),
+        "stable_picture_anchors_found": len(anchor_matches),
         "pictures_in_manifest": len(picture_entries),
         "charts_available": successful_chart_count,
         "charts_inserted_inline": inline_type_counts["chart"],
@@ -6170,6 +6344,9 @@ def place_chart_results_in_document(
         "maps_available": successful_map_count,
         "maps_inserted_inline": inline_type_counts["map"],
         "maps_appended_as_fallback": fallback_type_counts["map"],
+        "page_fallbacks_inserted": page_fallbacks_inserted,
+        "document_fallbacks_inserted": len(document_fallbacks),
+        "placement_records": placement_records,
         "ignored_picture_placeholders_removed": (
             ignored_picture_placeholders_removed
         ),
@@ -6184,11 +6361,11 @@ def place_chart_results_in_document(
             + unsupported_picture_placeholders_preserved
         ),
         "unmatched_image_placeholders": max(
-            len(matches) - len(picture_entries),
+            len(generic_placeholders) - len(picture_entries),
             0,
         ),
         "pictures_without_placeholder": max(
-            len(picture_entries) - len(matches),
+            len(picture_entries) - len(found_anchor_ids),
             0,
         ),
     }
@@ -6281,6 +6458,57 @@ def remove_markdown_table_blocks(markdown: str) -> str:
     return "\n".join(lines)
 
 
+def locate_chandra_text_blocks(
+    lines: list[str], blocks: list[dict[str, Any]]
+) -> dict[int, int]:
+    """Locate Chandra layout blocks in parsed Markdown in reading order."""
+
+    located: dict[int, int] = {}
+    search_start = 0
+    for block_index, block in enumerate(blocks):
+        candidates = [
+            part.strip()
+            for part in str(block.get("text") or "").splitlines()
+            if len(markdown_anchor_text(part)) >= 6
+        ]
+        found = None
+        for candidate in candidates[:4]:
+            for line_index in range(search_start, len(lines)):
+                if anchor_line_matches(lines[line_index], candidate):
+                    found = line_index
+                    break
+            if found is not None:
+                break
+        if found is not None:
+            located[block_index] = found
+            search_start = found + 1
+    return located
+
+
+def chandra_authoritative_insertion_index(
+    block_index: int,
+    located_blocks: dict[int, int],
+    line_count: int,
+) -> int | None:
+    """Place an authoritative block between neighboring Chandra text blocks."""
+
+    following = [
+        line_index
+        for index, line_index in located_blocks.items()
+        if index > block_index
+    ]
+    if following:
+        return min(following)
+    preceding = [
+        line_index
+        for index, line_index in located_blocks.items()
+        if index < block_index
+    ]
+    if preceding:
+        return min(max(preceding) + 1, line_count)
+    return None
+
+
 def reconcile_chandra_page_blocks(
     page: dict[str, Any],
     result: dict[str, Any],
@@ -6320,6 +6548,13 @@ def reconcile_chandra_page_blocks(
             "source": str(csv_path),
         })
     for picture in page.get("pictures", []):
+        anchor_id = str(
+            picture.get("anchor_id")
+            or picture_anchor_identifier(
+                int(page.get("page_number", 1)),
+                int(picture.get("page_picture_number", 1)),
+            )
+        )
         authoritative.append({
             "kind": (
                 "granite_picture"
@@ -6331,8 +6566,9 @@ def reconcile_chandra_page_blocks(
             "bounding_box": normalized_page_box(
                 picture.get("bounding_box"), page_width, page_height
             ),
-            "content": "<!-- image -->",
+            "content": f"<!-- picture-anchor:{anchor_id} -->",
             "source": picture.get("image_file"),
+            "picture": picture,
         })
 
     chandra_blocks = result.get("layout_blocks") or []
@@ -6369,21 +6605,50 @@ def reconcile_chandra_page_blocks(
             _, candidate_index, candidate = best_match
             matched_chandra_indices.add(candidate_index)
             block["matched_chandra_block"] = candidate.get("block_number")
+            block["matched_chandra_index"] = candidate_index
 
     lines = chandra_markdown.splitlines()
+    located_chandra_blocks = locate_chandra_text_blocks(lines, chandra_blocks)
     for block in sorted(
         authoritative,
         key=lambda item: (
-            (item["bounding_box"] or [0.0, 1.0])[1],
+            item.get("matched_chandra_index", len(chandra_blocks)),
             (item["bounding_box"] or [0.0])[0],
         ),
         reverse=True,
     ):
-        if block["bounding_box"]:
-            insertion = round(block["bounding_box"][1] * len(lines))
-            insertion = max(0, min(insertion, len(lines)))
-        else:
+        matched_index = block.get("matched_chandra_index")
+        insertion = (
+            chandra_authoritative_insertion_index(
+                matched_index,
+                located_chandra_blocks,
+                len(lines),
+            )
+            if matched_index is not None
+            else None
+        )
+        picture = block.get("picture")
+        if picture is not None and insertion is None:
+            picture["anchor_status"] = "page_fallback"
+            picture["anchor_fallback_reason"] = (
+                "chandra_text_neighbors_unavailable"
+                if matched_index is not None
+                else "chandra_picture_block_unmatched"
+            )
+            page.setdefault("picture_anchors", {})["status"] = "page_fallback"
+            page["picture_anchors"]["reason"] = picture[
+                "anchor_fallback_reason"
+            ]
+            block["placement"] = "page_fallback"
+            continue
+        if insertion is None:
             insertion = len(lines)
+            block["placement"] = "page_fallback"
+        else:
+            block["placement"] = "exact"
+            if picture is not None:
+                picture["anchor_status"] = "exact"
+                picture["anchor_fallback_reason"] = None
         lines[insertion:insertion] = ["", str(block["content"]), ""]
 
     unmatched_chandra = [
@@ -6402,15 +6667,24 @@ def reconcile_chandra_page_blocks(
         for block in authoritative
     ):
         partial_reasons.append("authoritative_block_unmatched")
+    if any(
+        block.get("placement") == "page_fallback"
+        for block in authoritative
+    ):
+        partial_reasons.append("authoritative_block_position_unresolved")
     metadata = {
         "status": "merge_partial" if partial_reasons else "merged",
-        "method": "page_bbox_overlap_and_vertical_order",
+        "method": "page_bbox_overlap_and_chandra_text_neighbors",
         "authoritative_block_count": len(authoritative),
         "matched_chandra_block_count": len(matched_chandra_indices),
         "unmatched_chandra_blocks_retained": unmatched_chandra,
         "partial_reasons": partial_reasons,
         "authoritative_blocks": [
-            {key: value for key, value in block.items() if key != "content"}
+            {
+                key: value
+                for key, value in block.items()
+                if key not in {"content", "picture"}
+            }
             for block in authoritative
         ],
     }
@@ -6754,7 +7028,7 @@ def run_finalize(args: argparse.Namespace) -> None:
 
     document_result = {
         **manifest,
-        "result_schema_version": "final-result-2.0",
+        "result_schema_version": "final-result-2.1",
         "completed_chart_count": completed_charts,
         "completed_photograph_count": completed_photographs,
         "completed_map_count": completed_maps,
@@ -6794,6 +7068,9 @@ def run_finalize(args: argparse.Namespace) -> None:
     )
     chart_placement["decorative_labels_removed"] = decorative_labels_removed
     document_result["chart_placement"] = chart_placement
+    document_result["picture_placement_status"] = chart_placement[
+        "picture_placement_status"
+    ]
 
     write_text_secure(
         output_folder / "document_with_inline_charts.md",
@@ -6986,6 +7263,15 @@ def run_finalize(args: argparse.Namespace) -> None:
         ],
         "maps_inserted_inline": chart_placement["maps_inserted_inline"],
         "map_inline_fallbacks": chart_placement["maps_appended_as_fallback"],
+        "picture_placement_status": chart_placement[
+            "picture_placement_status"
+        ],
+        "picture_page_fallbacks": chart_placement[
+            "page_fallbacks_inserted"
+        ],
+        "picture_document_fallbacks": chart_placement[
+            "document_fallbacks_inserted"
+        ],
         "image_placeholders_found": chart_placement[
             "image_placeholders_found"
         ],

@@ -1,6 +1,6 @@
 # Project 2: PDF Text Extraction and Document Routing Pipeline
 
-## CPU-first OCR routing in final-2.2
+## CPU-first OCR routing in final-2.3
 
 The active routing cascade is page-local. Valid native text is retained,
 ordinary printed scans receive a 300 DPI Tesseract TSV probe, and Chandra is
@@ -136,7 +136,7 @@ for 8,000,000 PDFs.
 Its current version is:
 
 ```text
-final-2.2
+final-2.3
 ```
 
 ---
@@ -1421,7 +1421,12 @@ the safe replacement surface for enabled Chandra results. The original
 Progressive deterministic renderings used during finalization. The first adds
 successful picture-task chart data and photograph descriptions to the HTML-table
 document. The second also places structured forms and is the document body used
-by `combined_result.md`.
+by `combined_result.md`. New extractions give every Docling picture a stable,
+page-scoped anchor based on Docling reading order. Granite results replace only
+the anchor with the same picture identifier, so a missing crop, failed result,
+logo, or unsupported picture cannot shift later summaries. If an exact inline
+anchor cannot be verified, the summary is retained in an explicit fallback
+section at the end of its source page.
 
 ### `combined_result.md`
 
@@ -1440,6 +1445,11 @@ preserves HTML tables, chart data and summaries, normal document content, and
 useful widget values and states. It removes internal placement comments,
 unresolved image placeholders, structured debug data, password values, and
 known mechanical controls such as Submit, Reset, and Print.
+
+Picture placement quality is reported separately as `picture_placement_status`
+in `document_result.json` and `run_summary.json`. `exact` means every successful
+vision summary used its identity-bearing inline anchor. `partial` means at least
+one successful summary used the source-page fallback.
 
 This cleanup is a deterministic in-memory text pass. It does not run another
 model or parse the PDF again. Raw `document.md`, `document.json`, widget data,
@@ -1565,7 +1575,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-2.2"
+PIPELINE_VERSION = "final-2.3"
 ```
 
 ---

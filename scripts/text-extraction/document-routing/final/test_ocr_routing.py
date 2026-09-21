@@ -859,35 +859,58 @@ class OcrRoutingTests(unittest.TestCase):
 
     def test_block_reconciliation_retains_picture_anchor_and_chandra_text(self) -> None:
         page = {
+            "page_number": 1,
             "routing_provenance": {"page_width": 100, "page_height": 100},
             "tables": [],
             "pictures": [{
                 "granite_task_type": "chart",
+                "page_picture_number": 1,
+                "anchor_id": "page_001_picture_01",
+                "anchor_status": "exact",
                 "bounding_box": {"left": 10, "top": 20, "right": 90, "bottom": 60},
                 "image_file": "chart.png",
             }],
         }
         result = {
-            "parsed_markdown": "Chandra prose remains.",
-            "layout_blocks": [{
-                "block_number": 1,
-                "label": "Picture",
-                "bounding_box": [0.1, 0.2, 0.9, 0.6],
-            }],
+            "parsed_markdown": "Introductory text.\n\nChandra prose remains.",
+            "layout_blocks": [
+                {
+                    "block_number": 1,
+                    "label": "Text",
+                    "bounding_box": [0.1, 0.0, 0.9, 0.15],
+                    "text": "Introductory text.",
+                },
+                {
+                    "block_number": 2,
+                    "label": "Picture",
+                    "bounding_box": [0.1, 0.2, 0.9, 0.6],
+                    "text": "",
+                },
+                {
+                    "block_number": 3,
+                    "label": "Text",
+                    "bounding_box": [0.1, 0.7, 0.9, 0.9],
+                    "text": "Chandra prose remains.",
+                },
+            ],
         }
         markdown, metadata = PIPELINE.reconcile_chandra_page_blocks(
             page, result
         )
         self.assertIn("Chandra prose remains.", markdown)
-        self.assertIn("<!-- image -->", markdown)
+        self.assertIn("<!-- picture-anchor:page_001_picture_01 -->", markdown)
         self.assertEqual(metadata["status"], "merged")
         self.assertEqual(metadata["matched_chandra_block_count"], 1)
 
     def test_block_reconciliation_converts_docling_bottomleft_box(self) -> None:
         page = {
+            "page_number": 1,
             "routing_provenance": {"page_width": 100, "page_height": 100},
             "tables": [],
             "pictures": [{
+                "page_picture_number": 1,
+                "anchor_id": "page_001_picture_01",
+                "anchor_status": "exact",
                 "bounding_box": {
                     "left": 10,
                     "top": 80,
@@ -900,18 +923,36 @@ class OcrRoutingTests(unittest.TestCase):
         }
         result = {
             "parsed_markdown": "Top text.\n\nBottom text.",
-            "layout_blocks": [{
-                "block_number": 1,
-                "label": "Picture",
-                "bounding_box": [0.1, 0.2, 0.9, 0.6],
-            }],
+            "layout_blocks": [
+                {
+                    "block_number": 1,
+                    "label": "Text",
+                    "bounding_box": [0.1, 0.0, 0.9, 0.1],
+                    "text": "Top text.",
+                },
+                {
+                    "block_number": 2,
+                    "label": "Picture",
+                    "bounding_box": [0.1, 0.2, 0.9, 0.6],
+                    "text": "",
+                },
+                {
+                    "block_number": 3,
+                    "label": "Text",
+                    "bounding_box": [0.1, 0.7, 0.9, 0.9],
+                    "text": "Bottom text.",
+                },
+            ],
         }
 
         markdown, metadata = PIPELINE.reconcile_chandra_page_blocks(page, result)
 
         self.assertEqual(metadata["status"], "merged")
         self.assertEqual(metadata["matched_chandra_block_count"], 1)
-        self.assertLess(markdown.index("<!-- image -->"), markdown.index("Bottom text."))
+        self.assertLess(
+            markdown.index("<!-- picture-anchor:page_001_picture_01 -->"),
+            markdown.index("Bottom text."),
+        )
 
     def test_block_reconciliation_marks_zero_overlap_partial(self) -> None:
         page = {

@@ -192,8 +192,8 @@ def prepare_fallback(pdf_path: Path, run_folder: Path, document_id: str) -> dict
             })
 
     manifest = {
-        "schema_version": "routing-manifest-2.0",
-        "pipeline_version": "final-2.2",
+        "schema_version": "routing-manifest-2.1",
+        "pipeline_version": "final-2.3",
         "source_pdf": str(run_folder / "source.pdf"),
         "source_pdf_copy": "source.pdf",
         "output_folder": str(run_folder),
@@ -221,7 +221,7 @@ def prepare_fallback(pdf_path: Path, run_folder: Path, document_id: str) -> dict
     write_json(run_folder / "document.json", {"document_id": document_id, "pages": pages})
     write_json(assets / "manifest.json", {
         "schema_version": "asset-manifest-1.0",
-        "pipeline_version": "final-2.2",
+        "pipeline_version": "final-2.3",
         "assets": asset_records,
     })
     (run_folder / "document.md").write_text(placeholder_markdown, encoding="utf-8")

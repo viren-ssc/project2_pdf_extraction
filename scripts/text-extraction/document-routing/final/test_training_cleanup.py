@@ -496,6 +496,8 @@ class TrainingCleanupTests(unittest.TestCase):
             "pictures": [{
                 "global_picture_number": 1,
                 "page_picture_number": 1,
+                "anchor_id": "page_001_picture_01",
+                "anchor_status": "exact",
                 "classification": {"top_class": "photograph"},
                 "granite_result": {
                     "status": "success",
@@ -506,18 +508,172 @@ class TrainingCleanupTests(unittest.TestCase):
             }],
         }
 
-        with tempfile.TemporaryDirectory() as temporary_folder:
-            rendered, metadata = PIPELINE.place_chart_results_in_document(
-                "Before\n\n<!-- image -->\n\nAfter",
-                {"pages": [page]},
-                Path(temporary_folder),
-                "en",
-            )
+        rendered, metadata = PIPELINE.place_chart_results_in_document(
+            (
+                "<!-- page-boundary:start:1 -->\nBefore\n\n"
+                "<!-- picture-anchor:page_001_picture_01 -->\n\nAfter\n"
+                "<!-- page-boundary:end:1 -->"
+            ),
+            {"pages": [page]},
+            Path("."),
+            "en",
+        )
 
         self.assertIn("A research vessel is visible at sea.", rendered)
         self.assertNotIn("<!-- image -->", rendered)
         self.assertEqual(metadata["photographs_inserted_inline"], 1)
         self.assertEqual(metadata["charts_inserted_inline"], 0)
+
+    def test_page_picture_anchors_are_created_only_for_verified_order(self) -> None:
+        pictures = [
+            {"anchor_id": "page_001_picture_01", "reading_order_index": 4},
+            {"anchor_id": "page_001_picture_02", "reading_order_index": 9},
+        ]
+        markdown, metadata = PIPELINE.anchor_page_picture_markdown(
+            "Before\n<!-- image -->\nMiddle\n<!-- image -->\nAfter",
+            pictures,
+        )
+
+        self.assertEqual(metadata["status"], "exact")
+        self.assertIn("picture-anchor:page_001_picture_01", markdown)
+        self.assertIn("picture-anchor:page_001_picture_02", markdown)
+        self.assertNotIn("<!-- image -->", markdown)
+
+    def test_docling_picture_collection_is_reordered_for_markdown(self) -> None:
+        class Item:
+            def __init__(self, reference: str) -> None:
+                self.self_ref = reference
+
+        first = Item("#/pictures/0")
+        second = Item("#/pictures/1")
+        text = Item("#/texts/0")
+
+        class Document:
+            pictures = [second, first]
+
+            @staticmethod
+            def iterate_items():
+                return iter([(text, 0), (first, 0), (second, 0)])
+
+        ordered = PIPELINE.docling_pictures_in_reading_order(Document())
+
+        self.assertEqual([item for item, _, _ in ordered], [first, second])
+        self.assertEqual([index for _, index, _ in ordered], [1, 2])
+        self.assertTrue(all(verified for _, _, verified in ordered))
+
+    def test_placeholder_mismatch_uses_page_fallback_without_guessing(self) -> None:
+        pictures = [
+            {"anchor_id": "page_001_picture_01", "reading_order_index": 4},
+            {"anchor_id": "page_001_picture_02", "reading_order_index": 9},
+        ]
+        markdown, metadata = PIPELINE.anchor_page_picture_markdown(
+            "Before\n<!-- image -->\nAfter",
+            pictures,
+        )
+
+        self.assertEqual(metadata["status"], "page_fallback")
+        self.assertEqual(
+            metadata["reason"], "page_placeholder_count_mismatch"
+        )
+        self.assertNotIn("picture-anchor:", markdown)
+        self.assertTrue(all(
+            picture["anchor_status"] == "page_fallback"
+            for picture in pictures
+        ))
+
+    def test_unanchored_summary_falls_back_inside_its_page(self) -> None:
+        page = {
+            "page_number": 2,
+            "detected_language": {"language": "en"},
+            "pictures": [{
+                "page_picture_number": 1,
+                "anchor_id": "page_002_picture_01",
+                "anchor_status": "page_fallback",
+                "anchor_fallback_reason": "page_placeholder_count_mismatch",
+                "classification": {"top_class": "map"},
+                "granite_result": {
+                    "status": "success",
+                    "task_type": "map",
+                    "output_language": "en",
+                    "picture_summary": "A map of the protected shoreline.",
+                },
+            }],
+        }
+        markdown = (
+            "<!-- page-boundary:start:1 -->\nFirst page\n"
+            "<!-- page-boundary:end:1 -->\n"
+            "<!-- page-boundary:start:2 -->\nSecond page\n"
+            "<!-- page-boundary:end:2 -->\n"
+            "<!-- page-boundary:start:3 -->\nThird page\n"
+            "<!-- page-boundary:end:3 -->"
+        )
+
+        rendered, metadata = PIPELINE.place_chart_results_in_document(
+            markdown, {"pages": [page]}, Path("."), "en"
+        )
+
+        page_two_start = rendered.index("<!-- page-boundary:start:2 -->")
+        summary_index = rendered.index("A map of the protected shoreline.")
+        page_two_end = rendered.index("<!-- page-boundary:end:2 -->")
+        self.assertLess(page_two_start, summary_index)
+        self.assertLess(summary_index, page_two_end)
+        self.assertEqual(metadata["maps_appended_as_fallback"], 1)
+        self.assertEqual(metadata["document_fallbacks_inserted"], 0)
+
+    def test_picture_summaries_follow_identity_not_manifest_order(self) -> None:
+        page = {
+            "page_number": 1,
+            "detected_language": {"language": "en"},
+            "pictures": [
+                {
+                    "page_picture_number": 1,
+                    "anchor_id": "page_001_picture_01",
+                    "anchor_status": "exact",
+                    "classification": {"top_class": "photograph"},
+                    "granite_result": {
+                        "status": "success",
+                        "task_type": "photograph",
+                        "output_language": "en",
+                        "picture_summary": "Photograph summary one.",
+                    },
+                },
+                {
+                    "page_picture_number": 2,
+                    "anchor_id": "page_001_picture_02",
+                    "anchor_status": "exact",
+                    "classification": {"top_class": "map"},
+                    "granite_result": {
+                        "status": "success",
+                        "task_type": "map",
+                        "output_language": "en",
+                        "picture_summary": "Map summary two.",
+                    },
+                },
+            ],
+        }
+        markdown = (
+            "Map context\n<!-- picture-anchor:page_001_picture_02 -->\n"
+            "Photograph context\n<!-- picture-anchor:page_001_picture_01 -->"
+        )
+
+        rendered, metadata = PIPELINE.place_chart_results_in_document(
+            markdown, {"pages": [page]}, Path("."), "en"
+        )
+
+        self.assertLess(
+            rendered.index("Map summary two."),
+            rendered.index("Photograph context"),
+        )
+        self.assertGreater(
+            rendered.index("Photograph summary one."),
+            rendered.index("Photograph context"),
+        )
+        self.assertEqual(metadata["photographs_inserted_inline"], 1)
+        self.assertEqual(metadata["maps_inserted_inline"], 1)
+        training_markdown, _ = PIPELINE.build_training_markdown(rendered)
+        self.assertIn("Map summary two.", training_markdown)
+        self.assertIn("Photograph summary one.", training_markdown)
+        self.assertNotIn("picture-anchor:", training_markdown)
 
     def test_finalize_writes_all_required_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_folder:
@@ -767,6 +923,9 @@ class TrainingCleanupTests(unittest.TestCase):
                 "pictures": [
                     {
                         "global_picture_number": 1,
+                        "page_picture_number": 1,
+                        "anchor_id": "page_001_picture_01",
+                        "anchor_status": "exact",
                         "classification": {
                             "top_class": "logo",
                             "is_excluded": True,
@@ -774,10 +933,16 @@ class TrainingCleanupTests(unittest.TestCase):
                     },
                     {
                         "global_picture_number": 2,
+                        "page_picture_number": 2,
+                        "anchor_id": "page_001_picture_02",
+                        "anchor_status": "exact",
                         "classification": {"top_class": "map"},
                     },
                     {
                         "global_picture_number": 3,
+                        "page_picture_number": 3,
+                        "anchor_id": "page_001_picture_03",
+                        "anchor_status": "exact",
                         "classification": {
                             "top_class": "bar_chart",
                             "is_chart": True,
@@ -786,7 +951,11 @@ class TrainingCleanupTests(unittest.TestCase):
                 ],
             }],
         }
-        markdown = "\n".join(["<!-- image -->"] * 3)
+        markdown = "\n".join([
+            "<!-- picture-anchor:page_001_picture_01 -->",
+            "<!-- picture-anchor:page_001_picture_02 -->",
+            "<!-- picture-anchor:page_001_picture_03 -->",
+        ])
 
         rendered, metadata = PIPELINE.place_chart_results_in_document(
             markdown,

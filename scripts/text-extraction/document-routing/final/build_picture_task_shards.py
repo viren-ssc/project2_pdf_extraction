@@ -98,6 +98,7 @@ def read_tasks(
                 "language_detection",
             }
             optional = {
+                "anchor_id",
                 "classification_confidence",
                 "output_language",
             }
