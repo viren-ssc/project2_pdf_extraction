@@ -58,6 +58,18 @@ CHANDRA_MAX_INPUT_PIXELS="${CHANDRA_MAX_INPUT_PIXELS:-6291456}"
 CHANDRA_MAX_INPUT_EDGE="${CHANDRA_MAX_INPUT_EDGE:-4096}"
 rebalancer="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/dynamic_gpu_rebalancer.py"
 queue_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/gpu_task_queue.py"
+recovery_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/resume_streaming_experiment.py"
+recovery_submitter="$PROJECT_ROOT/slurm/scale-experiment/submit_resumed_coordinator.sh"
+
+if [[ -n "${RECOVERY_PLAN:-}" ]]; then
+    [[ "$(sha256sum "$RECOVERY_PLAN" | awk '{print $1}')" == \
+        "${RECOVERY_PLAN_SHA256:-}" ]] || {
+        echo "Recovery plan hash differs" >&2
+        exit 2
+    }
+    timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS:-60}s" \
+        python3 "$recovery_tool" verify --plan "$RECOVERY_PLAN" > /dev/null
+fi
 
 handle_signal() {
     local status="$1"
@@ -396,7 +408,9 @@ cancel_known_phase_jobs() {
     [[ -f "$job_file" ]] || return 1
     # Fence the coordinator first so it cannot submit retries while the
     # controller is canceling the phase's recorded worker allocations.
-    coordinator="$(awk -F '\t' '$1 == "coordinator" && $3 ~ /^[0-9]+$/ {print $3; exit}' "$job_file")"
+    coordinator="$(awk -F '\t' \
+        '$1 == "coordinator" && $3 ~ /^[0-9]+$/ {job=$3} END {print job}' \
+        "$job_file")"
     if [[ "$coordinator" =~ ^[0-9]+$ ]]; then
         # Let an in-flight coordinator submission return and be recorded before
         # forcing termination. Keep the final 20 seconds for worker cleanup.
@@ -509,7 +523,7 @@ abort_phase() {
             recovery_status=1
     fi
     coordinator="$(run_with_cleanup_deadline awk -F '\t' \
-        '$1 == "coordinator" {print $3}' \
+        '$1 == "coordinator" {job=$3} END {print job}' \
         "$experiment_root/job_ids.tsv" 2>/dev/null || true)"
     echo "$phase_name aborted: $reason" >&2
     if [[ "$coordinator" =~ ^[0-9]+$ ]]; then
@@ -628,7 +642,7 @@ wait_for_services
 submit_phase() {
     local phase="$1" list="$2" pdf_root="$3" size="$4" generation="$5"
     local prefix="${RUN_FAMILY}_${phase}"
-    local experiment_root="$PROJECT2_STATE_ROOT/$prefix" coordinator live_jobs state
+    local experiment_root="$PROJECT2_STATE_ROOT/$prefix" coordinator="" live_jobs state
     local binding_phase="scale"
     local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"
     local services_active=1 idle_since=0 binding_generation="$generation"
@@ -637,39 +651,51 @@ submit_phase() {
     ACTIVE_EXPERIMENT_ROOT="$experiment_root"
     ACTIVE_PHASE="$phase"
     PHASE_ABORT_HANDLED=0
-    env \
-        PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" PDF_ROOT="$pdf_root" RUN_PREFIX="$prefix" \
-        RUN_GROUP="$prefix" REQUESTED_SAMPLE_SIZE="$size" EXPERIMENT_PHASE="$phase" V100_WORKERS=0 A100_WORKERS=0 \
-        EXTERNAL_CHANDRA_SERVICES=1 SERVICE_SESSION_ROOT="$SERVICE_SESSION_ROOT" \
-        CHANDRA_ROUTING_MODE="$routing_mode" CHANDRA_FAILURE_FALLBACK=enabled \
-        CHANDRA_CLIENT_CONCURRENCY="$CHANDRA_CLIENT_CONCURRENCY" \
-        GRANITE_CLIENT_CONCURRENCY="$GRANITE_CLIENT_CONCURRENCY" \
-        VISION_GPU_MEMORY_UTILIZATION="$VISION_GPU_MEMORY_UTILIZATION" \
-        VISION_MAX_NUM_SEQS="$VISION_MAX_NUM_SEQS" \
-        REBALANCING_MODE="$REBALANCING_MODE" \
-        REBALANCE_POLL_SECONDS="$REBALANCE_POLL_SECONDS" \
-        REBALANCE_PERSISTENCE_SAMPLES="$REBALANCE_PERSISTENCE_SAMPLES" \
-        REBALANCE_MIN_DWELL_SECONDS="$REBALANCE_MIN_DWELL_SECONDS" \
-        REBALANCE_BENEFIT_MULTIPLIER="$REBALANCE_BENEFIT_MULTIPLIER" \
-        REBALANCE_SWITCH_COST_SECONDS="$REBALANCE_SWITCH_COST_SECONDS" \
-        REBALANCE_MAX_SWITCH_FAILURES="$REBALANCE_MAX_SWITCH_FAILURES" \
-        GPU_IDLE_RELEASE_SECONDS="$GPU_IDLE_RELEASE_SECONDS" \
-        CHANDRA_MAX_SOURCE_PIXELS="$CHANDRA_MAX_SOURCE_PIXELS" \
-        CHANDRA_MAX_INPUT_PIXELS="$CHANDRA_MAX_INPUT_PIXELS" \
-        CHANDRA_MAX_INPUT_EDGE="$CHANDRA_MAX_INPUT_EDGE" \
-        CPU_MAX_ATTEMPTS=8 CPU_MEMORY_TIERS=7G,14G,28G,56G \
-        CPU_WALLTIME_TIERS=01:00:00,02:00:00,04:00:00,08:00:00 \
-        setsid bash "$submitter" &
-    ACTIVE_SUBMITTER_PID=$!
-    if ! wait "$ACTIVE_SUBMITTER_PID"; then
-        ACTIVE_SUBMITTER_PID=""
-        if [[ -f "$experiment_root/job_ids.tsv" ]]; then
+    if [[ -n "${RECOVERY_PLAN:-}" ]]; then
+        [[ "$experiment_root" == "${RECOVERY_EXPERIMENT_ROOT:-}" ]] || {
+            echo "Recovery experiment root differs from controller identity" >&2
+            return 1
+        }
+        if ! coordinator="$(bash "$recovery_submitter")"; then
             abort_phase "$experiment_root" "$phase" \
-                "phase submission failed after accepting jobs" || return 2
+                "recovery coordinator submission failed" || return 2
+            return 1
         fi
-        return 1
+    else
+        env \
+            PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" PDF_ROOT="$pdf_root" RUN_PREFIX="$prefix" \
+            RUN_GROUP="$prefix" REQUESTED_SAMPLE_SIZE="$size" EXPERIMENT_PHASE="$phase" V100_WORKERS=0 A100_WORKERS=0 \
+            EXTERNAL_CHANDRA_SERVICES=1 SERVICE_SESSION_ROOT="$SERVICE_SESSION_ROOT" \
+            CHANDRA_ROUTING_MODE="$routing_mode" CHANDRA_FAILURE_FALLBACK=enabled \
+            CHANDRA_CLIENT_CONCURRENCY="$CHANDRA_CLIENT_CONCURRENCY" \
+            GRANITE_CLIENT_CONCURRENCY="$GRANITE_CLIENT_CONCURRENCY" \
+            VISION_GPU_MEMORY_UTILIZATION="$VISION_GPU_MEMORY_UTILIZATION" \
+            VISION_MAX_NUM_SEQS="$VISION_MAX_NUM_SEQS" \
+            REBALANCING_MODE="$REBALANCING_MODE" \
+            REBALANCE_POLL_SECONDS="$REBALANCE_POLL_SECONDS" \
+            REBALANCE_PERSISTENCE_SAMPLES="$REBALANCE_PERSISTENCE_SAMPLES" \
+            REBALANCE_MIN_DWELL_SECONDS="$REBALANCE_MIN_DWELL_SECONDS" \
+            REBALANCE_BENEFIT_MULTIPLIER="$REBALANCE_BENEFIT_MULTIPLIER" \
+            REBALANCE_SWITCH_COST_SECONDS="$REBALANCE_SWITCH_COST_SECONDS" \
+            REBALANCE_MAX_SWITCH_FAILURES="$REBALANCE_MAX_SWITCH_FAILURES" \
+            GPU_IDLE_RELEASE_SECONDS="$GPU_IDLE_RELEASE_SECONDS" \
+            CHANDRA_MAX_SOURCE_PIXELS="$CHANDRA_MAX_SOURCE_PIXELS" \
+            CHANDRA_MAX_INPUT_PIXELS="$CHANDRA_MAX_INPUT_PIXELS" \
+            CHANDRA_MAX_INPUT_EDGE="$CHANDRA_MAX_INPUT_EDGE" \
+            CPU_MAX_ATTEMPTS=8 CPU_MEMORY_TIERS=7G,14G,28G,56G \
+            CPU_WALLTIME_TIERS=01:00:00,02:00:00,04:00:00,08:00:00 \
+            setsid bash "$submitter" &
+        ACTIVE_SUBMITTER_PID=$!
+        if ! wait "$ACTIVE_SUBMITTER_PID"; then
+            ACTIVE_SUBMITTER_PID=""
+            if [[ -f "$experiment_root/job_ids.tsv" ]]; then
+                abort_phase "$experiment_root" "$phase" \
+                    "phase submission failed after accepting jobs" || return 2
+            fi
+            return 1
+        fi
+        ACTIVE_SUBMITTER_PID=""
     fi
-    ACTIVE_SUBMITTER_PID=""
     if ! validate_service_jobs; then
         abort_phase "$experiment_root" "$phase" \
             "a vision service stopped before phase binding" || return 2
@@ -685,7 +711,10 @@ submit_phase() {
             "service queue binding failed" || return 2
         return 1
     fi
-    coordinator="$(awk -F '\t' '$1 == "coordinator" {print $3}' "$experiment_root/job_ids.tsv")"
+    if [[ -z "$coordinator" ]]; then
+        coordinator="$(awk -F '\t' '$1 == "coordinator" {job=$3} END {print job}' \
+            "$experiment_root/job_ids.tsv")"
+    fi
     last_rebalance_epoch=0
     while true; do
         if ! live_jobs="$(scheduler_query squeue \

@@ -44,6 +44,19 @@ do
     fi
 done
 
+verify_project_checkout() {
+    [[ "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" == "${PROJECT_COMMIT:-}" ]] || {
+        echo "Project commit changed while the coordinator was active" >&2
+        return 1
+    }
+    [[ -z "$(git -C "$PROJECT_ROOT" status --porcelain --untracked-files=normal)" ]] || {
+        echo "Project checkout became dirty while the coordinator was active" >&2
+        return 1
+    }
+}
+
+verify_project_checkout
+
 CPU_STATUS_FOLDER="$EXPERIMENT_ROOT/cpu-status"
 SUCCESSFUL_RUN_LIST="$EXPERIMENT_ROOT/successful_run_folders.txt"
 CPU_FAILURE_REPORT="$EXPERIMENT_ROOT/cpu_failures.tsv"
@@ -1200,6 +1213,7 @@ do
     fi
     now="$(date +%s)"
     heartbeat_coordinator_lease
+    verify_project_checkout
     reconcile_cpu_allocations
     submit_cpu_retry_batches
     submit_chandra_fallback_batch
