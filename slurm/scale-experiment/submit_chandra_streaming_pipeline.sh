@@ -34,11 +34,11 @@ CHANDRA_MAX_INPUT_EDGE="${CHANDRA_MAX_INPUT_EDGE:-4096}"
 
 case "$EXPERIMENT_PHASE" in
     canary) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-100}" ;;
-    baseline|optimized) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-1000}" ;;
+    baseline|optimized) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-auto}" ;;
     *) echo "EXPERIMENT_PHASE must be canary, baseline, or optimized" >&2; exit 2 ;;
 esac
-[[ "$EXPECTED_DOCUMENTS" =~ ^[1-9][0-9]*$ ]] || {
-    echo "EXPECTED_DOCUMENTS must be a positive integer." >&2
+[[ "$EXPECTED_DOCUMENTS" == "auto" || "$EXPECTED_DOCUMENTS" =~ ^[1-9][0-9]*$ ]] || {
+    echo "EXPECTED_DOCUMENTS must be auto or a positive integer." >&2
     exit 2
 }
 if [[ "$EXPERIMENT_PHASE" == "canary" && "$EXPECTED_DOCUMENTS" != "100" ]]; then

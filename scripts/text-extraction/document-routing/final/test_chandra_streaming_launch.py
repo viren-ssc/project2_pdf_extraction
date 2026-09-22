@@ -379,6 +379,9 @@ assert pipeline.load_config
 
     def test_direct_scale_uses_the_requested_pdf_count(self) -> None:
         submitter = (ROOT / "slurm/scale-experiment/submit_chandra_streaming_pipeline.sh").read_text()
+        inner_submitter = (
+            ROOT / "slurm/scale-experiment/submit_multicluster_experiment.sh"
+        ).read_text()
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
         self.assertIn("SCALE_PDF_ROOT", submitter)
         self.assertIn("SCALE_PDF_ROOT=$SCALE_PDF_ROOT", submitter)
@@ -387,10 +390,16 @@ assert pipeline.load_config
         self.assertIn('PDF_ROOT="$pdf_root"', controller)
         self.assertIn('EXPERIMENT_PHASE="${EXPERIMENT_PHASE:-optimized}"', submitter)
         self.assertIn('canary) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-100}"', submitter)
-        self.assertIn('baseline|optimized) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-1000}"', submitter)
-        self.assertIn('EXPECTED_DOCUMENTS must be a positive integer', submitter)
+        self.assertIn('baseline|optimized) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-auto}"', submitter)
+        self.assertIn('EXPECTED_DOCUMENTS must be auto or a positive integer', submitter)
         self.assertNotIn('baseline and optimized require 1000', submitter)
         self.assertIn('"$EXPECTED_DOCUMENTS" 1', controller)
+        self.assertIn('if [[ "$size" == "auto" ]]', controller)
+        self.assertIn('REQUESTED_SAMPLE_SIZE="$NUM_PDFS"', inner_submitter)
+        self.assertIn(
+            'REQUESTED_SAMPLE_SIZE must be auto or a positive integer',
+            inner_submitter,
+        )
         self.assertIn('EXPERIMENT_PHASE="$phase"', controller)
         self.assertIn('canary_readiness.json', controller)
         self.assertIn('Canary readiness gate failed', controller)

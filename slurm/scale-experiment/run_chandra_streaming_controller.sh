@@ -567,7 +567,10 @@ Path(sys.argv[1]).write_text(json.dumps({
     os.environ["EXPERIMENT_PHASE"]: {
         "path": sys.argv[2],
         "sha256": sys.argv[3],
-        "expected": int(os.environ["EXPECTED_DOCUMENTS"]),
+        "expected": (
+            None if os.environ["EXPECTED_DOCUMENTS"] == "auto"
+            else int(os.environ["EXPECTED_DOCUMENTS"])
+        ),
     },
 }, indent=2) + "\n", encoding="utf-8")
 PY
@@ -707,6 +710,13 @@ submit_phase() {
             return 1
         fi
         ACTIVE_SUBMITTER_PID=""
+    fi
+    if [[ "$size" == "auto" ]]; then
+        size="$(python3 - "$experiment_root/resource_configuration.json" <<'PY'
+import json, sys
+print(int(json.load(open(sys.argv[1], encoding="utf-8"))["unique_recoverable_documents"]))
+PY
+        )"
     fi
     if ! validate_service_jobs "$VISION_STARTUP_MIN_GPUS"; then
         abort_phase "$experiment_root" "$phase" \

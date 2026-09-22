@@ -106,7 +106,7 @@ for setting in CPU_CPUS_PER_TASK \
     FINALIZATION_BATCH_SIZE FINALIZATION_MAX_ATTEMPTS \
     FINALIZATION_CLAIM_LEASE_SECONDS FINALIZATION_SUBMISSION_LEASE_SECONDS \
     POLL_SECONDS QUEUE_SNAPSHOT_SECONDS TIMEOUT_SECONDS MAX_ARCHIVE_MEMBER_BYTES \
-    MAX_ARCHIVE_TOTAL_BYTES MAX_ARCHIVE_MEMBERS REQUESTED_SAMPLE_SIZE
+    MAX_ARCHIVE_TOTAL_BYTES MAX_ARCHIVE_MEMBERS
 do
     value="${!setting}"
 
@@ -115,6 +115,12 @@ do
         exit 2
     fi
 done
+
+[[ "$REQUESTED_SAMPLE_SIZE" == "auto" || \
+   "$REQUESTED_SAMPLE_SIZE" =~ ^[1-9][0-9]*$ ]] || {
+    echo "REQUESTED_SAMPLE_SIZE must be auto or a positive integer" >&2
+    exit 2
+}
 
 for setting in CPU_CONCURRENCY FINAL_CONCURRENCY
 do
@@ -403,7 +409,9 @@ fi
 
 NUM_PDFS="$(awk 'NF {count += 1} END {print count + 0}' "$DOCUMENT_MANIFEST")"
 
-if (( NUM_PDFS != REQUESTED_SAMPLE_SIZE )); then
+if [[ "$REQUESTED_SAMPLE_SIZE" == "auto" ]]; then
+    REQUESTED_SAMPLE_SIZE="$NUM_PDFS"
+elif (( NUM_PDFS != REQUESTED_SAMPLE_SIZE )); then
     echo "Exact-sample gate failed: expected $REQUESTED_SAMPLE_SIZE unique recoverable PDFs, found $NUM_PDFS. No CPU jobs were submitted." >&2
     exit 2
 fi
