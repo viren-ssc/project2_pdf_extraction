@@ -88,6 +88,10 @@ REBALANCING_MODE=disabled \
 bash slurm/scale-experiment/submit_chandra_streaming_pipeline.sh
 ```
 
+Baseline and optimized runs default to 1,000 documents but may set
+`EXPECTED_DOCUMENTS` to another positive exact sample size. Canary runs remain
+fixed at 100 documents.
+
 Run the existing controlled synthetic evaluation against both output sets. Keep
 raw extraction, neutrally normalized evaluation, and downstream-cleaned text
 separate. Pass the resulting `evaluation_results.json` files to the comparison:

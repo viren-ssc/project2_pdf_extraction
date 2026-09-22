@@ -377,7 +377,7 @@ assert pipeline.load_config
         )
         self.assertIn('--caller-index "$caller_index"', wrapper)
 
-    def test_direct_scale_uses_only_the_1000_pdf_inputs(self) -> None:
+    def test_direct_scale_uses_the_requested_pdf_count(self) -> None:
         submitter = (ROOT / "slurm/scale-experiment/submit_chandra_streaming_pipeline.sh").read_text()
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
         self.assertIn("SCALE_PDF_ROOT", submitter)
@@ -388,6 +388,8 @@ assert pipeline.load_config
         self.assertIn('EXPERIMENT_PHASE="${EXPERIMENT_PHASE:-optimized}"', submitter)
         self.assertIn('canary) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-100}"', submitter)
         self.assertIn('baseline|optimized) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-1000}"', submitter)
+        self.assertIn('EXPECTED_DOCUMENTS must be a positive integer', submitter)
+        self.assertNotIn('baseline and optimized require 1000', submitter)
         self.assertIn('"$EXPECTED_DOCUMENTS" 1', controller)
         self.assertIn('EXPERIMENT_PHASE="$phase"', controller)
         self.assertIn('canary_readiness.json', controller)

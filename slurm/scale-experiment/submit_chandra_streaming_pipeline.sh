@@ -37,9 +37,12 @@ case "$EXPERIMENT_PHASE" in
     baseline|optimized) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-1000}" ;;
     *) echo "EXPERIMENT_PHASE must be canary, baseline, or optimized" >&2; exit 2 ;;
 esac
-if [[ ( "$EXPERIMENT_PHASE" == "canary" && "$EXPECTED_DOCUMENTS" != "100" ) || \
-      ( "$EXPERIMENT_PHASE" != "canary" && "$EXPECTED_DOCUMENTS" != "1000" ) ]]; then
-    echo "Canary requires 100 documents; baseline and optimized require 1000." >&2
+[[ "$EXPECTED_DOCUMENTS" =~ ^[1-9][0-9]*$ ]] || {
+    echo "EXPECTED_DOCUMENTS must be a positive integer." >&2
+    exit 2
+}
+if [[ "$EXPERIMENT_PHASE" == "canary" && "$EXPECTED_DOCUMENTS" != "100" ]]; then
+    echo "Canary requires exactly 100 documents." >&2
     exit 2
 fi
 
