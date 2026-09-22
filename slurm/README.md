@@ -90,11 +90,14 @@ printf '%s\n' "$INVALID_PDF_NAME" \
   >> "$MANIFEST_ROOT/picture_scale_100_v2_records.txt"
 ```
 
-The active submission path starts four persistent Chandra A100 services and four
-persistent Granite Vision A100 services, then submits the 1,000-PDF workload
-directly. CPU array concurrency defaults to unlimited eligibility on each of
-the four clusters, while SLURM account, QOS, and hardware limits still control
-the number that run concurrently:
+The active submission path requests 8 persistent A100 services by default, split
+evenly between Chandra and Granite Vision, then submits the 1,000-PDF workload
+directly. Set `VISION_GPU_COUNT` from 2 through 16 to change the request. Chandra
+receives the extra service for odd counts. The controller starts once
+`VISION_STARTUP_MIN_GPUS` healthy services include both models, and later
+allocations join through a new recorded queue binding. CPU array concurrency
+defaults to unlimited eligibility on each of the four clusters, while SLURM
+account, QOS, and hardware limits still control the number that run concurrently:
 
 ```bash
 SCALE_PDF_LIST=/path/to/scale-list.txt \
@@ -104,6 +107,8 @@ CHANDRA_CLIENT_CONCURRENCY=16 \
 GRANITE_CLIENT_CONCURRENCY=16 \
 VISION_GPU_MEMORY_UTILIZATION=0.90 \
 VISION_MAX_NUM_SEQS=16 \
+VISION_GPU_COUNT=8 \
+VISION_STARTUP_MIN_GPUS=2 \
 GPU_IDLE_RELEASE_SECONDS=900 \
 CHANDRA_MAX_SOURCE_PIXELS=100000000 \
 CHANDRA_MAX_INPUT_PIXELS=6291456 \
@@ -118,7 +123,7 @@ Every caller keeps its own claim, lease, result, retry, and provenance record.
 The selected values are stored in `resource_configuration.json`.
 
 When CPU producers remain open but the GPU queue has been idle for 15 minutes,
-the controller releases all eight GPU jobs. CPU producers continue publishing
+the controller releases all requested GPU jobs. CPU producers continue publishing
 durable tasks without workers. When new GPU work appears, the controller
 reacquires the services, preserves the latest model layout, publishes a new
 queue binding, and drains the work. Set

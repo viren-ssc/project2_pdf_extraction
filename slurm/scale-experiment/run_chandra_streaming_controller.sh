@@ -22,6 +22,7 @@ for name in PROJECT_ROOT PROJECT2_STATE_ROOT SCALE_PDF_LIST \
     SERVICE_SESSION_ROOT EXPECTED_PROJECT_COMMIT CHANDRA_MODEL_ID \
     GRANITE_MODEL_ID CHANDRA_CLIENT_CONCURRENCY GRANITE_CLIENT_CONCURRENCY \
     VISION_GPU_MEMORY_UTILIZATION VISION_MAX_NUM_SEQS \
+    VISION_GPU_COUNT VISION_STARTUP_MIN_GPUS \
     EXPERIMENT_PHASE EXPECTED_DOCUMENTS
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
@@ -173,26 +174,30 @@ manifest_sha() {
         sha256sum "$1" | awk '{print $1}'
 }
 validate_service_jobs() {
+    local minimum="${1:-$VISION_GPU_COUNT}"
     local running=0 slot job state
     while IFS=$'\t' read -r slot job
     do
         [[ "$job" =~ ^[0-9]+$ ]] || return 1
         state="$(scheduler_query squeue -h -M gpsc7 -j "$job" -o '%T' |
             awk 'NF {print; exit}')" || return 1
-        [[ "$state" == "RUNNING" ]] || return 1
-        running=$((running + 1))
+        if [[ "$state" == "RUNNING" ]]; then
+            running=$((running + 1))
+        fi
     done < "$SERVICE_SESSION_ROOT/service_jobs.tsv"
-    (( running == 8 ))
+    (( running >= minimum ))
 }
 wait_for_services() {
     local deadline service_status
     deadline=$(($(date +%s) + SERVICE_STARTUP_TIMEOUT_SECONDS))
     while (( $(date +%s) < deadline )); do
-        if validate_service_jobs && \
+        if validate_service_jobs "$VISION_STARTUP_MIN_GPUS" && \
            timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
                python3 "$session_tool" verify-live \
-               --root "$SERVICE_SESSION_ROOT" 2>/dev/null; then
-            echo "All eight vision services are running and healthy."
+               --root "$SERVICE_SESSION_ROOT" \
+               --minimum-services "$VISION_STARTUP_MIN_GPUS" \
+               --require-both-models 2>/dev/null; then
+            echo "At least $VISION_STARTUP_MIN_GPUS of $VISION_GPU_COUNT requested vision services are healthy."
             return 0
         fi
         if service_failure; then
@@ -207,7 +212,7 @@ wait_for_services() {
         fi
         sleep "$SERVICE_STARTUP_POLL_SECONDS"
     done
-    echo "Vision services did not become healthy within ${SERVICE_STARTUP_TIMEOUT_SECONDS} seconds." >&2
+    echo "The minimum vision service set did not become healthy within ${SERVICE_STARTUP_TIMEOUT_SECONDS} seconds." >&2
     return 1
 }
 service_failure() {
@@ -551,7 +556,8 @@ timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
     python3 "$session_tool" init --root "$SERVICE_SESSION_ROOT" \
     --chandra-model-id "$CHANDRA_MODEL_ID" \
     --granite-model-id "$GRANITE_MODEL_ID" \
-    --project-commit "$project_commit"
+    --project-commit "$project_commit" \
+    --service-count "$VISION_GPU_COUNT"
 timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
     python3 - "$SERVICE_SESSION_ROOT/manifests.json" \
     "$SCALE_PDF_LIST" "$scale_sha" <<'PY'
@@ -571,14 +577,17 @@ printf 'stage\tcluster\tjob_name\tstatus\tjob_id\n' > "$SERVICE_RESERVATIONS"
 
 submit_service_jobs() {
     local slot service_model_kind service_export service_job_name job
-    local -a initial_model_kinds=(
-        chandra chandra chandra chandra granite granite granite granite
-    )
+    local chandra_service_count=$(((VISION_GPU_COUNT + 1) / 2))
     : > "$SERVICE_SESSION_ROOT/service_jobs.tsv"
-    for slot in 0 1 2 3 4 5 6 7
+    for ((slot = 0; slot < VISION_GPU_COUNT; slot += 1))
     do
+        if (( slot < chandra_service_count )); then
+            service_model_kind="chandra"
+        else
+            service_model_kind="granite"
+        fi
         service_model_kind="$(python3 - "$SERVICE_SESSION_ROOT" "$slot" \
-            "${initial_model_kinds[$slot]}" <<'PY'
+            "$service_model_kind" <<'PY'
 import json, re, sys
 from pathlib import Path
 root, slot, fallback = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
@@ -646,8 +655,9 @@ submit_phase() {
     local binding_phase="scale"
     local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"
     local services_active=1 idle_since=0 binding_generation="$generation"
+    local bound_service_count=0 live_service_count=0
     local queue_values production_complete pending_tasks active_claims
-    validate_service_jobs || { echo "All vision services must be running before phase submission" >&2; return 1; }
+    validate_service_jobs "$VISION_STARTUP_MIN_GPUS" || { echo "The minimum vision service set must be running before phase submission" >&2; return 1; }
     ACTIVE_EXPERIMENT_ROOT="$experiment_root"
     ACTIVE_PHASE="$phase"
     PHASE_ABORT_HANDLED=0
@@ -671,6 +681,8 @@ submit_phase() {
             GRANITE_CLIENT_CONCURRENCY="$GRANITE_CLIENT_CONCURRENCY" \
             VISION_GPU_MEMORY_UTILIZATION="$VISION_GPU_MEMORY_UTILIZATION" \
             VISION_MAX_NUM_SEQS="$VISION_MAX_NUM_SEQS" \
+            VISION_GPU_COUNT="$VISION_GPU_COUNT" \
+            VISION_STARTUP_MIN_GPUS="$VISION_STARTUP_MIN_GPUS" \
             REBALANCING_MODE="$REBALANCING_MODE" \
             REBALANCE_POLL_SECONDS="$REBALANCE_POLL_SECONDS" \
             REBALANCE_PERSISTENCE_SAMPLES="$REBALANCE_PERSISTENCE_SAMPLES" \
@@ -696,7 +708,7 @@ submit_phase() {
         fi
         ACTIVE_SUBMITTER_PID=""
     fi
-    if ! validate_service_jobs; then
+    if ! validate_service_jobs "$VISION_STARTUP_MIN_GPUS"; then
         abort_phase "$experiment_root" "$phase" \
             "a vision service stopped before phase binding" || return 2
         return 1
@@ -706,11 +718,14 @@ submit_phase() {
         --generation "$generation" --phase "$binding_phase" \
         --experiment-root "$experiment_root" --queue-root "$experiment_root/gpu-queue" \
         --producer-count "$size" --project-commit "$project_commit" \
-        --configuration "$experiment_root/resource_configuration.json"; then
+        --configuration "$experiment_root/resource_configuration.json" \
+        --minimum-services "$VISION_STARTUP_MIN_GPUS"; then
         abort_phase "$experiment_root" "$phase" \
             "service queue binding failed" || return 2
         return 1
     fi
+    bound_service_count="$(python3 "$session_tool" live-count \
+        --root "$SERVICE_SESSION_ROOT")"
     if [[ -z "$coordinator" ]]; then
         coordinator="$(awk -F '\t' '$1 == "coordinator" {job=$3} END {print job}' \
             "$experiment_root/job_ids.tsv")"
@@ -747,6 +762,28 @@ submit_phase() {
                 return 1
             }
         read -r production_complete pending_tasks active_claims <<< "$queue_values"
+        if (( services_active == 1 && bound_service_count < VISION_GPU_COUNT )); then
+            live_service_count="$(python3 "$session_tool" live-count \
+                --root "$SERVICE_SESSION_ROOT" 2>/dev/null || printf '0')"
+            if (( live_service_count > bound_service_count )); then
+                binding_generation=$((binding_generation + 1))
+                if timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+                    python3 "$session_tool" bind --root "$SERVICE_SESSION_ROOT" \
+                    --generation "$binding_generation" --phase "$binding_phase" \
+                    --experiment-root "$experiment_root" \
+                    --queue-root "$experiment_root/gpu-queue" \
+                    --producer-count "$size" --project-commit "$project_commit" \
+                    --configuration "$experiment_root/resource_configuration.json" \
+                    --minimum-services "$VISION_STARTUP_MIN_GPUS"; then
+                    bound_service_count="$live_service_count"
+                    printf '%s\texpanded\tbinding-%s\t%s-services\n' \
+                        "$now_epoch" "$binding_generation" "$bound_service_count" \
+                        >> "$SERVICE_SESSION_ROOT/gpu-lifecycle.tsv"
+                else
+                    echo "Late vision services could not join the active binding" >&2
+                fi
+            fi
+        fi
         if (( services_active == 1 && production_complete == 0 && \
               pending_tasks == 0 && active_claims == 0 && \
               GPU_IDLE_RELEASE_SECONDS > 0 )); then
@@ -777,7 +814,8 @@ submit_phase() {
                 --experiment-root "$experiment_root" \
                 --queue-root "$experiment_root/gpu-queue" \
                 --producer-count "$size" --project-commit "$project_commit" \
-                --configuration "$experiment_root/resource_configuration.json" || {
+                --configuration "$experiment_root/resource_configuration.json" \
+                --minimum-services "$VISION_STARTUP_MIN_GPUS" || {
                     abort_phase "$experiment_root" "$phase" \
                         "resumed service queue binding failed" || return 2
                     return 1

@@ -710,19 +710,28 @@ do
 import json, sys
 v=json.load(open(sys.argv[1], encoding="utf-8"))
 if v["project_commit"] != sys.argv[2]: raise SystemExit("binding commit differs")
-expected = {1: "scale"}
-if expected.get(v["binding_generation"]) != v["phase"]: raise SystemExit("binding phase differs")
+if int(v["binding_generation"]) < 1 or v["phase"] != "scale":
+    raise SystemExit("binding phase differs")
 slot = int(sys.argv[4])
 matches = [item for item in v.get("expected_services", []) if item.get("slot") == slot]
 identity = f"{sys.argv[3]}:{slot}:{sys.argv[5]}"
+if not matches:
+    print("WAIT")
+    raise SystemExit(0)
 if len(matches) != 1 or matches[0].get("identity") != identity or matches[0].get("gpu_uuid") != sys.argv[6]:
     raise SystemExit("service identity was not authorized by the controller")
+print("BOUND")
 print(v["binding_generation"]); print(v["gpu_queue_root"]); print(v["expected_producer_count"])
 print(v["experiment_root"]); print(v["configuration_sha256"])
 PY
 )
-        binding_generation="${values[0]}" queue_root="${values[1]}" expected_producers="${values[2]}"
-        experiment_root="${values[3]}" configuration_sha="${values[4]}"
+        if [[ "${values[0]:-}" == "WAIT" ]]; then
+            sleep 5
+            continue
+        fi
+        [[ "${values[0]:-}" == "BOUND" ]] || exit 1
+        binding_generation="${values[1]}" queue_root="${values[2]}" expected_producers="${values[3]}"
+        experiment_root="${values[4]}" configuration_sha="${values[5]}"
         python3 - "$queue_root" "$experiment_root" "$expected_producers" "$configuration_sha" <<'PY'
 import hashlib, json, sys
 from pathlib import Path

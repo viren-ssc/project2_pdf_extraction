@@ -16,7 +16,10 @@ from typing import Any
 
 SCHEMA_VERSION = "vision-service-session-1.1"
 PREFLIGHT_SCHEMA_VERSION = "chandra-streaming-preflight-1.1"
-SLOTS = tuple(range(8))
+DEFAULT_SERVICE_COUNT = 8
+MINIMUM_SERVICE_COUNT = 2
+MAXIMUM_SERVICE_COUNT = 16
+SLOTS = tuple(range(DEFAULT_SERVICE_COUNT))
 SLOT_MODEL_KINDS = {
     0: "chandra",
     1: "chandra",
@@ -110,6 +113,16 @@ def canonical_service(service: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def configured_slot_model_kinds(root: Path) -> dict[int, str]:
+    """Return the immutable slot-to-model assignment for one session."""
+
+    session = read_object(root / "session.json")
+    return {
+        int(item["slot"]): str(item["initial_model_kind"])
+        for item in session.get("slots", [])
+    }
+
+
 def validate_detached_services(
     root: Path,
     expected_services: list[dict[str, Any]],
@@ -135,35 +148,66 @@ def validate_detached_services(
             raise ValueError("Detached service differs from preflight provenance")
 
 
-def validate_live_services(root: Path, now_epoch: int | None = None) -> list[dict[str, Any]]:
-    """Require eight fresh, generation-matched services with no exit record."""
+def validate_live_services(
+    root: Path,
+    now_epoch: int | None = None,
+    minimum_services: int | None = None,
+    require_both_models: bool = False,
+) -> list[dict[str, Any]]:
+    """Return fresh services, optionally allowing a healthy session subset."""
 
     now_epoch = now_epoch or int(time.time())
+    slot_model_kinds = configured_slot_model_kinds(root)
+    required = len(slot_model_kinds) if minimum_services is None else minimum_services
+    if required < 1 or required > len(slot_model_kinds):
+        raise ValueError("Minimum live service count is outside the session size")
     services = []
-    for slot in SLOTS:
-        accepted = latest_accepted(root, slot)
+    for slot in slot_model_kinds:
+        try:
+            accepted = latest_accepted(root, slot)
+        except ValueError:
+            if minimum_services is None:
+                raise
+            continue
         generation = int(accepted.get("generation", 0))
-        health = read_object(root / "health" / f"slot-{slot}.json")
+        try:
+            health = read_object(root / "health" / f"slot-{slot}.json")
+        except FileNotFoundError:
+            if minimum_services is None:
+                raise
+            continue
         exit_path = root / "exits" / f"slot-{slot}-generation-{generation:04d}.json"
         if not service_is_current(
             accepted, health, now_epoch, exit_path.is_file()
         ):
-            raise ValueError(f"Vision service slot {slot} is not currently healthy")
+            if minimum_services is None:
+                raise ValueError(
+                    f"Vision service slot {slot} is not currently healthy"
+                )
+            continue
         services.append(accepted)
-    if len({item.get("gpu_uuid") for item in services}) != len(SLOTS):
-        raise ValueError("Vision services do not use eight distinct GPUs")
+    if len(services) < required:
+        raise ValueError(
+            f"Only {len(services)} of {required} required vision services are healthy"
+        )
+    if len({item.get("gpu_uuid") for item in services}) != len(services):
+        raise ValueError("Vision services do not use distinct GPUs")
     if any(
         item.get("model_kind") not in {"chandra", "granite"}
         for item in services
     ):
         raise ValueError("Vision services contain an unsupported model assignment")
+    if require_both_models and {
+        str(item.get("model_kind")) for item in services
+    } != {"chandra", "granite"}:
+        raise ValueError("Healthy services must include Chandra and Granite")
     for item in services:
         slot = int(item.get("slot", -1))
         if (
             int(item.get("generation", 0)) == 1
-            and item.get("model_kind") != SLOT_MODEL_KINDS.get(slot)
+            and item.get("model_kind") != slot_model_kinds.get(slot)
         ):
-            raise ValueError("Initial vision services do not provide the 4+4 split")
+            raise ValueError("Initial vision service has the wrong model assignment")
     session = read_object(root / "session.json")
     expected_models = {
         str(key): str(value)
@@ -183,7 +227,13 @@ def initialize(
     chandra_model_id: str,
     granite_model_id: str,
     project_commit: str,
+    service_count: int = DEFAULT_SERVICE_COUNT,
 ) -> None:
+    if not MINIMUM_SERVICE_COUNT <= service_count <= MAXIMUM_SERVICE_COUNT:
+        raise ValueError(
+            f"Service count must be from {MINIMUM_SERVICE_COUNT} "
+            f"to {MAXIMUM_SERVICE_COUNT}"
+        )
     if root.exists() and any(root.iterdir()):
         raise ValueError(f"Service session must be new and empty: {root}")
     root.mkdir(parents=True, exist_ok=True)
@@ -193,6 +243,7 @@ def initialize(
         "model-switch-events", "rebalance-snapshots",
     ):
         (root / name).mkdir()
+    chandra_services = (service_count + 1) // 2
     write_atomic(root / "session.json", {
         "schema_version": SCHEMA_VERSION,
         "created_epoch": int(time.time()),
@@ -204,11 +255,14 @@ def initialize(
         "slots": [
             {
                 "slot": slot,
-                "initial_model_kind": SLOT_MODEL_KINDS[slot],
+                "initial_model_kind": model_kind,
                 "port_assignment": "job_id_seeded_available_loopback_port",
                 "gpu_count": 1,
             }
-            for slot in SLOTS
+            for slot in range(service_count)
+            for model_kind in (
+                "chandra" if slot < chandra_services else "granite",
+            )
         ],
     })
 
@@ -245,7 +299,7 @@ def validate_preflight_detached(root: Path) -> None:
 def publish_binding(
     root: Path, generation: int, phase: str, experiment_root: Path,
     queue_root: Path, producer_count: int, project_commit: str,
-    configuration: Path,
+    configuration: Path, minimum_services: int | None = None,
 ) -> Path:
     validate_binding_identity(generation, phase)
     active_path = root / "active-binding.json"
@@ -253,7 +307,9 @@ def publish_binding(
         active = read_object(active_path)
         if generation <= int(active.get("binding_generation", 0)):
             raise ValueError("Scale binding generation must increase")
-    live_services = validate_live_services(root)
+    live_services = validate_live_services(
+        root, minimum_services=minimum_services
+    )
     expected_services = [canonical_service(item) for item in live_services]
     binding = {
         "schema_version": SCHEMA_VERSION,
@@ -275,7 +331,12 @@ def publish_binding(
 
 def record(root: Path, category: str, slot: int, generation: int,
            value: dict[str, Any]) -> None:
-    if slot not in SLOTS or generation < 1:
+    configured_slots = (
+        configured_slot_model_kinds(root)
+        if (root / "session.json").is_file()
+        else {slot: "unknown" for slot in SLOTS}
+    )
+    if slot not in configured_slots or generation < 1:
         raise ValueError("Invalid service slot or generation")
     value = {**value, "schema_version": SCHEMA_VERSION, "slot": slot,
              "generation": generation}
@@ -290,6 +351,7 @@ def parse_args() -> argparse.Namespace:
     init.add_argument("--chandra-model-id", required=True)
     init.add_argument("--granite-model-id", required=True)
     init.add_argument("--project-commit", required=True)
+    init.add_argument("--service-count", type=int, default=DEFAULT_SERVICE_COUNT)
     bind = commands.add_parser("bind")
     bind.add_argument("--root", type=Path, required=True)
     bind.add_argument("--generation", type=int, required=True)
@@ -299,12 +361,17 @@ def parse_args() -> argparse.Namespace:
     bind.add_argument("--producer-count", type=int, required=True)
     bind.add_argument("--project-commit", required=True)
     bind.add_argument("--configuration", type=Path, required=True)
+    bind.add_argument("--minimum-services", type=int)
     verify_fence = commands.add_parser("verify-scale-fence")
     verify_fence.add_argument("--root", type=Path, required=True)
     verify_detached = commands.add_parser("verify-preflight-detached")
     verify_detached.add_argument("--root", type=Path, required=True)
     verify_live = commands.add_parser("verify-live")
     verify_live.add_argument("--root", type=Path, required=True)
+    verify_live.add_argument("--minimum-services", type=int)
+    verify_live.add_argument("--require-both-models", action="store_true")
+    live_count = commands.add_parser("live-count")
+    live_count.add_argument("--root", type=Path, required=True)
     for command in ("accept", "detach", "exit", "fence"):
         child = commands.add_parser(command)
         child.add_argument("--root", type=Path, required=True)
@@ -322,18 +389,25 @@ def main() -> None:
             args.chandra_model_id,
             args.granite_model_id,
             args.project_commit,
+            args.service_count,
         )
     elif args.command == "bind":
         publish_binding(args.root, args.generation, args.phase,
                         args.experiment_root, args.queue_root,
                         args.producer_count, args.project_commit,
-                        args.configuration)
+                        args.configuration, args.minimum_services)
     elif args.command == "verify-scale-fence":
         validate_scale_fence(args.root)
     elif args.command == "verify-preflight-detached":
         validate_preflight_detached(args.root)
     elif args.command == "verify-live":
-        validate_live_services(args.root)
+        validate_live_services(
+            args.root,
+            minimum_services=args.minimum_services,
+            require_both_models=args.require_both_models,
+        )
+    elif args.command == "live-count":
+        print(len(validate_live_services(args.root, minimum_services=1)))
     else:
         category = {
             "accept": "accepted",

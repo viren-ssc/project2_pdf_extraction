@@ -109,6 +109,25 @@ assert pipeline.load_config
             )
             self.assertTrue((root / "telemetry").is_dir())
 
+    def test_odd_service_count_assigns_extra_gpu_to_chandra(self) -> None:
+        with test_directory() as root:
+            SESSION.initialize(
+                root, "chandra-id", "granite-id", "commit", service_count=5
+            )
+            session = SESSION.read_object(root / "session.json")
+            self.assertEqual(
+                [item["initial_model_kind"] for item in session["slots"]],
+                ["chandra", "chandra", "chandra", "granite", "granite"],
+            )
+
+        for invalid_count in (1, 17):
+            with test_directory() as root:
+                with self.assertRaisesRegex(ValueError, "from 2 to 16"):
+                    SESSION.initialize(
+                        root, "chandra-id", "granite-id", "commit",
+                        service_count=invalid_count,
+                    )
+
     def test_preflight_accepts_granite_picture_artifacts(self) -> None:
         with test_directory() as root:
             service = {
@@ -207,10 +226,11 @@ assert pipeline.load_config
                 + [{"status": "failed"} for _ in range(5)],
             )
 
-    def test_eight_scalar_services_and_no_parent_gpu_allocation(self) -> None:
+    def test_configurable_scalar_services_and_no_parent_gpu_allocation(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
         service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
-        self.assertIn("for slot in 0 1 2 3 4 5 6 7", controller)
+        self.assertIn("slot < VISION_GPU_COUNT", controller)
+        self.assertIn("(VISION_GPU_COUNT + 1) / 2", controller)
         self.assertNotIn("--array", service)
         self.assertIn("#SBATCH --partition=gpu_a100", service)
         self.assertIn("#SBATCH --gres=gpu:1", service)
@@ -230,11 +250,6 @@ assert pipeline.load_config
                 0: "chandra", 1: "chandra", 2: "chandra", 3: "chandra",
                 4: "granite", 5: "granite", 6: "granite", 7: "granite",
             },
-        )
-        self.assertIn("initial_model_kinds=(", controller)
-        self.assertIn(
-            "chandra chandra chandra chandra granite granite granite granite",
-            controller,
         )
         self.assertIn("SERVICE_MODEL_KIND=$service_model_kind", controller)
         self.assertIn(
@@ -280,7 +295,7 @@ assert pipeline.load_config
             "QUEUE_SNAPSHOT_SECONDS=$QUEUE_SNAPSHOT_SECONDS", submitter
         )
         self.assertIn(
-            "vision_services\\tgpsc7\\ta100\\texternal\\t8", coordinator
+            "vision_services\\tgpsc7\\ta100\\texternal\\t%s\\t%s", coordinator
         )
         self.assertNotIn(
             "chandra_services\\tgpsc7\\ta100\\texternal\\t4", coordinator
@@ -383,6 +398,7 @@ assert pipeline.load_config
     def test_initial_submissions_are_reserved_before_sbatch(self) -> None:
         submitter = (ROOT / "slurm/scale-experiment/submit_multicluster_experiment.sh").read_text()
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()
+        service = (ROOT / "slurm/scale-experiment/run_chandra_service.sh").read_text()
         coordinator = (ROOT / "slurm/scale-experiment/run_multicluster_coordinator.sh").read_text()
         self.assertIn("initial_submission_reservations.tsv", submitter)
         preparation_reservation = "printf 'input_preparation\\tgpsc5\\t%s\\tsubmitting\\t-\\n'"
@@ -444,7 +460,11 @@ assert pipeline.load_config
             controller.index("wait_for_services\n"),
             controller.index('submit_phase "$EXPERIMENT_PHASE"'),
         )
-        self.assertIn("All eight vision services are running and healthy", controller)
+        self.assertIn("At least $VISION_STARTUP_MIN_GPUS of $VISION_GPU_COUNT", controller)
+        self.assertIn('--require-both-models', controller)
+        self.assertIn('expanded\\tbinding-%s\\t%s-services', controller)
+        self.assertIn('print("WAIT")', service)
+        self.assertIn('int(v["binding_generation"]) < 1', service)
         self.assertIn("service_submission_reservations.tsv", controller)
         service_reservation = "printf 'vision_service\\tgpsc7\\t%s\\tsubmitting\\t-\\n'"
         self.assertLess(
