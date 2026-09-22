@@ -46,7 +46,7 @@ SERVICE_STARTUP_TIMEOUT_SECONDS=3600
 SERVICE_STARTUP_POLL_SECONDS=10
 SERVICE_RESERVATIONS="$SERVICE_SESSION_ROOT/service_submission_reservations.tsv"
 ACTIVE_SUBMITTER_PID=""
-REBALANCING_MODE="${REBALANCING_MODE:-disabled}"
+REBALANCING_MODE="${REBALANCING_MODE:-enabled}"
 REBALANCE_POLL_SECONDS="${REBALANCE_POLL_SECONDS:-60}"
 REBALANCE_PERSISTENCE_SAMPLES="${REBALANCE_PERSISTENCE_SAMPLES:-5}"
 REBALANCE_MIN_DWELL_SECONDS="${REBALANCE_MIN_DWELL_SECONDS:-1800}"
@@ -653,7 +653,7 @@ submit_phase() {
     local prefix="${RUN_FAMILY}_${phase}"
     local experiment_root="$PROJECT2_STATE_ROOT/$prefix" coordinator="" live_jobs state
     local binding_phase="scale"
-    local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"
+    local routing_mode="${CHANDRA_ROUTING_MODE:-enabled}"
     local services_active=1 idle_since=0 binding_generation="$generation"
     local bound_service_count=0 live_service_count=0
     local queue_values production_complete pending_tasks active_claims

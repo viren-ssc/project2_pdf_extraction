@@ -103,12 +103,14 @@ account, QOS, and hardware limits still control the number that run concurrently
 SCALE_PDF_LIST=/path/to/scale-list.txt \
 SCALE_PDF_ROOT=/path/to/scale-pdfs \
 CPU_CONCURRENCY=unlimited \
+CHANDRA_ROUTING_MODE=enabled \
 CHANDRA_CLIENT_CONCURRENCY=16 \
 GRANITE_CLIENT_CONCURRENCY=16 \
 VISION_GPU_MEMORY_UTILIZATION=0.90 \
 VISION_MAX_NUM_SEQS=16 \
 VISION_GPU_COUNT=8 \
 VISION_STARTUP_MIN_GPUS=2 \
+REBALANCING_MODE=enabled \
 GPU_IDLE_RELEASE_SECONDS=900 \
 CHANDRA_MAX_SOURCE_PIXELS=100000000 \
 CHANDRA_MAX_INPUT_PIXELS=6291456 \
@@ -121,6 +123,10 @@ Each service can run 1 through 32 independent queue callers against its local
 vLLM endpoint. Chandra and Granite are configured separately and default to 16.
 Every caller keeps its own claim, lease, result, retry, and provenance record.
 The selected values are stored in `resource_configuration.json`.
+
+Streaming runs default to unlimited CPU array eligibility, enabled Chandra
+routing, and enabled dynamic GPU rebalancing. Set the corresponding environment
+variables explicitly to override these defaults for controlled comparisons.
 
 When CPU producers remain open but the GPU queue has been idle for 15 minutes,
 the controller releases all requested GPU jobs. CPU producers continue publishing

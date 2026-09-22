@@ -759,7 +759,7 @@ assert pipeline.load_config
         submitter = (
             ROOT / "slurm/scale-experiment/submit_chandra_streaming_pipeline.sh"
         ).read_text()
-        self.assertIn('REBALANCING_MODE="${REBALANCING_MODE:-disabled}"', submitter)
+        self.assertIn('REBALANCING_MODE="${REBALANCING_MODE:-enabled}"', submitter)
         self.assertIn('REBALANCE_PERSISTENCE_SAMPLES="${REBALANCE_PERSISTENCE_SAMPLES:-5}"', submitter)
         self.assertIn('REBALANCE_POLL_SECONDS="${REBALANCE_POLL_SECONDS:-60}"', controller)
         self.assertIn('--maximum-switch-failures', controller)
@@ -910,7 +910,7 @@ assert pipeline.load_config
         submit_phase_block = controller[controller.index("submit_phase()"):]
         self.assertNotIn('timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" env', submit_phase_block)
         self.assertIn('setsid bash "$submitter" &', submit_phase_block)
-        self.assertIn('local routing_mode="${CHANDRA_ROUTING_MODE:-shadow}"', submit_phase_block)
+        self.assertIn('local routing_mode="${CHANDRA_ROUTING_MODE:-enabled}"', submit_phase_block)
         self.assertIn('local binding_phase="scale"', submit_phase_block)
         self.assertNotIn('if [[ "$phase" == "preflight" ]]', submit_phase_block)
         self.assertIn('CHANDRA_ROUTING_MODE="$routing_mode"', submit_phase_block)
