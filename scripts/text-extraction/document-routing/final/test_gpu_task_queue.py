@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import multiprocessing
 import queue as thread_queue
@@ -1129,6 +1130,41 @@ class GpuTaskQueueTests(unittest.TestCase):
             )
             self.assertEqual(failure_metadata["status"], "failed")
             self.assertEqual(failure_metadata["attempt"], 2)
+
+    def test_exhausted_task_with_held_lock_is_skipped_not_fatal(self) -> None:
+        with test_directory() as temporary_folder:
+            queue, _, _ = self.make_queue(
+                Path(temporary_folder), max_attempts=2
+            )
+            first = queue.claim_next_task(
+                "gpsc7", "a100", "job-1", "worker-1", now_epoch=100
+            )
+            assert first
+            queue.complete_claim_failure(
+                first, RuntimeError("first failure"), completed_epoch=101
+            )
+            manifest = queue.claim_task_manifest(first)
+            paths = queue.task_paths(
+                int(manifest["document_index"]), first.task_id
+            )
+            queue.configuration = dataclasses.replace(
+                queue.configuration, max_attempts=1
+            )
+            paths.publication_lock.mkdir()
+
+            skipped = queue.claim_next_task(
+                "gpsc7", "a100", "job-2", "worker-2", now_epoch=102
+            )
+
+            self.assertIsNone(skipped)
+            self.assertFalse(paths.claim_folder.exists())
+            self.assertFalse(paths.terminal_marker.exists())
+
+            paths.publication_lock.rmdir()
+            self.assertIsNone(queue.claim_next_task(
+                "gpsc7", "a100", "job-2", "worker-2", now_epoch=103
+            ))
+            self.assertTrue(paths.terminal_marker.exists())
 
     def test_nonretryable_failure_is_terminal_on_first_attempt(self) -> None:
         """Configuration failures do not repeat under identical conditions."""

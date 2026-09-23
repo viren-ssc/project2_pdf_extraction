@@ -2709,7 +2709,7 @@ class GpuTaskQueue:
         error: str,
         worker: dict[str, str],
         completed_epoch: int,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         task_manifest = self._read_task_manifest(paths)
         task = dict(task_manifest["task"])
         output_folder = Path(str(task["output_folder"])).resolve()
@@ -2718,9 +2718,8 @@ class GpuTaskQueue:
         if not self._acquire_publication_lock(
             paths, lock_token, completed_epoch
         ):
-            raise RuntimeError(
-                f"Could not terminalize exhausted task: {paths.task_id}"
-            )
+            # Another worker or a crashed holder owns the lock; a later poll finishes this task.
+            return None
 
         try:
             if self.result_is_successful(output_folder, task):
