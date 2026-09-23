@@ -214,9 +214,27 @@ class ResumeStreamingExperimentTests(unittest.TestCase):
         self.assertIn("VISION_GPU_COUNT=${values[33]}", wrapper)
         self.assertIn("VISION_STARTUP_MIN_GPUS=${values[34]}", wrapper)
         self.assertNotIn(" initialize ", submitter)
+        self.assertIn("VISION_GPU_COUNT=${settings[16]}", submitter)
+        self.assertIn("VISION_STARTUP_MIN_GPUS=${settings[17]}", submitter)
         self.assertIn("cpu-attempt-ledger", submitter)
         self.assertIn("gpu-queue", submitter)
         self.assertIn("finalize-queue", submitter)
+
+    def test_resumed_coordinator_exports_every_required_setting(self) -> None:
+        coordinator = (
+            ROOT / "slurm/scale-experiment/run_multicluster_coordinator.sh"
+        ).read_text(encoding="utf-8")
+        submitter = (
+            ROOT / "slurm/scale-experiment/submit_resumed_coordinator.sh"
+        ).read_text(encoding="utf-8")
+        required_block = coordinator.split("for name in ", 1)[1].split("\ndo", 1)[0]
+        required = required_block.replace("\\", " ").split()
+        export_line = next(
+            line for line in submitter.splitlines()
+            if line.startswith("export_values=")
+        )
+        missing = [name for name in required if f"{name}=" not in export_line]
+        self.assertEqual(missing, [])
 
 
 if __name__ == "__main__":

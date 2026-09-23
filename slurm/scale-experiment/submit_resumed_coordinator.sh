@@ -47,9 +47,11 @@ print(gpu["client_concurrency"]["chandra"])
 print(gpu["client_concurrency"]["granite"])
 print(gpu["granite_model_id"])
 print(gpu["chandra_model_id"])
+print(gpu["requested_service_count"])
+print(gpu["startup_minimum_services"])
 PY
 )
-(( ${#settings[@]} == 16 )) || { echo "Incomplete persisted settings" >&2; exit 2; }
+(( ${#settings[@]} == 18 )) || { echo "Incomplete persisted settings" >&2; exit 2; }
 
 experiment_root="$RECOVERY_EXPERIMENT_ROOT"
 job_file="$experiment_root/job_ids.tsv"
@@ -61,7 +63,7 @@ reservation="$(dirname -- "$RECOVERY_PLAN")/coordinator_job_submission.tsv"
 printf 'stage\tcluster\tjob_name\tstatus\tjob_id\n' > "$reservation"
 printf 'coordinator\tgpsc5\t%s\tsubmitting\t-\n' "$job_name" >> "$reservation"
 
-export_values="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$RECOVERY_OUTPUT_ROOT,RUN_GROUP=$RECOVERY_RUN_GROUP,RUN_PREFIX=$RECOVERY_RUN_PREFIX,NUM_PDFS=$EXPECTED_DOCUMENTS,ORIGINAL_RECORDS=$RECOVERY_ORIGINAL_RECORDS,EXPERIMENT_ROOT=$experiment_root,DOCUMENT_MANIFEST=$experiment_root/documents.jsonl,RUN_FOLDER_LIST=$experiment_root/run_folders.txt,INDEX_FOLDER=$experiment_root/indices,CPU_ATTEMPT_LEDGER_ROOT=$experiment_root/cpu-attempt-ledger,CPU_TIMING_FOLDER=$experiment_root/cpu-timing,CPU_CONCURRENCY=${settings[0]},GPU_QUEUE_ROOT=$experiment_root/gpu-queue,FINALIZATION_QUEUE_ROOT=$experiment_root/finalize-queue,FINAL_STATUS_FOLDER=$experiment_root/final-status,FINAL_TIMING_FOLDER=$experiment_root/final-timing,V100_WORKERS=0,A100_WORKERS=0,GPU_WORKER_IDLE_SECONDS=${settings[1]},GPU_WORKER_MAX_TASKS=${settings[2]},GPU_WORKER_REPLACEMENT_LIMIT=${settings[3]},CHANDRA_CLIENT_CONCURRENCY=${settings[12]},GRANITE_CLIENT_CONCURRENCY=${settings[13]},FINAL_CONCURRENCY=${settings[4]},FINALIZATION_BATCH_SIZE=${settings[5]},POLL_SECONDS=${settings[6]},QUEUE_SNAPSHOT_SECONDS=${settings[7]},TIMEOUT_SECONDS=${settings[8]},SUBMITTED_EPOCH=$RECOVERY_SUBMITTED_EPOCH,JOB_FILE=$job_file,CHANDRA_ROUTING_MODE=${settings[9]},CHANDRA_FAILURE_FALLBACK=${settings[10]},CHANDRA_ENDPOINT_FILE=,EXTERNAL_CHANDRA_SERVICES=1,RESERVED_ALLOCATION_ID=,RESERVED_ALLOCATION_CLUSTER=gpsc7,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,PROJECT_COMMIT=$EXPECTED_PROJECT_COMMIT,PAGE_CHECKPOINT_SCHEMA_VERSION=${settings[11]},GRANITE_MODEL_ID=${settings[14]},CHANDRA_MODEL_ID=${settings[15]},HOME=$HOME,PATH=$PATH"
+export_values="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$RECOVERY_OUTPUT_ROOT,RUN_GROUP=$RECOVERY_RUN_GROUP,RUN_PREFIX=$RECOVERY_RUN_PREFIX,NUM_PDFS=$EXPECTED_DOCUMENTS,ORIGINAL_RECORDS=$RECOVERY_ORIGINAL_RECORDS,EXPERIMENT_ROOT=$experiment_root,DOCUMENT_MANIFEST=$experiment_root/documents.jsonl,RUN_FOLDER_LIST=$experiment_root/run_folders.txt,INDEX_FOLDER=$experiment_root/indices,CPU_ATTEMPT_LEDGER_ROOT=$experiment_root/cpu-attempt-ledger,CPU_TIMING_FOLDER=$experiment_root/cpu-timing,CPU_CONCURRENCY=${settings[0]},GPU_QUEUE_ROOT=$experiment_root/gpu-queue,FINALIZATION_QUEUE_ROOT=$experiment_root/finalize-queue,FINAL_STATUS_FOLDER=$experiment_root/final-status,FINAL_TIMING_FOLDER=$experiment_root/final-timing,V100_WORKERS=0,A100_WORKERS=0,GPU_WORKER_IDLE_SECONDS=${settings[1]},GPU_WORKER_MAX_TASKS=${settings[2]},GPU_WORKER_REPLACEMENT_LIMIT=${settings[3]},CHANDRA_CLIENT_CONCURRENCY=${settings[12]},GRANITE_CLIENT_CONCURRENCY=${settings[13]},VISION_GPU_COUNT=${settings[16]},VISION_STARTUP_MIN_GPUS=${settings[17]},FINAL_CONCURRENCY=${settings[4]},FINALIZATION_BATCH_SIZE=${settings[5]},POLL_SECONDS=${settings[6]},QUEUE_SNAPSHOT_SECONDS=${settings[7]},TIMEOUT_SECONDS=${settings[8]},SUBMITTED_EPOCH=$RECOVERY_SUBMITTED_EPOCH,JOB_FILE=$job_file,CHANDRA_ROUTING_MODE=${settings[9]},CHANDRA_FAILURE_FALLBACK=${settings[10]},CHANDRA_ENDPOINT_FILE=,EXTERNAL_CHANDRA_SERVICES=1,RESERVED_ALLOCATION_ID=,RESERVED_ALLOCATION_CLUSTER=gpsc7,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,PROJECT_COMMIT=$EXPECTED_PROJECT_COMMIT,PAGE_CHECKPOINT_SCHEMA_VERSION=${settings[11]},GRANITE_MODEL_ID=${settings[14]},CHANDRA_MODEL_ID=${settings[15]},HOME=$HOME,PATH=$PATH"
 
 if submission="$(sbatch --parsable --clusters=gpsc5 --job-name="$job_name" \
     --export="$export_values" \
