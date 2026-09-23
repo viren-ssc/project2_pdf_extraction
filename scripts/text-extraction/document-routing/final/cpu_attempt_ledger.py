@@ -39,6 +39,9 @@ DEFAULT_MEMORY_TIERS_GB = (7, 14, 28, 56)
 DEFAULT_WALLTIME_TIERS_SECONDS = (3600, 7200, 14400, 28800)
 DEFAULT_BACKOFF_SECONDS = (120, 600, 1800)
 DOCUMENT_LOCK_LEASE_SECONDS = 3600
+# Array tasks can start while the submitter is still updating the same records.
+DOCUMENT_LOCK_WAIT_SECONDS = 120
+DOCUMENT_LOCK_POLL_SECONDS = 0.2
 SUBMISSION_LEASE_SECONDS = 300
 SUCCESS_CALLBACK_STABILIZATION_SECONDS = 1200
 NODE_FAILURE_COOLDOWN_SECONDS = 1800
@@ -106,9 +109,10 @@ def document_lock(root: Path, document_id: str) -> Iterator[None]:
     lock = root / "locks" / f"{document_id}.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
     owner_token = uuid.uuid4().hex
-    now_epoch = epoch_now()
+    deadline = time.monotonic() + DOCUMENT_LOCK_WAIT_SECONDS
 
-    for _ in range(2):
+    while True:
+        now_epoch = epoch_now()
         try:
             lock.mkdir()
             write_json_atomically(
@@ -131,19 +135,25 @@ def document_lock(root: Path, document_id: str) -> Iterator[None]:
                 except FileNotFoundError:
                     continue
             if expires_epoch > now_epoch:
-                raise RuntimeError(
-                    f"Document is already locked: {document_id}"
-                ) from error
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"Document is already locked: {document_id}"
+                    ) from error
+                time.sleep(DOCUMENT_LOCK_POLL_SECONDS)
+                continue
             stale = root / "locks" / (
                 f"{document_id}.stale-{now_epoch}-{uuid.uuid4().hex}"
             )
             try:
                 os.rename(lock, stale)
             except (FileNotFoundError, OSError):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"Could not recover document lock: {document_id}"
+                    ) from error
+                time.sleep(DOCUMENT_LOCK_POLL_SECONDS)
                 continue
             shutil.rmtree(stale, ignore_errors=True)
-    else:
-        raise RuntimeError(f"Could not recover document lock: {document_id}")
     try:
         yield
     finally:

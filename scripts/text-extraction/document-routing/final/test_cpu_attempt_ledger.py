@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
 import types
 import unittest
 import uuid
@@ -1010,10 +1011,30 @@ class CpuAttemptLedgerTests(unittest.TestCase):
     def test_document_lock_rejects_duplicate_coordinator_action(self) -> None:
         with test_directory() as root:
             ledger = self.make_ledger(root)
+            with mock.patch.object(LEDGER, "DOCUMENT_LOCK_WAIT_SECONDS", 0):
+                with LEDGER.document_lock(ledger.root, "doc-1"):
+                    with self.assertRaisesRegex(RuntimeError, "already locked"):
+                        with LEDGER.document_lock(ledger.root, "doc-1"):
+                            pass
+
+    def test_document_lock_waits_for_short_concurrent_holder(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            acquired = threading.Event()
+            release = threading.Event()
+
+            def hold_lock() -> None:
+                with LEDGER.document_lock(ledger.root, "doc-1"):
+                    acquired.set()
+                    release.wait(5)
+
+            holder = threading.Thread(target=hold_lock)
+            holder.start()
+            self.assertTrue(acquired.wait(5))
+            threading.Timer(0.5, release.set).start()
             with LEDGER.document_lock(ledger.root, "doc-1"):
-                with self.assertRaisesRegex(RuntimeError, "already locked"):
-                    with LEDGER.document_lock(ledger.root, "doc-1"):
-                        pass
+                self.assertTrue(release.is_set())
+            holder.join(5)
 
     def test_expired_document_lock_is_reclaimed(self) -> None:
         with test_directory() as root:

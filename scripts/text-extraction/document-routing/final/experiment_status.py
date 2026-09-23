@@ -281,7 +281,8 @@ def exact_slurm_jobs(experiment_root: Path, query: bool) -> list[dict[str, Any]]
             ]
             try:
                 output = subprocess.run(
-                    command, check=True, capture_output=True, text=True
+                    command, check=True, capture_output=True, text=True,
+                    timeout=30,
                 ).stdout
                 record["allocations"] = [
                     {
@@ -293,7 +294,13 @@ def exact_slurm_jobs(experiment_root: Path, query: bool) -> list[dict[str, Any]]
                     for row in output.splitlines()
                     if len(values := row.split("|")) >= 4
                 ]
-            except (OSError, subprocess.CalledProcessError) as error:
+            except subprocess.CalledProcessError as error:
+                # squeue rejects IDs that have already left the queue.
+                if "Invalid job id" in (error.stderr or ""):
+                    record["allocations"] = []
+                else:
+                    record["query_error"] = f"{type(error).__name__}: {error}"
+            except (OSError, subprocess.TimeoutExpired) as error:
                 record["query_error"] = f"{type(error).__name__}: {error}"
         jobs.append(record)
     return jobs
