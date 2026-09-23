@@ -338,6 +338,8 @@ def controller_values(plan: dict[str, Any]) -> list[str]:
         str(coordinator["timeout_seconds"]),
         str(plan["configuration"]["chandra_routing_mode"]),
         str(plan["configuration"]["experiment_phase"]),
+        str(gpu["requested_service_count"]),
+        str(gpu["startup_minimum_services"]),
     ]
 
 

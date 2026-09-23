@@ -60,6 +60,8 @@ class ResumeStreamingExperimentTests(unittest.TestCase):
             },
             "gpu": {
                 "worker_replacement_limit": 3,
+                "requested_service_count": 8,
+                "startup_minimum_services": 2,
                 "client_concurrency": {"chandra": 16, "granite": 16},
                 "gpu_memory_utilization": 0.9,
                 "max_num_seqs": {"chandra": 16, "granite": 16},
@@ -159,7 +161,9 @@ class ResumeStreamingExperimentTests(unittest.TestCase):
             self.assertEqual(plan["status"]["finalization"]["pipeline_complete"], 1)
             verified = RESUME.verify_plan(plan_path)
             self.assertEqual(verified["immutable_sha256"], plan["immutable_sha256"])
-            self.assertEqual(len(RESUME.controller_values(verified)), 33)
+            values = RESUME.controller_values(verified)
+            self.assertEqual(len(values), 35)
+            self.assertEqual(values[33:], ["8", "2"])
 
             session.mkdir(parents=True)
             write_json(session / "session.json", {
@@ -207,6 +211,8 @@ class ResumeStreamingExperimentTests(unittest.TestCase):
         self.assertIn("check_no_live_experiment_jobs", wrapper)
         self.assertIn("RECOVERY_PLAN", controller)
         self.assertIn("submit_resumed_coordinator.sh", controller)
+        self.assertIn("VISION_GPU_COUNT=${values[33]}", wrapper)
+        self.assertIn("VISION_STARTUP_MIN_GPUS=${values[34]}", wrapper)
         self.assertNotIn(" initialize ", submitter)
         self.assertIn("cpu-attempt-ledger", submitter)
         self.assertIn("gpu-queue", submitter)
