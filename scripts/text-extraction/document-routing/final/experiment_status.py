@@ -379,7 +379,9 @@ def build_status(experiment_root: Path, query_slurm: bool = False) -> dict[str, 
     original_records = int(
         configuration.get("original_source_records", len(audits)) or len(audits)
     )
-    requested = int(configuration.get("requested_sample_size", 1000) or 1000)
+    requested = int(
+        configuration.get("requested_sample_size", len(documents)) or len(documents)
+    )
     source_classes = Counter(str(item.get("classification")) for item in audits)
     expected_source_indices = set(range(original_records))
     observed_source_indices = {

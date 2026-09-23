@@ -702,9 +702,13 @@ fi
 
 reconcile_cpu_allocations() {
     assert_coordinator_ownership
+    local settled_folder="$CPU_ATTEMPT_LEDGER_ROOT/settled-arrays" reconcile_output
+    mkdir -m 700 -p "$settled_folder"
     while IFS=$'\t' read -r stage cluster job_id
     do
         [[ "$job_id" =~ ^[0-9]+$ ]] || continue
+        # Finished arrays cannot change outcomes; skipping them keeps each poll short.
+        [[ ! -f "$settled_folder/$cluster-$job_id" ]] || continue
         index_list=""
         if [[ "$stage" =~ ^cpu_initial_m([0-9]+)_t([0-9]+)$ ]]; then
             index_list="$INDEX_FOLDER/cpu-initial-${cluster}-m${BASH_REMATCH[1]}-t${BASH_REMATCH[2]}.txt"
@@ -718,12 +722,17 @@ reconcile_cpu_allocations() {
             continue
         fi
         [[ -f "$index_list" ]] || continue
-        python3 "$CPU_LEDGER_SCRIPT" reconcile-slurm \
+        if reconcile_output="$(python3 "$CPU_LEDGER_SCRIPT" reconcile-slurm \
             --ledger-root "$CPU_ATTEMPT_LEDGER_ROOT" \
             --cluster "$cluster" \
             --job-id "$job_id" \
-            --index-list "$index_list" > /dev/null || \
+            --index-list "$index_list")"; then
+            if grep -q '"settled": true' <<< "$reconcile_output"; then
+                : > "$settled_folder/$cluster-$job_id"
+            fi
+        else
             echo "CPU allocation reconciliation deferred for $job_id on $cluster." >&2
+        fi
     done < "$JOB_FILE"
 }
 

@@ -23,10 +23,12 @@ for name in PROJECT_ROOT PROJECT2_STATE_ROOT SCALE_PDF_LIST \
     GRANITE_MODEL_ID CHANDRA_CLIENT_CONCURRENCY GRANITE_CLIENT_CONCURRENCY \
     VISION_GPU_MEMORY_UTILIZATION VISION_MAX_NUM_SEQS \
     VISION_GPU_COUNT VISION_STARTUP_MIN_GPUS \
-    EXPERIMENT_PHASE EXPECTED_DOCUMENTS
+    EXPERIMENT_PHASE
 do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
 done
+# Only recovery supplies a count; fresh runs size themselves from input preparation.
+EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-auto}"
 
 session_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py"
 submitter="$PROJECT_ROOT/slurm/scale-experiment/submit_multicluster_experiment.sh"
@@ -707,7 +709,7 @@ submit_phase() {
     else
         env \
             PROJECT_ROOT="$PROJECT_ROOT" SOURCE_PDF_LIST="$list" PDF_ROOT="$pdf_root" RUN_PREFIX="$prefix" \
-            RUN_GROUP="$prefix" REQUESTED_SAMPLE_SIZE="$size" EXPERIMENT_PHASE="$phase" V100_WORKERS=0 A100_WORKERS=0 \
+            RUN_GROUP="$prefix" EXPERIMENT_PHASE="$phase" V100_WORKERS=0 A100_WORKERS=0 \
             EXTERNAL_CHANDRA_SERVICES=1 SERVICE_SESSION_ROOT="$SERVICE_SESSION_ROOT" \
             CHANDRA_ROUTING_MODE="$routing_mode" CHANDRA_FAILURE_FALLBACK=enabled \
             CHANDRA_CLIENT_CONCURRENCY="$CHANDRA_CLIENT_CONCURRENCY" \

@@ -389,17 +389,15 @@ assert pipeline.load_config
         self.assertNotIn("PREFLIGHT_PDF_LIST", submitter)
         self.assertIn('PDF_ROOT="$pdf_root"', controller)
         self.assertIn('EXPERIMENT_PHASE="${EXPERIMENT_PHASE:-optimized}"', submitter)
-        self.assertIn('canary) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-100}"', submitter)
-        self.assertIn('baseline|optimized) EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-auto}"', submitter)
-        self.assertIn('EXPECTED_DOCUMENTS must be auto or a positive integer', submitter)
-        self.assertNotIn('baseline and optimized require 1000', submitter)
+        self.assertNotIn("EXPECTED_DOCUMENTS", submitter)
+        self.assertNotIn("Canary requires exactly 100", submitter)
+        self.assertIn('EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-auto}"', controller)
         self.assertIn('"$EXPECTED_DOCUMENTS" 1', controller)
         self.assertIn('if [[ "$size" == "auto" ]]', controller)
-        self.assertIn('REQUESTED_SAMPLE_SIZE="$NUM_PDFS"', inner_submitter)
-        self.assertIn(
-            'REQUESTED_SAMPLE_SIZE must be auto or a positive integer',
-            inner_submitter,
-        )
+        self.assertNotIn("REQUESTED_SAMPLE_SIZE", controller)
+        self.assertNotIn("REQUESTED_SAMPLE_SIZE", inner_submitter)
+        self.assertNotIn("Exact-sample gate failed", inner_submitter)
+        self.assertIn("if (( NUM_PDFS == 0 )); then", inner_submitter)
         self.assertIn('EXPERIMENT_PHASE="$phase"', controller)
         self.assertIn('canary_readiness.json', controller)
         self.assertIn('Canary readiness gate failed', controller)
@@ -1093,6 +1091,20 @@ assert pipeline.load_config
         self.assertIn('python3 "$session_tool" unbound-count', controller)
         self.assertNotIn("bound_service_count < VISION_GPU_COUNT", controller)
         self.assertIn('split(":")[0] != sys.argv[3]', service)
+
+    def test_coordinator_skips_settled_cpu_arrays(self) -> None:
+        coordinator = (
+            ROOT / "slurm/scale-experiment/run_multicluster_coordinator.sh"
+        ).read_text(encoding="utf-8")
+        block = coordinator[
+            coordinator.index("reconcile_cpu_allocations()") :
+            coordinator.index("recover_reserved_job_id()")
+        ]
+        self.assertLess(
+            block.index('[[ ! -f "$settled_folder/$cluster-$job_id" ]] || continue'),
+            block.index("reconcile-slurm"),
+        )
+        self.assertIn("grep -q '\"settled\": true'", block)
 
     def test_idle_gpu_release_is_bounded_and_rebinds_on_new_work(self) -> None:
         submitter = (

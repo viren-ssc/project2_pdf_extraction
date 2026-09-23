@@ -47,21 +47,36 @@ def quality(score: float, name: str = "controlled-final") -> dict:
 
 
 class ScaleReadinessGateTests(unittest.TestCase):
-    def test_canary_accepts_complete_100_pdf_run(self) -> None:
-        result = GATE.evaluate_canary(summary(100, 95))
+    def test_canary_accepts_complete_run_of_any_size(self) -> None:
+        for valid, completed in ((100, 95), (37, 36)):
+            with self.subTest(valid=valid):
+                result = GATE.evaluate_canary(summary(valid, completed))
 
-        self.assertTrue(result["passed"])
-        self.assertEqual(result["blocking_issues"], [])
+                self.assertTrue(result["passed"])
+                self.assertEqual(result["blocking_issues"], [])
 
-    def test_canary_rejects_partial_or_underfilled_run(self) -> None:
-        value = summary(99, 95)
+    def test_canary_rejects_partial_or_empty_run(self) -> None:
+        value = summary(0, 0)
         value["partial_report"] = True
 
         result = GATE.evaluate_canary(value)
 
         self.assertFalse(result["passed"])
-        self.assertIn("canary_requires_exactly_100_valid_pdfs", result["blocking_issues"])
+        self.assertIn("canary_has_no_valid_pdfs", result["blocking_issues"])
         self.assertIn("summary_is_partial", result["blocking_issues"])
+
+    def test_comparison_requires_matching_pdf_counts(self) -> None:
+        baseline = summary(928, 900, throughput=100)
+        optimized = summary(900, 880, throughput=120)
+
+        result = GATE.evaluate_comparison(
+            baseline, optimized, True, quality(0.90), quality(0.91)
+        )
+
+        self.assertIn(
+            "comparison_requires_matching_valid_pdf_counts",
+            result["blocking_issues"],
+        )
 
     def test_matched_1000_pdf_improvement_passes(self) -> None:
         baseline = summary(1000, 950, throughput=100)

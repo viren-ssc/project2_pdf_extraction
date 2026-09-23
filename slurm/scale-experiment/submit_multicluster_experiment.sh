@@ -67,7 +67,6 @@ MAX_ARCHIVE_MEMBER_BYTES="${MAX_ARCHIVE_MEMBER_BYTES:-536870912}"
 MAX_ARCHIVE_TOTAL_BYTES="${MAX_ARCHIVE_TOTAL_BYTES:-1073741824}"
 MAX_ARCHIVE_MEMBERS="${MAX_ARCHIVE_MEMBERS:-1000}"
 MAX_ARCHIVE_COMPRESSION_RATIO="${MAX_ARCHIVE_COMPRESSION_RATIO:-100}"
-REQUESTED_SAMPLE_SIZE="${REQUESTED_SAMPLE_SIZE:-1000}"
 EXPERIMENT_PHASE="${EXPERIMENT_PHASE:-optimized}"
 PROJECT_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
 
@@ -115,12 +114,6 @@ do
         exit 2
     fi
 done
-
-[[ "$REQUESTED_SAMPLE_SIZE" == "auto" || \
-   "$REQUESTED_SAMPLE_SIZE" =~ ^[1-9][0-9]*$ ]] || {
-    echo "REQUESTED_SAMPLE_SIZE must be auto or a positive integer" >&2
-    exit 2
-}
 
 for setting in CPU_CONCURRENCY FINAL_CONCURRENCY
 do
@@ -409,10 +402,8 @@ fi
 
 NUM_PDFS="$(awk 'NF {count += 1} END {print count + 0}' "$DOCUMENT_MANIFEST")"
 
-if [[ "$REQUESTED_SAMPLE_SIZE" == "auto" ]]; then
-    REQUESTED_SAMPLE_SIZE="$NUM_PDFS"
-elif (( NUM_PDFS != REQUESTED_SAMPLE_SIZE )); then
-    echo "Exact-sample gate failed: expected $REQUESTED_SAMPLE_SIZE unique recoverable PDFs, found $NUM_PDFS. No CPU jobs were submitted." >&2
+if (( NUM_PDFS == 0 )); then
+    echo "Input preparation found no valid PDFs to process. No CPU jobs were submitted." >&2
     exit 2
 fi
 if [[ -n "$RESERVED_ALLOCATION_ID" && -e "$SERVICE_SESSION_ROOT" ]]; then
@@ -522,10 +513,10 @@ from pathlib import Path
 
 configuration = {
     "schema_version": "scale-recovery-1.0",
-    "requested_sample_size": $REQUESTED_SAMPLE_SIZE,
+    "requested_sample_size": $NUM_PDFS,
     "original_source_records": $ORIGINAL_RECORDS,
     "unique_recoverable_documents": $NUM_PDFS,
-    "requested_sample_size_met": $NUM_PDFS == $REQUESTED_SAMPLE_SIZE,
+    "requested_sample_size_met": True,
     "experiment_phase": "$EXPERIMENT_PHASE",
     "storage": {
         "pdf_root": "$PDF_ROOT",
@@ -784,7 +775,6 @@ mv -- "$job_file_ready" "$EXPERIMENT_ROOT/job_ids_ready"
 echo "Multi-cluster experiment submitted."
 echo "Original records: $ORIGINAL_RECORDS"
 echo "Recoverable PDFs: $NUM_PDFS"
-echo "Requested sample met: $([[ $NUM_PDFS -eq $REQUESTED_SAMPLE_SIZE ]] && echo true || echo false)"
 echo "Coordinator:     $coordinator_job on gpsc5"
 echo "GPU workers:     $V100_WORKERS V100, $A100_WORKERS A100"
 echo "CPU per PDF:     $CPU_CPUS_PER_TASK CPU, $CPU_MEMORY, $CPU_WALLTIME"

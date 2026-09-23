@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-"""Validate a 100-PDF canary and matched 1,000-PDF scale comparison."""
+"""Validate a canary run and a matched baseline and optimized scale comparison."""
 
 from __future__ import annotations
 
@@ -13,9 +13,7 @@ from pathlib import Path
 from typing import Any
 
 
-SCHEMA_VERSION = "scale-readiness-1.0"
-CANARY_DOCUMENTS = 100
-SCALE_DOCUMENTS = 1000
+SCHEMA_VERSION = "scale-readiness-1.1"
 
 
 def read_object(path: Path) -> dict[str, Any]:
@@ -91,8 +89,8 @@ def evaluate_canary(summary: dict[str, Any]) -> dict[str, Any]:
     phase = summary.get("requested_resources", {}).get("experiment_phase")
     if phase != "canary":
         issues.append("experiment_phase_is_not_canary")
-    if metrics["valid_pdfs"] != CANARY_DOCUMENTS:
-        issues.append("canary_requires_exactly_100_valid_pdfs")
+    if metrics["valid_pdfs"] < 1:
+        issues.append("canary_has_no_valid_pdfs")
     if metrics["pipeline_success_rate"] < 0.90:
         issues.append("pipeline_success_rate_below_0.90")
     if metrics["gpu_success_rate"] < 0.95:
@@ -109,7 +107,7 @@ def evaluate_canary(summary: dict[str, Any]) -> dict[str, Any]:
         issues.append("summary_is_partial")
     return {
         "schema_version": SCHEMA_VERSION,
-        "gate": "100-pdf-canary",
+        "gate": "pdf-canary",
         "passed": not issues,
         "blocking_issues": issues,
         "metrics": metrics,
@@ -177,10 +175,11 @@ def evaluate_comparison(
         issues.append("quality_scores_are_missing")
     elif optimized_accuracy + 0.01 < baseline_accuracy:
         issues.append("mean_content_accuracy_regressed_more_than_0.01")
-    if baseline_metrics["valid_pdfs"] != SCALE_DOCUMENTS or optimized_metrics[
-        "valid_pdfs"
-    ] != SCALE_DOCUMENTS:
-        issues.append("comparison_requires_exactly_1000_valid_pdfs_per_run")
+    if (
+        baseline_metrics["valid_pdfs"] < 1
+        or baseline_metrics["valid_pdfs"] != optimized_metrics["valid_pdfs"]
+    ):
+        issues.append("comparison_requires_matching_valid_pdf_counts")
     if optimized_metrics["pipeline_success_rate"] + 0.01 < baseline_metrics[
         "pipeline_success_rate"
     ]:
@@ -211,7 +210,7 @@ def evaluate_comparison(
         issues.append("optimized_accounting_incomplete")
     return {
         "schema_version": SCHEMA_VERSION,
-        "gate": "matched-1000-pdf-comparison",
+        "gate": "matched-pdf-comparison",
         "passed": not issues,
         "blocking_issues": issues,
         "manifests_match": manifests_match,

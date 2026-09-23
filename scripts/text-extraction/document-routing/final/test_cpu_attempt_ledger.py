@@ -41,6 +41,7 @@ class CpuAttemptLedgerTests(unittest.TestCase):
         max_attempts: int = 12,
         document_count: int = 1,
         resource_profile: dict[str, int] | None = None,
+        backoff_seconds: tuple[int, ...] = (0, 0, 0),
     ) -> LEDGER.CpuAttemptLedger:
         documents = root / "documents.jsonl"
         runs = root / "runs.txt"
@@ -74,7 +75,7 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             runs,
             LEDGER.RetryConfiguration(
                 max_attempts=max_attempts,
-                backoff_seconds=(0, 0, 0),
+                backoff_seconds=backoff_seconds,
                 chandra_failure_fallback=fallback,
             ),
         )
@@ -632,7 +633,9 @@ class CpuAttemptLedgerTests(unittest.TestCase):
                     "gpsc5", "8515066", index_path
                 )
 
-            self.assertEqual(result, {"reconciled": 1, "skipped": 0})
+            self.assertEqual(
+                result, {"reconciled": 1, "skipped": 0, "settled": True}
+            )
             self.assertEqual(ledger.documents()[0]["status"], "retry_pending")
 
     def test_complete_partial_output_is_recovered_before_retry(self) -> None:
@@ -721,6 +724,84 @@ class CpuAttemptLedgerTests(unittest.TestCase):
             archive = Path(str(result["archive_path"]))
             self.assertFalse(run.exists())
             self.assertEqual((archive / "partial.txt").read_text(encoding="utf-8"), "keep")
+
+    def test_resource_failures_retry_without_backoff(self) -> None:
+        for cause, expected_delay in (
+            ("out_of_memory", 0),
+            ("timeout", 0),
+            ("extraction_error", 0),
+            ("node_failure", 120),
+        ):
+            with self.subTest(cause=cause), test_directory() as root:
+                ledger = self.make_ledger(root, backoff_seconds=(120, 600, 1800))
+                document = self.fail_attempt(ledger, cause)
+
+                self.assertEqual(document["status"], "retry_pending")
+                self.assertEqual(document["retry_after_epoch"], 101 + expected_delay)
+
+    def test_stale_array_row_does_not_end_newer_attempt(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            document = LEDGER.read_json(ledger.document_path("doc-1"))
+            document.update(scheduled_job_id="200", scheduled_array_index=0)
+            LEDGER.write_json_atomically(ledger.document_path("doc-1"), document)
+            ledger.begin_attempt("doc-1", "gpsc6", "201", "0", started_epoch=100)
+
+            def row(parent: str, state: str) -> dict[str, str]:
+                return {
+                    "JobID": f"{parent}_0", "JobIDRaw": parent, "State": state,
+                    "Reason": "None", "ExitCode": "1:0", "MaxRSS": "",
+                }
+
+            stale = ledger.reconcile_allocation_records(
+                [row("100", "COMPLETED")], [0], "gpsc5", "100", now_epoch=9000
+            )
+            self.assertEqual(stale, {"reconciled": 0, "skipped": 1})
+            self.assertEqual(ledger.documents()[0]["status"], "running")
+
+            current = ledger.reconcile_allocation_records(
+                [row("200", "FAILED")], [0], "gpsc6", "200", now_epoch=9001
+            )
+            self.assertEqual(current, {"reconciled": 1, "skipped": 0})
+            self.assertEqual(ledger.documents()[0]["status"], "retry_pending")
+
+    def test_array_settles_only_when_no_document_depends_on_it(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root)
+            document = LEDGER.read_json(ledger.document_path("doc-1"))
+            document.update(
+                status="running", scheduled_job_id="300", scheduled_array_index=0
+            )
+            LEDGER.write_json_atomically(ledger.document_path("doc-1"), document)
+            ended = [{"JobID": "300_0", "State": "COMPLETED"}]
+
+            self.assertFalse(ledger.array_is_settled("300", ended, 1, set()))
+            document["status"] = "retry_pending"
+            LEDGER.write_json_atomically(ledger.document_path("doc-1"), document)
+            self.assertTrue(ledger.array_is_settled("300", ended, 1, set()))
+            self.assertFalse(ledger.array_is_settled("300", ended, 1, {"300_0"}))
+            self.assertFalse(ledger.array_is_settled("300", ended, 2, set()))
+            self.assertFalse(ledger.array_is_settled(
+                "300", [{"JobID": "300_0", "State": "PENDING"}], 1, set()
+            ))
+
+    def test_fallback_submission_records_array_positions(self) -> None:
+        with test_directory() as root:
+            ledger = self.make_ledger(root, document_count=2)
+            folder = ledger.root / "fallback-batches" / "fallback-1"
+            folder.mkdir(parents=True)
+            LEDGER.write_json_atomically(folder / "batch.json", {
+                "reservation_id": "fallback-1", "cluster": "gpsc5",
+                "document_indices": [2, 1], "status": "planned",
+            })
+
+            ledger.record_fallback_submission("fallback-1", True, "400", now_epoch=100)
+            positions = {
+                item["document_id"]: item["scheduled_array_index"]
+                for item in ledger.documents()
+            }
+
+            self.assertEqual(positions, {"doc-1": 1, "doc-2": 0})
 
     def test_retry_plans_batch_documents_by_cluster_and_resource(self) -> None:
         with test_directory() as root:

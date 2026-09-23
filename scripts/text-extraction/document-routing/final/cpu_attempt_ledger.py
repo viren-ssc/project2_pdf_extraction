@@ -38,6 +38,13 @@ CLUSTER_ROTATION = ("gpsc5", "gpsc6", "gpsc7", "gpsc8")
 DEFAULT_MEMORY_TIERS_GB = (7, 14, 28, 56)
 DEFAULT_WALLTIME_TIERS_SECONDS = (3600, 7200, 14400, 28800)
 DEFAULT_BACKOFF_SECONDS = (120, 600, 1800)
+# These causes already change the retry (bigger tier or clean retry), so waiting adds nothing.
+IMMEDIATE_RETRY_CAUSES = {
+    "out_of_memory",
+    "timeout",
+    "docling_timeout_with_missing_page_images",
+    "extraction_error",
+}
 DOCUMENT_LOCK_LEASE_SECONDS = 3600
 # Array tasks can start while the submitter is still updating the same records.
 DOCUMENT_LOCK_WAIT_SECONDS = 120
@@ -884,6 +891,8 @@ class CpuAttemptLedger:
         backoff = self.configuration.backoff_seconds[
             min(max(failure_count - 1, 0), len(self.configuration.backoff_seconds) - 1)
         ]
+        if cause in IMMEDIATE_RETRY_CAUSES:
+            backoff = 0
         document.update(
             status="retry_pending",
             terminal=False,
@@ -992,6 +1001,18 @@ class CpuAttemptLedger:
                     write_json_atomically(
                         self.document_path(document["document_id"]), document
                     )
+                skipped += 1
+                continue
+            scheduled_job_id = str(document.get("scheduled_job_id") or "")
+            scheduled_array_index = document.get("scheduled_array_index")
+            if scheduled_job_id.isdigit() and (
+                scheduled_job_id != record_parent_job_id
+                or (
+                    scheduled_array_index is not None
+                    and str(scheduled_array_index) != str(array_index)
+                )
+            ):
+                # A row from an earlier array must not end a newer attempt.
                 skipped += 1
                 continue
             cause = classify_failure(
@@ -1121,8 +1142,42 @@ class CpuAttemptLedger:
             for line in index_path.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
-        return self.reconcile_allocation_records(
+        result = self.reconcile_allocation_records(
             records, indices, cluster, job_id, active_job_ids=active_job_ids
+        )
+        result["settled"] = self.array_is_settled(
+            job_id, records, len(indices), active_job_ids
+        )
+        return result
+
+    def array_is_settled(
+        self,
+        job_id: str,
+        records: list[dict[str, Any]],
+        task_count: int,
+        active_job_ids: set[str],
+    ) -> bool:
+        """Return whether an array can no longer change any document outcome."""
+
+        if active_job_ids:
+            return False
+        ended_tasks = set()
+        for record in records:
+            parsed = parse_array_job_id(record.get("JobID"))
+            if parsed is None or parsed[0] != job_id:
+                continue
+            if normalize_slurm_state(record.get("State")) in {
+                "PENDING", "RUNNING", "REQUEUED", "RESIZING", "SUSPENDED",
+            }:
+                return False
+            ended_tasks.add(parsed[1])
+        if len(ended_tasks) < task_count:
+            return False
+        return not any(
+            str(document.get("scheduled_job_id") or "") == job_id
+            and not document["terminal"]
+            and document["status"] in {"scheduled", "running"}
+            for document in self.documents()
         )
 
     def archive_partial_run(
@@ -1386,15 +1441,19 @@ class CpuAttemptLedger:
             submission_lease_expires_epoch=0,
         )
         write_json_atomically(batch_path, batch)
-        indices = set(int(item) for item in batch["document_indices"])
+        positions = {
+            int(item): position
+            for position, item in enumerate(batch["document_indices"])
+        }
         for document in self.documents():
-            if int(document["document_index"]) not in indices:
+            if int(document["document_index"]) not in positions:
                 continue
             document.update(
                 status=("chandra_fallback_scheduled" if success else "chandra_fallback_pending"),
                 fallback_after_epoch=(0 if success else now_epoch + 120),
                 fallback_submission_error=error or None,
                 scheduled_job_id=job_id,
+                scheduled_array_index=positions[int(document["document_index"])],
                 scheduled_epoch=now_epoch if success else document.get("scheduled_epoch"),
                 updated_epoch=now_epoch,
             )
