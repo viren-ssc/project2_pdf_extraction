@@ -28,7 +28,7 @@ do
     [[ -n "${!name:-}" ]] || { echo "$name was not supplied" >&2; exit 2; }
 done
 # Only recovery supplies a count; fresh runs size themselves from input preparation.
-EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-auto}"
+export EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-auto}"
 
 session_tool="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/service_session.py"
 submitter="$PROJECT_ROOT/slurm/scale-experiment/submit_multicluster_experiment.sh"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -391,7 +392,7 @@ assert pipeline.load_config
         self.assertIn('EXPERIMENT_PHASE="${EXPERIMENT_PHASE:-optimized}"', submitter)
         self.assertNotIn("EXPECTED_DOCUMENTS", submitter)
         self.assertNotIn("Canary requires exactly 100", submitter)
-        self.assertIn('EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-auto}"', controller)
+        self.assertIn('export EXPECTED_DOCUMENTS="${EXPECTED_DOCUMENTS:-auto}"', controller)
         self.assertIn('"$EXPECTED_DOCUMENTS" 1', controller)
         self.assertIn('if [[ "$size" == "auto" ]]', controller)
         self.assertNotIn("REQUESTED_SAMPLE_SIZE", controller)
@@ -1091,6 +1092,19 @@ assert pipeline.load_config
         self.assertIn('python3 "$session_tool" unbound-count', controller)
         self.assertNotIn("bound_service_count < VISION_GPU_COUNT", controller)
         self.assertIn('split(":")[0] != sys.argv[3]', service)
+
+    def test_controller_python_reads_only_exported_variables(self) -> None:
+        controller = (
+            ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh"
+        ).read_text(encoding="utf-8")
+        supplied_block = controller.split("for name in ", 1)[1].split("\ndo", 1)[0]
+        supplied = set(supplied_block.replace("\\", " ").split())
+        for name in set(re.findall(r'os\.environ\["([A-Z_]+)"\]', controller)):
+            with self.subTest(name=name):
+                self.assertTrue(
+                    name in supplied or f"export {name}=" in controller,
+                    f"{name} is read by embedded Python but never exported",
+                )
 
     def test_coordinator_skips_settled_cpu_arrays(self) -> None:
         coordinator = (
