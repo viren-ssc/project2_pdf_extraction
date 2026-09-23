@@ -718,6 +718,10 @@ identity = f"{sys.argv[3]}:{slot}:{sys.argv[5]}"
 if not matches:
     print("WAIT")
     raise SystemExit(0)
+if len(matches) == 1 and str(matches[0].get("identity", "")).split(":")[0] != sys.argv[3]:
+    # The binding still names the failed job this replacement took over from.
+    print("WAIT")
+    raise SystemExit(0)
 if len(matches) != 1 or matches[0].get("identity") != identity or matches[0].get("gpu_uuid") != sys.argv[6]:
     raise SystemExit("service identity was not authorized by the controller")
 print("BOUND")

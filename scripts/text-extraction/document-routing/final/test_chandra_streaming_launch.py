@@ -1032,6 +1032,68 @@ assert pipeline.load_config
                 )
             self.assertEqual(SESSION.read_object(second)["binding_generation"], 2)
 
+    def test_replacement_service_is_counted_as_unbound(self) -> None:
+        with test_directory() as root:
+            configuration = root / "configuration.json"
+            configuration.write_text("{}", encoding="utf-8")
+            original = [
+                {
+                    "slot": slot,
+                    "job_id": str(100 + slot),
+                    "generation": 1,
+                    "gpu_uuid": f"GPU-{slot}",
+                    "model_kind": "granite",
+                    "model_id": "granite-id",
+                }
+                for slot in range(2)
+            ]
+            self.assertEqual(SESSION.unbound_live_service_count(root), 0)
+            with mock.patch.object(
+                SESSION, "validate_live_services", return_value=original
+            ):
+                SESSION.publish_binding(
+                    root, 1, "scale", root / "experiment", root / "queue",
+                    4, "abc123", configuration,
+                )
+                self.assertEqual(SESSION.unbound_live_service_count(root), 0)
+            replacement = {**original[1], "job_id": "205", "gpu_uuid": "GPU-9"}
+            with mock.patch.object(
+                SESSION, "validate_live_services",
+                return_value=[original[0], replacement],
+            ):
+                self.assertEqual(SESSION.unbound_live_service_count(root), 1)
+            with mock.patch.object(
+                SESSION, "validate_live_services",
+                side_effect=ValueError("no healthy services"),
+            ):
+                self.assertEqual(SESSION.unbound_live_service_count(root), 0)
+
+    def test_controller_replaces_failed_services_before_aborting(self) -> None:
+        controller = (
+            ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh"
+        ).read_text(encoding="utf-8")
+        service = (
+            ROOT / "slurm/scale-experiment/run_chandra_service.sh"
+        ).read_text(encoding="utf-8")
+        failure_block = controller[
+            controller.index("service_failure()") :
+            controller.index("recover_initial_submissions()")
+        ]
+        self.assertLess(
+            failure_block.index('replace_service_slot "$slot" "$job" "$state" && continue'),
+            failure_block.index("return 0"),
+        )
+        self.assertIn(
+            'VISION_SERVICE_MAX_REPLACEMENTS="${VISION_SERVICE_MAX_REPLACEMENTS:-$VISION_GPU_COUNT}"',
+            controller,
+        )
+        self.assertIn("SERVICE_REPLACEMENTS >= VISION_SERVICE_MAX_REPLACEMENTS", controller)
+        self.assertIn('submit_service_slot "$slot" < /dev/null', controller)
+        self.assertIn("replaced\\tslot-%s", controller)
+        self.assertIn('python3 "$session_tool" unbound-count', controller)
+        self.assertNotIn("bound_service_count < VISION_GPU_COUNT", controller)
+        self.assertIn('split(":")[0] != sys.argv[3]', service)
+
     def test_idle_gpu_release_is_bounded_and_rebinds_on_new_work(self) -> None:
         submitter = (
             ROOT / "slurm" / "scale-experiment" /

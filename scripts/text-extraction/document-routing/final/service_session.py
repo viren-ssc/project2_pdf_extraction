@@ -329,6 +329,20 @@ def publish_binding(
     return path
 
 
+def unbound_live_service_count(root: Path) -> int:
+    """Count healthy services that the active queue binding does not name."""
+
+    try:
+        active = read_object(root / "active-binding.json")
+        live = validate_live_services(root, minimum_services=1)
+    except (FileNotFoundError, ValueError):
+        return 0
+    bound = {
+        str(item.get("identity")) for item in active.get("expected_services", [])
+    }
+    return sum(service_identity(item) not in bound for item in live)
+
+
 def record(root: Path, category: str, slot: int, generation: int,
            value: dict[str, Any]) -> None:
     configured_slots = (
@@ -372,6 +386,8 @@ def parse_args() -> argparse.Namespace:
     verify_live.add_argument("--require-both-models", action="store_true")
     live_count = commands.add_parser("live-count")
     live_count.add_argument("--root", type=Path, required=True)
+    unbound_count = commands.add_parser("unbound-count")
+    unbound_count.add_argument("--root", type=Path, required=True)
     for command in ("accept", "detach", "exit", "fence"):
         child = commands.add_parser(command)
         child.add_argument("--root", type=Path, required=True)
@@ -408,6 +424,8 @@ def main() -> None:
         )
     elif args.command == "live-count":
         print(len(validate_live_services(args.root, minimum_services=1)))
+    elif args.command == "unbound-count":
+        print(unbound_live_service_count(args.root))
     else:
         category = {
             "accept": "accepted",

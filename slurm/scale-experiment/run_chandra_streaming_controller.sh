@@ -54,6 +54,9 @@ REBALANCE_BENEFIT_MULTIPLIER="${REBALANCE_BENEFIT_MULTIPLIER:-2.0}"
 REBALANCE_SWITCH_COST_SECONDS="${REBALANCE_SWITCH_COST_SECONDS:-300}"
 REBALANCE_MAX_SWITCH_FAILURES="${REBALANCE_MAX_SWITCH_FAILURES:-2}"
 GPU_IDLE_RELEASE_SECONDS="${GPU_IDLE_RELEASE_SECONDS:-900}"
+VISION_SERVICE_MAX_REPLACEMENTS="${VISION_SERVICE_MAX_REPLACEMENTS:-$VISION_GPU_COUNT}"
+SERVICE_REPLACEMENTS=0
+SUBMITTED_SERVICE_JOB=""
 CHANDRA_MAX_SOURCE_PIXELS="${CHANDRA_MAX_SOURCE_PIXELS:-100000000}"
 CHANDRA_MAX_INPUT_PIXELS="${CHANDRA_MAX_INPUT_PIXELS:-6291456}"
 CHANDRA_MAX_INPUT_EDGE="${CHANDRA_MAX_INPUT_EDGE:-4096}"
@@ -245,6 +248,7 @@ service_failure() {
                 fi
                 [[ -z "$live_state" ]] || continue
                 echo "Vision service slot $slot job $job terminated: $state" >&2
+                replace_service_slot "$slot" "$job" "$state" && continue
                 return 0
                 ;;
         esac
@@ -578,19 +582,16 @@ PY
 service_tag="$(printf '%s' "$RUN_FAMILY" | sha256sum | cut -c1-12)"
 printf 'stage\tcluster\tjob_name\tstatus\tjob_id\n' > "$SERVICE_RESERVATIONS"
 
-submit_service_jobs() {
-    local slot service_model_kind service_export service_job_name job
+submit_service_slot() {
+    local slot="$1" service_model_kind service_export service_job_name job
     local chandra_service_count=$(((VISION_GPU_COUNT + 1) / 2))
-    : > "$SERVICE_SESSION_ROOT/service_jobs.tsv"
-    for ((slot = 0; slot < VISION_GPU_COUNT; slot += 1))
-    do
-        if (( slot < chandra_service_count )); then
-            service_model_kind="chandra"
-        else
-            service_model_kind="granite"
-        fi
-        service_model_kind="$(python3 - "$SERVICE_SESSION_ROOT" "$slot" \
-            "$service_model_kind" <<'PY'
+    if (( slot < chandra_service_count )); then
+        service_model_kind="chandra"
+    else
+        service_model_kind="granite"
+    fi
+    service_model_kind="$(python3 - "$SERVICE_SESSION_ROOT" "$slot" \
+        "$service_model_kind" <<'PY'
 import json, re, sys
 from pathlib import Path
 root, slot, fallback = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
@@ -599,27 +600,56 @@ records = [(int(match.group(1)), path) for path in (root / "accepted").glob(
     f"slot-{slot}-generation-*.json") if (match := pattern.fullmatch(path.name))]
 print(json.loads(max(records)[1].read_text())["model_kind"] if records else fallback)
 PY
-        )"
-        service_export="PROJECT_ROOT=$PROJECT_ROOT,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,SERVICE_SLOT=$slot,SERVICE_MODEL_KIND=$service_model_kind,PROJECT_COMMIT=$project_commit,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,CHANDRA_CLIENT_CONCURRENCY=$CHANDRA_CLIENT_CONCURRENCY,GRANITE_CLIENT_CONCURRENCY=$GRANITE_CLIENT_CONCURRENCY,VISION_GPU_MEMORY_UTILIZATION=$VISION_GPU_MEMORY_UTILIZATION,VISION_MAX_NUM_SEQS=$VISION_MAX_NUM_SEQS,CHANDRA_MAX_SOURCE_PIXELS=$CHANDRA_MAX_SOURCE_PIXELS,CHANDRA_MAX_INPUT_PIXELS=$CHANDRA_MAX_INPUT_PIXELS,CHANDRA_MAX_INPUT_EDGE=$CHANDRA_MAX_INPUT_EDGE,HOME=$HOME,PATH=$PATH"
-        service_job_name="p2-${service_tag}-${service_model_kind}-${slot}"
-        printf 'vision_service\tgpsc7\t%s\tsubmitting\t-\n' \
+    )"
+    service_export="PROJECT_ROOT=$PROJECT_ROOT,SERVICE_SESSION_ROOT=$SERVICE_SESSION_ROOT,SERVICE_SLOT=$slot,SERVICE_MODEL_KIND=$service_model_kind,PROJECT_COMMIT=$project_commit,CHANDRA_MODEL_ID=$CHANDRA_MODEL_ID,GRANITE_MODEL_ID=$GRANITE_MODEL_ID,CHANDRA_CLIENT_CONCURRENCY=$CHANDRA_CLIENT_CONCURRENCY,GRANITE_CLIENT_CONCURRENCY=$GRANITE_CLIENT_CONCURRENCY,VISION_GPU_MEMORY_UTILIZATION=$VISION_GPU_MEMORY_UTILIZATION,VISION_MAX_NUM_SEQS=$VISION_MAX_NUM_SEQS,CHANDRA_MAX_SOURCE_PIXELS=$CHANDRA_MAX_SOURCE_PIXELS,CHANDRA_MAX_INPUT_PIXELS=$CHANDRA_MAX_INPUT_PIXELS,CHANDRA_MAX_INPUT_EDGE=$CHANDRA_MAX_INPUT_EDGE,HOME=$HOME,PATH=$PATH"
+    service_job_name="p2-${service_tag}-${service_model_kind}-${slot}"
+    printf 'vision_service\tgpsc7\t%s\tsubmitting\t-\n' \
+        "$service_job_name" >> "$SERVICE_RESERVATIONS"
+    job="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
+        sbatch --parsable --clusters=gpsc7 --job-name="$service_job_name" \
+        --export="$service_export" \
+        "$PROJECT_ROOT/slurm/scale-experiment/run_chandra_service.sh")"
+    job="${job%%;*}"
+    if [[ ! "$job" =~ ^[0-9]+$ ]]; then
+        printf 'vision_service\tgpsc7\t%s\tfailed\t-\n' \
             "$service_job_name" >> "$SERVICE_RESERVATIONS"
-        job="$(timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
-            sbatch --parsable --clusters=gpsc7 --job-name="$service_job_name" \
-            --export="$service_export" \
-            "$PROJECT_ROOT/slurm/scale-experiment/run_chandra_service.sh")"
-        job="${job%%;*}"
-        if [[ ! "$job" =~ ^[0-9]+$ ]]; then
-            printf 'vision_service\tgpsc7\t%s\tfailed\t-\n' \
-                "$service_job_name" >> "$SERVICE_RESERVATIONS"
-            echo "Unexpected vision service job ID: $job" >&2
-            return 1
-        fi
-        printf '%s\t%s\n' "$slot" "$job" \
+        echo "Unexpected vision service job ID: $job" >&2
+        return 1
+    fi
+    printf 'vision_service\tgpsc7\t%s\taccepted\t%s\n' \
+        "$service_job_name" "$job" >> "$SERVICE_RESERVATIONS"
+    SUBMITTED_SERVICE_JOB="$job"
+}
+
+submit_service_jobs() {
+    local slot
+    : > "$SERVICE_SESSION_ROOT/service_jobs.tsv"
+    for ((slot = 0; slot < VISION_GPU_COUNT; slot += 1))
+    do
+        submit_service_slot "$slot" || return 1
+        printf '%s\t%s\n' "$slot" "$SUBMITTED_SERVICE_JOB" \
             >> "$SERVICE_SESSION_ROOT/service_jobs.tsv"
-        printf 'vision_service\tgpsc7\t%s\taccepted\t%s\n' \
-            "$service_job_name" "$job" >> "$SERVICE_RESERVATIONS"
     done
+}
+
+replace_service_slot() {
+    local slot="$1" old_job="$2" state="$3" updated
+    if (( SERVICE_REPLACEMENTS >= VISION_SERVICE_MAX_REPLACEMENTS )); then
+        echo "Vision service replacement limit ($VISION_SERVICE_MAX_REPLACEMENTS) reached" >&2
+        return 1
+    fi
+    # Callers read service_jobs.tsv on stdin, so keep sbatch and python off it.
+    submit_service_slot "$slot" < /dev/null || return 1
+    SERVICE_REPLACEMENTS=$((SERVICE_REPLACEMENTS + 1))
+    updated="$SERVICE_SESSION_ROOT/service_jobs.tsv.tmp.$$"
+    awk -F '\t' -v OFS='\t' -v slot="$slot" -v job="$SUBMITTED_SERVICE_JOB" \
+        '$1 == slot {$2 = job} {print}' \
+        "$SERVICE_SESSION_ROOT/service_jobs.tsv" > "$updated"
+    mv -- "$updated" "$SERVICE_SESSION_ROOT/service_jobs.tsv"
+    printf '%s\treplaced\tslot-%s\t%s-%s-to-%s\n' "$(date +%s)" "$slot" \
+        "$old_job" "$state" "$SUBMITTED_SERVICE_JOB" \
+        >> "$SERVICE_SESSION_ROOT/gpu-lifecycle.tsv"
+    echo "Replaced vision service slot $slot job $old_job ($state) with job $SUBMITTED_SERVICE_JOB ($SERVICE_REPLACEMENTS of $VISION_SERVICE_MAX_REPLACEMENTS replacements used)" >&2
 }
 
 stop_service_jobs() {
@@ -658,7 +688,7 @@ submit_phase() {
     local binding_phase="scale"
     local routing_mode="${CHANDRA_ROUTING_MODE:-enabled}"
     local services_active=1 idle_since=0 binding_generation="$generation"
-    local bound_service_count=0 live_service_count=0
+    local bound_service_count=0 unbound_service_count=0
     local queue_values production_complete pending_tasks active_claims
     validate_service_jobs "$VISION_STARTUP_MIN_GPUS" || { echo "The minimum vision service set must be running before phase submission" >&2; return 1; }
     ACTIVE_EXPERIMENT_ROOT="$experiment_root"
@@ -772,10 +802,11 @@ PY
                 return 1
             }
         read -r production_complete pending_tasks active_claims <<< "$queue_values"
-        if (( services_active == 1 && bound_service_count < VISION_GPU_COUNT )); then
-            live_service_count="$(python3 "$session_tool" live-count \
+        if (( services_active == 1 )); then
+            # Late joiners and replacements both appear as healthy services the binding does not name.
+            unbound_service_count="$(python3 "$session_tool" unbound-count \
                 --root "$SERVICE_SESSION_ROOT" 2>/dev/null || printf '0')"
-            if (( live_service_count > bound_service_count )); then
+            if (( unbound_service_count > 0 )); then
                 binding_generation=$((binding_generation + 1))
                 if timeout --signal=KILL "${ACTIVE_COMMAND_TIMEOUT_SECONDS}s" \
                     python3 "$session_tool" bind --root "$SERVICE_SESSION_ROOT" \
@@ -785,7 +816,8 @@ PY
                     --producer-count "$size" --project-commit "$project_commit" \
                     --configuration "$experiment_root/resource_configuration.json" \
                     --minimum-services "$VISION_STARTUP_MIN_GPUS"; then
-                    bound_service_count="$live_service_count"
+                    bound_service_count="$(python3 "$session_tool" live-count \
+                        --root "$SERVICE_SESSION_ROOT" 2>/dev/null || printf '0')"
                     printf '%s\texpanded\tbinding-%s\t%s-services\n' \
                         "$now_epoch" "$binding_generation" "$bound_service_count" \
                         >> "$SERVICE_SESSION_ROOT/gpu-lifecycle.tsv"
