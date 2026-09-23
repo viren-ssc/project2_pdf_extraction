@@ -1106,6 +1106,51 @@ assert pipeline.load_config
                     f"{name} is read by embedded Python but never exported",
                 )
 
+    def test_scheduler_query_treats_departed_squeue_job_as_empty(self) -> None:
+        controller = (
+            ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh"
+        ).read_text(encoding="utf-8")
+        block = controller[
+            controller.index("scheduler_query() {") :
+            controller.index("cleanup() {")
+        ]
+        git_bash = Path("C:/Program Files/Git/bin/bash.exe")
+        bash = str(git_bash) if git_bash.is_file() else shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is unavailable")
+        with test_directory() as root:
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            for name, message in (
+                ("squeue", "slurm_load_jobs error: Invalid job id specified"),
+                ("sacct", "sacct unavailable"),
+            ):
+                command = fake_bin / name
+                command.write_text(
+                    f"#!/usr/bin/env bash\necho '{message}' >&2\nexit 1\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+                command.chmod(0o755)
+            script = (
+                "set -euo pipefail\n"
+                f"export PATH=\"$(cd '{fake_bin.as_posix()}' && pwd):$PATH\"\n"
+                "SCHEDULER_QUERY_ATTEMPTS=5 SCHEDULER_QUERY_RETRY_SECONDS=0\n"
+                "ACTIVE_COMMAND_TIMEOUT_SECONDS=10 SIGNAL_CLEANUP_DEADLINE=0\n"
+                "sleep_with_cleanup_deadline() { :; }\n"
+                + block
+                + "result=\"$(scheduler_query squeue -h -j 1)\"; echo \"squeue=[$result]\"\n"
+                "if scheduler_query sacct -j 1; then echo sacct=ok; else echo sacct=failed; fi\n"
+            )
+            completed = subprocess.run(
+                [bash, "-c", script], capture_output=True, text=True, timeout=60
+            )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("squeue=[]", completed.stdout)
+        self.assertIn("sacct=failed", completed.stdout)
+        self.assertNotIn("attempt 1/5 failed: slurm_load_jobs", completed.stderr)
+
     def test_coordinator_skips_settled_cpu_arrays(self) -> None:
         coordinator = (
             ROOT / "slurm/scale-experiment/run_multicluster_coordinator.sh"

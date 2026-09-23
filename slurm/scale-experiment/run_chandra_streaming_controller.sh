@@ -131,6 +131,11 @@ scheduler_query() {
             status=$?
         fi
         error_output="$(<"$error_file")"
+        # squeue -j errors for jobs that already left the queue; that means "not queued", not an outage.
+        if [[ "$1" == "squeue" && "$error_output" == *"Invalid job id specified"* ]]; then
+            rm -f "$error_file"
+            return 0
+        fi
         echo "Scheduler query attempt $attempt/$SCHEDULER_QUERY_ATTEMPTS failed: $error_output" >&2
         if (( attempt < SCHEDULER_QUERY_ATTEMPTS )); then
             if ! sleep_with_cleanup_deadline "$SCHEDULER_QUERY_RETRY_SECONDS"; then
