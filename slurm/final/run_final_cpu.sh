@@ -129,7 +129,7 @@ if [[ -n "${PAGE_CHECKPOINT_ROOT:-}" ]]; then
     EXTRACT_COMMAND+=(
         --page-checkpoint-root "$PAGE_CHECKPOINT_ROOT"
         --page-checkpoint-schema-version
-        "${PAGE_CHECKPOINT_SCHEMA_VERSION:-page-checkpoint-1.0}"
+        "${PAGE_CHECKPOINT_SCHEMA_VERSION:-page-checkpoint-1.1}"
     )
 fi
 

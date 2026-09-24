@@ -126,7 +126,7 @@ class OcrRoutingTests(unittest.TestCase):
             is_scan_candidate=True,
         )
         self.assertTrue(decision["is_scan_candidate"])
-        self.assertEqual(decision["schema_version"], "ocr-routing-2.0")
+        self.assertEqual(decision["schema_version"], "ocr-routing-3.0")
 
     def test_clipped_coverage_is_page_local(self) -> None:
         first_page_boxes = [
@@ -219,6 +219,179 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertIn("\n", quality["text"])
         self.assertEqual(decision["selected_text_source"], "tesseract")
         self.assertFalse(decision["submit"])
+
+    def test_tesseract_acceptance_fails_when_one_check_fails(self) -> None:
+        quality = {
+            "execution_succeeded": True,
+            "text": "The Government of Canada report is clear today",
+            "word_count": 8,
+            "mean_confidence": 71.0,
+            "median_confidence": 95.0,
+            "low_confidence_fraction": 0.0,
+            "empty_line_rate": 0.0,
+            "recognized_text_coverage": 0.02,
+            "lexicality": 0.5,
+            "repeated_token_fraction": 0.0,
+            "suspicious_output": False,
+        }
+        features = ROUTING.compute_quality_features(
+            quality["text"], tesseract_quality=quality
+        )
+        decision = ROUTING.route_page(
+            features,
+            mode="shadow",
+            page_class="printed_scan",
+            is_scan_candidate=True,
+        )
+        acceptance = decision["tesseract_acceptance"]
+        self.assertFalse(acceptance["accepted"])
+        self.assertEqual(acceptance["maximum_failed_checks"], 0)
+        self.assertIn("tesseract_low_mean_confidence", acceptance["failed_checks"])
+        self.assertEqual(len(acceptance["checks"]), 12)
+
+    def test_docling_tesseract_similarity_is_not_independent(self) -> None:
+        quality = {
+            "execution_succeeded": True,
+            "text": "The Government of Canada report is clear today",
+            "word_count": 8,
+            "mean_confidence": 95.0,
+            "median_confidence": 95.0,
+            "low_confidence_fraction": 0.0,
+            "empty_line_rate": 0.0,
+            "recognized_text_coverage": 0.02,
+            "lexicality": 0.5,
+            "repeated_token_fraction": 0.0,
+            "suspicious_output": False,
+        }
+        features = ROUTING.compute_quality_features(
+            quality["text"],
+            tesseract_quality=quality,
+            docling_uses_tesseract=True,
+        )
+        decision = ROUTING.route_page(
+            features,
+            mode="shadow",
+            page_class="printed_scan",
+            is_scan_candidate=True,
+        )
+        similarity_check = next(
+            check for check in decision["tesseract_acceptance"]["checks"]
+            if check["name"] == "minimum_independent_similarity"
+        )
+        self.assertEqual(similarity_check["status"], "not_applicable")
+        self.assertTrue(decision["tesseract_acceptance"]["accepted"])
+
+    def test_complex_scan_routes_before_tesseract_acceptance(self) -> None:
+        quality = {
+            "execution_succeeded": True,
+            "text": "The Government of Canada report is clear today",
+            "word_count": 8,
+            "mean_confidence": 95.0,
+            "median_confidence": 95.0,
+            "low_confidence_fraction": 0.0,
+            "empty_line_rate": 0.0,
+            "recognized_text_coverage": 0.02,
+            "lexicality": 0.5,
+            "repeated_token_fraction": 0.0,
+            "suspicious_output": False,
+        }
+        features = ROUTING.compute_quality_features(
+            quality["text"],
+            tesseract_quality=quality,
+            docling_uses_tesseract=True,
+            table_coverage=0.25,
+            picture_coverage=0.4,
+        )
+        decision = ROUTING.route_page(
+            features,
+            mode="shadow",
+            page_class="printed_scan",
+            is_scan_candidate=True,
+        )
+        self.assertGreaterEqual(decision["complexity"]["score"], 2)
+        self.assertEqual(decision["shadow_selected_text_source"], "chandra")
+        self.assertIn("COMPLEX_SCAN", decision["reasons"])
+
+    def test_picture_routing_suppresses_handwriting_and_allows_distinct_chart(self) -> None:
+        policy = ROUTING.load_routing_policy()
+        picture = {
+            "image_file": "crop.png",
+            "bounding_box": {"left": 0, "top": 0, "right": 40, "bottom": 40},
+            "classification": {
+                "granite_task_type": "chart",
+                "is_chart": True,
+                "top_confidence": 0.98,
+            },
+        }
+        handwriting = PIPELINE.picture_routing_decision(
+            picture,
+            {
+                "shadow_selected_text_source": "chandra",
+                "selected_text_source": "docling",
+                "tesseract_acceptance": {
+                    "critical_failures": ["tesseract_suspicious_output"]
+                },
+            },
+            policy,
+            page_width=100,
+            page_height=100,
+            page_class="handwriting_or_flattened_form",
+            form_candidate=False,
+            table_boxes=[],
+        )
+        distinct = PIPELINE.picture_routing_decision(
+            picture,
+            {
+                "shadow_selected_text_source": "chandra",
+                "selected_text_source": "docling",
+                "tesseract_acceptance": {"critical_failures": []},
+            },
+            policy,
+            page_width=100,
+            page_height=100,
+            page_class="printed_scan",
+            form_candidate=False,
+            table_boxes=[],
+        )
+        self.assertFalse(handwriting["granite_eligible"])
+        self.assertIn(
+            "POSSIBLE_HANDWRITING_CHART_CONFUSION",
+            handwriting["granite_suppression_reasons"],
+        )
+        self.assertTrue(distinct["granite_eligible"])
+        self.assertIn(
+            "DISTINCT_CHART_AND_CHANDRA_PAGE",
+            distinct["granite_routing_reasons"],
+        )
+
+    def test_page_sized_chart_is_suppressed_on_chandra_page(self) -> None:
+        policy = ROUTING.load_routing_policy()
+        result = PIPELINE.picture_routing_decision(
+            {
+                "image_file": "crop.png",
+                "bounding_box": {"left": 0, "top": 0, "right": 90, "bottom": 90},
+                "classification": {
+                    "granite_task_type": "chart",
+                    "is_chart": True,
+                    "top_confidence": 0.99,
+                },
+            },
+            {
+                "shadow_selected_text_source": "chandra",
+                "tesseract_acceptance": {"critical_failures": []},
+            },
+            policy,
+            page_width=100,
+            page_height=100,
+            page_class="printed_scan",
+            form_candidate=False,
+            table_boxes=[],
+        )
+        self.assertFalse(result["granite_eligible"])
+        self.assertIn(
+            "GRANITE_SUPPRESSED_CHANDRA_PAGE",
+            result["granite_suppression_reasons"],
+        )
 
     def test_formula_precedence_and_common_symbol_guard(self) -> None:
         no_formula = ROUTING.math_span_evidence([

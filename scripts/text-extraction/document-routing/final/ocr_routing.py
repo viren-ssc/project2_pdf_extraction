@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 
 
-ROUTING_SCHEMA_VERSION = "ocr-routing-2.0"
-CHANDRA_TASK_SCHEMA_VERSION = "chandra-task-2.0"
-ROUTING_POLICY_VERSION = "cpu-first-ocr-2.0"
+ROUTING_SCHEMA_VERSION = "ocr-routing-3.0"
+CHANDRA_TASK_SCHEMA_VERSION = "chandra-task-2.1"
+ROUTING_POLICY_VERSION = "ocr-routing-policy-2.0"
 ROUTING_MODES = {"off", "shadow", "enabled"}
 PAGE_CLASSES = {
     "digital_text",
@@ -422,10 +422,11 @@ def load_routing_policy(path: Path | None = None) -> dict[str, Any]:
     policy = json.loads(policy_path.read_text(encoding="utf-8"))
     required = {
         "schema_version", "policy_version", "deployment_status", "thresholds",
+        "complexity_thresholds", "picture_routing",
     }
     if not isinstance(policy, dict) or set(policy) != required:
         raise ValueError("Routing policy fields differ from the supported schema")
-    if policy["schema_version"] != "ocr-routing-policy-1.0":
+    if policy["schema_version"] != "ocr-routing-policy-2.0":
         raise ValueError("Unsupported routing policy schema")
     thresholds = policy.get("thresholds")
     expected_thresholds = {
@@ -437,6 +438,24 @@ def load_routing_policy(path: Path | None = None) -> dict[str, Any]:
     }
     if not isinstance(thresholds, dict) or set(thresholds) != expected_thresholds:
         raise ValueError("Routing policy thresholds differ from the supported schema")
+    if int(thresholds["maximum_failed_checks"]) != 0:
+        raise ValueError("Conservative routing requires maximum_failed_checks to be zero")
+    expected_complexity = {
+        "minimum_table_coverage", "minimum_form_coverage",
+        "minimum_picture_coverage", "minimum_text_region_count",
+        "maximum_fragmented_text_coverage", "complex_empty_line_rate",
+        "complex_similarity", "minimum_skew_degrees",
+        "maximum_clipping_fraction", "maximum_border_noise",
+        "minimum_content_type_coverage", "direct_chandra_score",
+    }
+    if set(policy["complexity_thresholds"]) != expected_complexity:
+        raise ValueError("Routing policy complexity thresholds differ from the supported schema")
+    expected_picture = {
+        "minimum_chart_confidence", "strong_chart_confidence",
+        "page_sized_crop_coverage", "maximum_distinct_chart_coverage",
+    }
+    if set(policy["picture_routing"]) != expected_picture:
+        raise ValueError("Routing policy picture thresholds differ from the supported schema")
     if policy["deployment_status"] not in {"shadow", "production"}:
         raise ValueError("Routing policy deployment_status must be shadow or production")
     return {**policy, "path": str(policy_path)}
@@ -448,6 +467,7 @@ def compute_quality_features(
     *,
     tesseract_quality: dict[str, Any] | None = None,
     image_quality: dict[str, Any] | None = None,
+    docling_uses_tesseract: bool = False,
     **page_evidence: Any,
 ) -> dict[str, Any]:
     """Combine retained text, Tesseract, image, and cross-output evidence."""
@@ -461,6 +481,13 @@ def compute_quality_features(
     page_width = float(page_evidence.get("page_width", 0.0) or 0.0)
     page_height = float(page_evidence.get("page_height", 0.0) or 0.0)
     tesseract = dict(tesseract_quality or {})
+    docling_similarity = edit_similarity(str(tesseract.get("text") or ""), docling_text)
+    native_similarity = edit_similarity(str(tesseract.get("text") or ""), native_text)
+    independent_similarities = []
+    if native_similarity is not None:
+        independent_similarities.append({"source": "native", "value": native_similarity})
+    if docling_similarity is not None and not docling_uses_tesseract:
+        independent_similarities.append({"source": "docling", "value": docling_similarity})
     return {
         "character_count": len(visible),
         "word_count": len(words),
@@ -469,16 +496,120 @@ def compute_quality_features(
         "repetition_ratio": round(_ratio(repeated, len(lines)), 6),
         "native_character_count": native_visible,
         "native_docling_edit_similarity": edit_similarity(native_text, docling_text),
-        "tesseract_docling_edit_similarity": edit_similarity(
-            str(tesseract.get("text") or ""), docling_text
-        ),
-        "tesseract_native_edit_similarity": edit_similarity(
-            str(tesseract.get("text") or ""), native_text
-        ),
+        "tesseract_docling_edit_similarity": docling_similarity,
+        "tesseract_native_edit_similarity": native_similarity,
+        "docling_uses_tesseract": bool(docling_uses_tesseract),
+        "independent_text_comparisons": independent_similarities,
         "text_density": round(_ratio(len(visible), max(page_width * page_height, 1.0)), 9),
         "tesseract_quality": tesseract,
         "image_quality": dict(image_quality or {}),
         **page_evidence,
+    }
+
+
+def tesseract_acceptance(
+    tesseract: dict[str, Any],
+    features: dict[str, Any],
+    policy: dict[str, Any],
+    *,
+    nonblank: bool,
+) -> dict[str, Any]:
+    """Return every Tesseract check and a fail-closed acceptance decision."""
+
+    thresholds = policy["thresholds"]
+    checks: list[dict[str, Any]] = []
+
+    def add_check(
+        name: str,
+        value: Any,
+        threshold: Any,
+        passed: bool | None,
+        reason: str,
+        *,
+        critical: bool = False,
+    ) -> None:
+        checks.append({
+            "name": name,
+            "value": value,
+            "threshold": threshold,
+            "status": "not_applicable" if passed is None else "pass" if passed else "fail",
+            "reason_code": reason,
+            "critical": critical,
+        })
+
+    execution = tesseract.get("execution_succeeded")
+    add_check(
+        "execution_succeeded", execution, True,
+        execution is True, "tesseract_execution_failed", critical=True,
+    )
+    word_count = tesseract.get("word_count")
+    zero_yield_passed = None if not nonblank else (
+        word_count is not None and int(word_count) > 0
+    )
+    add_check(
+        "nonblank_zero_yield", word_count, "> 0", zero_yield_passed,
+        "tesseract_nonblank_zero_yield", critical=True,
+    )
+    specifications = (
+        ("minimum_word_count", "word_count", "minimum_word_count", lambda a, b: int(a) >= b, "tesseract_low_word_count", False),
+        ("minimum_mean_confidence", "mean_confidence", "minimum_mean_confidence", lambda a, b: float(a) >= b, "tesseract_low_mean_confidence", False),
+        ("minimum_median_confidence", "median_confidence", "minimum_median_confidence", lambda a, b: float(a) >= b, "tesseract_low_median_confidence", False),
+        ("maximum_low_confidence_fraction", "low_confidence_fraction", "maximum_low_confidence_fraction", lambda a, b: float(a) <= b, "tesseract_many_low_confidence_words", False),
+        ("maximum_empty_line_rate", "empty_line_rate", "maximum_empty_line_rate", lambda a, b: float(a) <= b, "tesseract_incomplete_regions", False),
+        ("minimum_text_coverage", "recognized_text_coverage", "minimum_text_coverage", lambda a, b: float(a) >= b, "tesseract_low_text_coverage", False),
+        ("minimum_lexicality", "lexicality", "minimum_lexicality", lambda a, b: float(a) >= b, "tesseract_low_lexicality", False),
+        ("maximum_repeated_token_fraction", "repeated_token_fraction", "maximum_repeated_token_fraction", lambda a, b: float(a) <= b, "tesseract_repeated_tokens", True),
+    )
+    for name, field, threshold_name, comparison, reason, critical in specifications:
+        value = tesseract.get(field)
+        threshold = thresholds[threshold_name]
+        add_check(
+            name, value, threshold,
+            value is not None and comparison(value, threshold),
+            reason, critical=critical,
+        )
+    suspicious = tesseract.get("suspicious_output")
+    add_check(
+        "no_suspicious_output", suspicious, False,
+        suspicious is not None and suspicious is False,
+        "tesseract_suspicious_output", critical=True,
+    )
+    comparisons = features.get("independent_text_comparisons")
+    if comparisons is None:
+        comparisons = [
+            {"source": "native", "value": features.get("tesseract_native_edit_similarity")}
+        ]
+        if not features.get("docling_uses_tesseract", False):
+            comparisons.append({
+                "source": "docling",
+                "value": features.get("tesseract_docling_edit_similarity"),
+            })
+    comparable = [
+        item for item in comparisons
+        if isinstance(item, dict) and item.get("value") is not None
+    ]
+    similarity = max((float(item["value"]) for item in comparable), default=None)
+    add_check(
+        "minimum_independent_similarity", similarity,
+        thresholds["minimum_cross_output_similarity"],
+        None if similarity is None else similarity >= thresholds["minimum_cross_output_similarity"],
+        "tesseract_cross_output_disagreement", critical=True,
+    )
+    failures = [check["reason_code"] for check in checks if check["status"] == "fail"]
+    critical_failures = [
+        check["reason_code"] for check in checks
+        if check["status"] == "fail" and check["critical"]
+    ]
+    accepted = (
+        not critical_failures
+        and len(failures) <= int(thresholds["maximum_failed_checks"])
+    )
+    return {
+        "checks": checks,
+        "failed_checks": failures,
+        "critical_failures": critical_failures,
+        "maximum_failed_checks": int(thresholds["maximum_failed_checks"]),
+        "accepted": accepted,
     }
 
 
@@ -489,70 +620,76 @@ def tesseract_quality_gate(
     *,
     nonblank: bool,
 ) -> tuple[bool, list[str]]:
-    """Apply the calibrated, explainable Tesseract acceptance rule."""
+    """Apply the Tesseract gate while retaining its legacy tuple interface."""
 
-    if not tesseract.get("execution_succeeded"):
-        return False, ["tesseract_execution_failed"]
-    if nonblank and int(tesseract.get("word_count", 0) or 0) == 0:
-        return False, ["tesseract_nonblank_zero_yield"]
-    thresholds = policy["thresholds"]
-    failures: list[str] = []
-    checks = (
-        (
-            int(tesseract.get("word_count", 0) or 0)
-            < thresholds["minimum_word_count"],
-            "tesseract_low_word_count",
-        ),
-        (
-            float(tesseract.get("mean_confidence", 0.0) or 0.0)
-            < thresholds["minimum_mean_confidence"],
-            "tesseract_low_mean_confidence",
-        ),
-        (
-            float(tesseract.get("median_confidence", 0.0) or 0.0)
-            < thresholds["minimum_median_confidence"],
-            "tesseract_low_median_confidence",
-        ),
-        (
-            float(tesseract.get("low_confidence_fraction", 0.0) or 0.0)
-            > thresholds["maximum_low_confidence_fraction"],
-            "tesseract_many_low_confidence_words",
-        ),
-        (
-            float(tesseract.get("empty_line_rate", 0.0) or 0.0)
-            > thresholds["maximum_empty_line_rate"],
-            "tesseract_incomplete_regions",
-        ),
-        (
-            float(tesseract.get("recognized_text_coverage", 0.0) or 0.0)
-            < thresholds["minimum_text_coverage"],
-            "tesseract_low_text_coverage",
-        ),
-        (
-            float(tesseract.get("lexicality", 0.0) or 0.0)
-            < thresholds["minimum_lexicality"],
-            "tesseract_low_lexicality",
-        ),
-        (
-            float(tesseract.get("repeated_token_fraction", 0.0) or 0.0)
-            > thresholds["maximum_repeated_token_fraction"],
-            "tesseract_repeated_tokens",
-        ),
-        (
-            bool(tesseract.get("suspicious_output")),
-            "tesseract_suspicious_output",
-        ),
+    acceptance = tesseract_acceptance(
+        tesseract, features, policy, nonblank=nonblank
     )
-    failures.extend(reason for failed, reason in checks if failed)
+    return bool(acceptance["accepted"]), list(acceptance["failed_checks"])
+
+
+def compute_complexity_score(
+    features: dict[str, Any], policy: dict[str, Any]
+) -> dict[str, Any]:
+    """Score deterministic layout signals that make scan OCR risky."""
+
+    thresholds = policy["complexity_thresholds"]
+    signals: list[dict[str, Any]] = []
+
+    def add(name: str, active: bool, value: Any, threshold: Any) -> None:
+        signals.append({
+            "name": name,
+            "active": bool(active),
+            "value": value,
+            "threshold": threshold,
+        })
+
+    table_coverage = float(features.get("table_coverage", 0.0) or 0.0)
+    form_coverage = float(features.get("form_coverage", 0.0) or 0.0)
+    picture_coverage = float(features.get("picture_coverage", 0.0) or 0.0)
+    text_coverage = float(features.get("text_like_coverage", 0.0) or 0.0)
+    text_regions = int(features.get("docling_text_region_count", 0) or 0)
+    empty_line_rate = features.get("tesseract_quality", {}).get("empty_line_rate")
+    comparisons = features.get("independent_text_comparisons", [])
     similarities = [
-        features.get("tesseract_docling_edit_similarity"),
-        features.get("tesseract_native_edit_similarity"),
+        float(item["value"]) for item in comparisons
+        if isinstance(item, dict) and item.get("value") is not None
     ]
-    comparable = [float(value) for value in similarities if value is not None]
-    if comparable and max(comparable) < thresholds["minimum_cross_output_similarity"]:
-        failures.append("tesseract_cross_output_disagreement")
-    accepted = len(failures) <= int(thresholds["maximum_failed_checks"])
-    return accepted, failures
+    similarity = max(similarities) if similarities else None
+    image = features.get("image_quality", {})
+    rotation = abs(float(features.get("rotation", 0.0) or 0.0))
+    skew = abs(float(image.get("estimated_skew_degrees", 0.0) or 0.0))
+    clipping = float(image.get("clipping_fraction", 0.0) or 0.0)
+    border_noise = float(image.get("page_border_noise", 0.0) or 0.0)
+    add("table_coverage", table_coverage >= thresholds["minimum_table_coverage"], table_coverage, thresholds["minimum_table_coverage"])
+    add("form_coverage", bool(features.get("form_candidate")) or form_coverage >= thresholds["minimum_form_coverage"], form_coverage, thresholds["minimum_form_coverage"])
+    add("picture_coverage", picture_coverage >= thresholds["minimum_picture_coverage"], picture_coverage, thresholds["minimum_picture_coverage"])
+    add("fragmented_text_regions", text_regions >= thresholds["minimum_text_region_count"] and text_coverage < thresholds["maximum_fragmented_text_coverage"], {"regions": text_regions, "coverage": text_coverage}, {"regions": thresholds["minimum_text_region_count"], "coverage_below": thresholds["maximum_fragmented_text_coverage"]})
+    add("tesseract_empty_line_rate", empty_line_rate is not None and float(empty_line_rate) > thresholds["complex_empty_line_rate"], empty_line_rate, thresholds["complex_empty_line_rate"])
+    add("independent_text_disagreement", similarity is not None and similarity < thresholds["complex_similarity"], similarity, thresholds["complex_similarity"])
+    warnings = (
+        rotation not in {0.0, 360.0}
+        or skew >= thresholds["minimum_skew_degrees"]
+        or clipping >= thresholds["maximum_clipping_fraction"]
+        or border_noise >= thresholds["maximum_border_noise"]
+    )
+    add("image_geometry_warning", warnings, {"rotation": rotation, "skew": skew, "clipping": clipping, "border_noise": border_noise}, {"minimum_skew_degrees": thresholds["minimum_skew_degrees"], "maximum_clipping_fraction": thresholds["maximum_clipping_fraction"], "maximum_border_noise": thresholds["maximum_border_noise"]})
+    content_coverages = {
+        "text": text_coverage, "table": table_coverage,
+        "form": form_coverage, "picture": picture_coverage,
+    }
+    content_types = [
+        name for name, coverage in content_coverages.items()
+        if coverage >= thresholds["minimum_content_type_coverage"]
+    ]
+    add("multiple_content_types", len(content_types) >= 2, content_types, thresholds["minimum_content_type_coverage"])
+    active = [signal["name"] for signal in signals if signal["active"]]
+    return {
+        "score": len(active),
+        "active_signals": active,
+        "signals": signals,
+        "direct_chandra_cutoff": int(thresholds["direct_chandra_score"]),
+    }
 
 
 def route_page(
@@ -591,6 +728,13 @@ def route_page(
     policy_selected = False
     requires_production_policy = False
     priority = "quality_fallback"
+    acceptance: dict[str, Any] = {
+        "checks": [], "failed_checks": [], "critical_failures": [],
+        "accepted": None,
+    }
+    complexity: dict[str, Any] = {
+        "score": 0, "active_signals": [], "signals": [],
+    }
 
     if selected_class == "blank_or_photograph_only":
         reasons.append("blank_page_exclusion" if is_blank else "photograph_only_exclusion")
@@ -599,12 +743,12 @@ def route_page(
         policy_selected = True
         selected_source = "chandra"
         priority = "manual"
-        reasons.append("manual_override")
+        reasons.extend(["manual_override", "MANUAL_CHANDRA_OVERRIDE"])
     elif selected_class == "formula_page":
         policy_selected = True
         selected_source = "chandra"
         priority = "formula_or_specialized"
-        reasons.append("formula_page_always_chandra")
+        reasons.extend(["formula_page_always_chandra", "FORMULA_PAGE"])
     elif selected_class == "handwriting_or_flattened_form":
         policy_selected = True
         selected_source = "chandra"
@@ -612,28 +756,54 @@ def route_page(
         reasons.append(
             "manual_handwriting" if manual_handwriting else "scanned_or_flattened_form"
         )
+        reasons.append(
+            "MANUAL_HANDWRITING" if manual_handwriting else "SCANNED_OR_FLATTENED_FORM"
+        )
     elif extraction_failed or extraction_partial:
         policy_selected = True
         selected_source = "chandra"
         priority = "hard_failure"
-        reasons.append("docling_extraction_failure")
+        reasons.extend([
+            "docling_extraction_failure",
+            "CATASTROPHIC_TEXT_QUALITY_FAILURE" if extraction_partial
+            else "EXTRACTION_FAILED",
+        ])
     elif selected_class == "digital_text":
         reasons.append("valid_native_text_retained")
     else:
-        accepted, gate_reasons = tesseract_quality_gate(
+        acceptance = tesseract_acceptance(
             dict(features.get("tesseract_quality") or {}),
             features,
             loaded_policy,
             nonblank=not is_blank,
         )
+        accepted = bool(acceptance["accepted"])
+        gate_reasons = list(acceptance["failed_checks"])
+        complexity = compute_complexity_score(features, loaded_policy)
         reasons.extend(gate_reasons)
-        if accepted:
+        page_sized_chart = bool(features.get("page_sized_chart_like_candidate"))
+        if page_sized_chart and not accepted:
+            reasons.extend([
+                "PAGE_SIZED_CHART_LIKE_IMAGE",
+                "POSSIBLE_HANDWRITING_CHART_CONFUSION",
+            ])
+        if int(complexity["score"]) >= int(complexity["direct_chandra_cutoff"]):
+            policy_selected = True
+            requires_production_policy = True
+            selected_source = "chandra"
+            reasons.append("COMPLEX_SCAN")
+        elif accepted:
             selected_source = "tesseract"
             reasons.append("tesseract_quality_acceptable")
         else:
             policy_selected = True
             requires_production_policy = True
             selected_source = "chandra"
+            reasons.append(
+                "TESSERACT_CRITICAL_CHECK_FAILED"
+                if acceptance["critical_failures"]
+                else "TESSERACT_QUALITY_UNCERTAIN"
+            )
 
     selected = policy_selected and mode != "off"
     policy_is_deployable = loaded_policy["deployment_status"] == "production"
@@ -667,6 +837,8 @@ def route_page(
         "priority": priority,
         "reasons": reasons or ["quality_acceptable"],
         "features": features,
+        "tesseract_acceptance": acceptance,
+        "complexity": complexity,
         "is_scan_candidate": bool(is_scan_candidate),
         "is_blank": bool(is_blank),
         "is_photograph_only": bool(is_photograph_only),

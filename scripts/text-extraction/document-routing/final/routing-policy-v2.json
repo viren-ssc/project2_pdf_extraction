@@ -1,6 +1,6 @@
 {
-  "schema_version": "ocr-routing-policy-1.0",
-  "policy_version": "cpu-first-ocr-2.0-shadow-baseline",
+  "schema_version": "ocr-routing-policy-2.0",
+  "policy_version": "ocr-routing-policy-2.0-conservative-shadow",
   "deployment_status": "shadow",
   "thresholds": {
     "minimum_word_count": 8,
@@ -12,6 +12,26 @@
     "minimum_lexicality": 0.04,
     "maximum_repeated_token_fraction": 0.12,
     "minimum_cross_output_similarity": 0.35,
-    "maximum_failed_checks": 2
+    "maximum_failed_checks": 0
+  },
+  "complexity_thresholds": {
+    "minimum_table_coverage": 0.2,
+    "minimum_form_coverage": 0.2,
+    "minimum_picture_coverage": 0.35,
+    "minimum_text_region_count": 40,
+    "maximum_fragmented_text_coverage": 0.15,
+    "complex_empty_line_rate": 0.35,
+    "complex_similarity": 0.5,
+    "minimum_skew_degrees": 2.0,
+    "maximum_clipping_fraction": 0.2,
+    "maximum_border_noise": 0.08,
+    "minimum_content_type_coverage": 0.05,
+    "direct_chandra_score": 2
+  },
+  "picture_routing": {
+    "minimum_chart_confidence": 0.9,
+    "strong_chart_confidence": 0.95,
+    "page_sized_crop_coverage": 0.65,
+    "maximum_distinct_chart_coverage": 0.5
   }
 }

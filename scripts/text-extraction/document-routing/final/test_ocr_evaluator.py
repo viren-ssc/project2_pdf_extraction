@@ -73,8 +73,9 @@ class OcrEvaluatorTests(unittest.TestCase):
         calibration_docs = set(report["document_split"]["calibration"])
         validation_docs = set(report["document_split"]["validation"])
         self.assertFalse(calibration_docs & validation_docs)
-        self.assertTrue(report["eligible_rule_found"])
-        self.assertEqual(policy["deployment_status"], "production")
+        self.assertFalse(report["eligible_rule_found"])
+        self.assertEqual(policy["deployment_status"], "shadow")
+        self.assertEqual(policy["thresholds"]["maximum_failed_checks"], 0)
 
     def test_nonblank_zero_yield_always_routes(self) -> None:
         row = evaluation_row("zero-yield", False, 0.0)

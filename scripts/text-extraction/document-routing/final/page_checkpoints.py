@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-DEFAULT_SCHEMA_VERSION = "page-checkpoint-1.0"
+DEFAULT_SCHEMA_VERSION = "page-checkpoint-1.1"
 INSPECTION_SCHEMA_VERSION = "inspection-checkpoint-1.0"
 DOCLING_COLLECTIONS = (
     "groups",

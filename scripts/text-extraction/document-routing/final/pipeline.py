@@ -38,7 +38,7 @@ from text_quality import clean_document, clean_page, load_config
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-2.3"
+PIPELINE_VERSION = "final-2.4"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 GRANITE_PROMPT_VERSION = "granite-grounded-1.0"
 CHANDRA_MODEL_ID = "datalab-to/chandra-ocr-2"
@@ -1425,7 +1425,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     extract_parser.add_argument(
         "--page-checkpoint-schema-version",
-        default="page-checkpoint-1.0",
+        default="page-checkpoint-1.1",
     )
     extract_parser.add_argument(
         "--gpu-queue-root",
@@ -1901,6 +1901,102 @@ def clipped_box_coverage(
         bottom = max(0.0, min(max(raw_top, raw_bottom), page_height))
         covered += max(0.0, right - left) * max(0.0, bottom - top)
     return round(min(covered / (page_width * page_height), 1.0), 6)
+
+
+def box_overlap_fraction(
+    box: dict[str, float] | None,
+    other_boxes: list[dict[str, float]],
+) -> float:
+    """Return the largest intersection as a fraction of the candidate box."""
+
+    if not isinstance(box, dict):
+        return 0.0
+    left, right = sorted((float(box["left"]), float(box["right"])))
+    top, bottom = sorted((float(box["top"]), float(box["bottom"])))
+    area = max(0.0, right - left) * max(0.0, bottom - top)
+    if not area:
+        return 0.0
+    overlaps = []
+    for other in other_boxes:
+        other_left, other_right = sorted((float(other["left"]), float(other["right"])))
+        other_top, other_bottom = sorted((float(other["top"]), float(other["bottom"])))
+        width = max(0.0, min(right, other_right) - max(left, other_left))
+        height = max(0.0, min(bottom, other_bottom) - max(top, other_top))
+        overlaps.append(width * height / area)
+    return round(max(overlaps, default=0.0), 6)
+
+
+def picture_routing_decision(
+    picture: dict[str, Any],
+    page_decision: dict[str, Any],
+    policy: dict[str, Any],
+    *,
+    page_width: float,
+    page_height: float,
+    page_class: str,
+    form_candidate: bool,
+    table_boxes: list[dict[str, float]],
+) -> dict[str, Any]:
+    """Decide Granite eligibility only after page OCR routing is known."""
+
+    classification = picture.get("classification", {})
+    task_type = classification.get("granite_task_type")
+    confidence = classification.get("top_confidence")
+    coverage = clipped_box_coverage(
+        [picture["bounding_box"]]
+        if isinstance(picture.get("bounding_box"), dict) else [],
+        page_width,
+        page_height,
+    )
+    candidate = bool(task_type)
+    eligible = bool(candidate and picture.get("image_file"))
+    reasons: list[str] = []
+    target_page_route = (
+        page_decision.get("shadow_selected_text_source")
+        or page_decision.get("selected_text_source")
+    )
+    settings = policy["picture_routing"]
+    if candidate and not picture.get("image_file"):
+        reasons.append("PICTURE_CROP_UNAVAILABLE")
+    if task_type == "chart":
+        confidence_value = float(confidence or 0.0)
+        if confidence_value < float(settings["minimum_chart_confidence"]):
+            eligible = False
+            reasons.append("CHART_CONFIDENCE_BELOW_THRESHOLD")
+        likely_handwriting_failure = page_class == "handwriting_or_flattened_form" or bool(
+            page_decision.get("tesseract_acceptance", {}).get("critical_failures")
+        )
+        if likely_handwriting_failure:
+            eligible = False
+            reasons.append("POSSIBLE_HANDWRITING_CHART_CONFUSION")
+        if form_candidate and coverage >= float(settings["maximum_distinct_chart_coverage"]):
+            eligible = False
+            reasons.append("CHART_CANDIDATE_EXPLAINED_BY_FORM")
+        if box_overlap_fraction(picture.get("bounding_box"), table_boxes) >= 0.5:
+            eligible = False
+            reasons.append("CHART_CANDIDATE_EXPLAINED_BY_TABLE")
+        if target_page_route == "chandra":
+            if coverage >= float(settings["page_sized_crop_coverage"]):
+                eligible = False
+                reasons.append("GRANITE_SUPPRESSED_CHANDRA_PAGE")
+            elif (
+                coverage <= float(settings["maximum_distinct_chart_coverage"])
+                and confidence_value >= float(settings["strong_chart_confidence"])
+                and not likely_handwriting_failure
+            ):
+                reasons.append("DISTINCT_CHART_AND_CHANDRA_PAGE")
+            else:
+                eligible = False
+                reasons.append("GRANITE_SUPPRESSED_CHANDRA_PAGE")
+    return {
+        "granite_candidate": candidate,
+        "granite_eligible": eligible,
+        "granite_suppression_reasons": list(dict.fromkeys(reasons)) if not eligible else [],
+        "granite_routing_reasons": list(dict.fromkeys(reasons)) if eligible else [],
+        "crop_to_page_coverage": coverage,
+        "page_ocr_route": target_page_route,
+        "task_type": task_type if eligible else None,
+    }
 
 
 def export_docling_page_markdown(
@@ -2520,41 +2616,6 @@ def run_docling_extraction(
             image_error = "picture_crop_unavailable"
             picture_record["image_error"] = image_error
 
-        if task_type and image_saved:
-            granite_output_folder = charts_folder / (
-                f"page_{page_number:03d}_{task_type}_"
-                f"{page_picture_number:02d}"
-            )
-            picture_record["granite_output_folder"] = str(
-                granite_output_folder
-            )
-            picture_record["granite_task_type"] = task_type
-            picture_tasks.append(
-                {
-                    "schema_version": PICTURE_TASK_SCHEMA_VERSION,
-                    "task_type": task_type,
-                    "source_run_folder": str(output_folder),
-                    "page_number": page_number,
-                    "picture_number": page_picture_number,
-                    "anchor_id": picture_record["anchor_id"],
-                    "classification": classification["top_class"],
-                    "classification_confidence": classification[
-                        "top_confidence"
-                    ],
-                    "image": str(image_path),
-                    "output_folder": str(granite_output_folder),
-                    # Filled from reliable page or document prose below.
-                    "expected_output_language": "unknown",
-                    "language_detection": {
-                        "language": "unknown",
-                        "confidence": 0.0,
-                        "source": "pending_page_language",
-                    },
-                    "model_id": GRANITE_MODEL_ID,
-                    "prompt_version": GRANITE_PROMPT_VERSION,
-                }
-            )
-
         if image_saved:
             asset_records.append({
                 "relative_path": image_path.relative_to(output_folder).as_posix(),
@@ -2566,9 +2627,9 @@ def run_docling_extraction(
                 "classification_confidence": classification.get("top_confidence"),
                 "bounding_box": picture_record["bounding_box"],
                 "crop_scale": 2.0,
-                "routed_model": "granite" if task_type else None,
-                "prompt_version": GRANITE_PROMPT_VERSION if task_type else None,
-                "result_status": "pending" if task_type else "retained",
+                "routed_model": None,
+                "prompt_version": None,
+                "result_status": "routing_pending" if task_type else "retained",
             })
 
         pictures_by_page[page_number].append(picture_record)
@@ -2764,6 +2825,7 @@ def run_docling_extraction(
             native_text or "",
             tesseract_quality=tesseract_quality,
             image_quality=image_quality,
+            docling_uses_tesseract=True,
             page_width=page_width,
             page_height=page_height,
             rotation=int(inspection_page.get("rotation", 0) or 0),
@@ -2771,7 +2833,19 @@ def run_docling_extraction(
             picture_coverage=picture_coverage,
             table_coverage=table_coverage,
             form_coverage=form_coverage,
+            form_candidate=is_form_candidate,
             text_like_coverage=text_coverage,
+            docling_text_region_count=len(text_boxes),
+            page_sized_chart_like_candidate=any(
+                picture.get("classification", {}).get("is_chart")
+                and clipped_box_coverage(
+                    [picture["bounding_box"]]
+                    if isinstance(picture.get("bounding_box"), dict) else [],
+                    page_width,
+                    page_height,
+                ) >= float(routing_policy["picture_routing"]["page_sized_crop_coverage"])
+                for picture in pictures
+            ),
         )
         quality_config, quality_policy = load_config()
         page_quality = clean_page(
@@ -2818,6 +2892,79 @@ def run_docling_extraction(
         decision["text_quality"] = page_quality.metadata()
         decision["page_number"] = page_number
         routing_decisions.append(decision)
+
+        for picture in pictures:
+            picture_route = picture_routing_decision(
+                picture,
+                decision,
+                routing_policy,
+                page_width=page_width,
+                page_height=page_height,
+                page_class=page_class,
+                form_candidate=is_form_candidate,
+                table_boxes=table_boxes,
+            )
+            picture.update({
+                key: value for key, value in picture_route.items()
+                if key != "task_type"
+            })
+            page_picture_number = int(picture["page_picture_number"])
+            picture_asset = next((
+                asset for asset in asset_records
+                if asset.get("page_number") == page_number
+                and asset.get("picture_number") == page_picture_number
+            ), None)
+            if picture_asset is not None:
+                picture_asset.update({
+                    "crop_to_page_coverage": picture_route["crop_to_page_coverage"],
+                    "granite_candidate": picture_route["granite_candidate"],
+                    "granite_eligible": picture_route["granite_eligible"],
+                    "granite_suppression_reasons": picture_route[
+                        "granite_suppression_reasons"
+                    ],
+                    "predicted_classes": picture.get(
+                        "classification", {}
+                    ).get("predicted_classes", []),
+                    "page_ocr_route": picture_route["page_ocr_route"],
+                    "result_status": (
+                        "pending" if picture_route["granite_eligible"]
+                        else "suppressed" if picture_route["granite_candidate"]
+                        else "retained"
+                    ),
+                })
+            task_type = picture_route["task_type"]
+            if not task_type:
+                continue
+            granite_output_folder = charts_folder / (
+                f"page_{page_number:03d}_{task_type}_{page_picture_number:02d}"
+            )
+            picture["granite_output_folder"] = str(granite_output_folder)
+            picture["granite_task_type"] = task_type
+            picture_tasks.append({
+                "schema_version": PICTURE_TASK_SCHEMA_VERSION,
+                "task_type": task_type,
+                "source_run_folder": str(output_folder),
+                "page_number": page_number,
+                "picture_number": page_picture_number,
+                "anchor_id": picture["anchor_id"],
+                "classification": picture["classification"]["top_class"],
+                "classification_confidence": picture["classification"]["top_confidence"],
+                "image": picture["image_file"],
+                "output_folder": str(granite_output_folder),
+                "expected_output_language": "unknown",
+                "language_detection": {
+                    "language": "unknown",
+                    "confidence": 0.0,
+                    "source": "pending_page_language",
+                },
+                "model_id": GRANITE_MODEL_ID,
+                "prompt_version": GRANITE_PROMPT_VERSION,
+            })
+            if picture_asset is not None:
+                picture_asset.update({
+                    "routed_model": "granite",
+                    "prompt_version": GRANITE_PROMPT_VERSION,
+                })
 
         page_merge_status = "pending" if decision["submit"] else "not_required"
         source_reconciliation: dict[str, Any] | None = None
@@ -3068,7 +3215,7 @@ def run_docling_extraction(
     )
 
     manifest = {
-        "schema_version": "routing-manifest-2.1",
+        "schema_version": "routing-manifest-2.2",
         "pipeline_version": PIPELINE_VERSION,
         "source_pdf": str(pdf_path),
         "output_folder": str(output_folder),
@@ -6739,6 +6886,7 @@ def run_finalize(args: argparse.Namespace) -> None:
         succeeded = bool(
             result
             and result.get("status") == "success"
+            and result.get("output_quality", "complete") == "complete"
             and str(result.get("parsed_markdown") or "").strip()
         )
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
-import itertools
 import json
 import re
 from collections import Counter
@@ -37,25 +36,32 @@ def read_labels(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
             continue
         row = json.loads(line)
         required = {
-            "schema_version", "document_id", "page_number",
-            "tesseract_acceptable", "expected_route", "issue_tags",
+            "document_id", "page_number", "tesseract_acceptable", "issue_tags",
         }
         optional = {
+            "schema_version", "expected_route", "expected_text_route",
+            "is_difficult", "has_handwriting", "has_real_chart",
             "corrected_text", "formula_page", "expected_language",
             "expected_equations", "expected_formula_regions",
         }
         if not isinstance(row, dict) or set(row) - required - optional or required - set(row):
             raise ValueError(f"Invalid label fields at line {line_number}")
-        if row["schema_version"] != LABEL_SCHEMA_VERSION:
+        if row.get("schema_version", LABEL_SCHEMA_VERSION) != LABEL_SCHEMA_VERSION:
             raise ValueError(f"Unsupported label schema at line {line_number}")
+        expected_route = row.get("expected_text_route", row.get("expected_route"))
+        if expected_route is None:
+            raise ValueError(f"Expected text route is required at line {line_number}")
         if not isinstance(row["document_id"], str) or not row["document_id"].strip():
             raise ValueError(f"document_id must be nonempty text at line {line_number}")
         if type(row["page_number"]) is not int or row["page_number"] < 1:
             raise ValueError(f"page_number must be a positive integer at line {line_number}")
         if type(row["tesseract_acceptable"]) is not bool:
             raise ValueError(f"tesseract_acceptable must be boolean at line {line_number}")
-        if row["expected_route"] not in EXPECTED_ROUTES:
+        if expected_route not in EXPECTED_ROUTES:
             raise ValueError(f"expected_route is unsupported at line {line_number}")
+        for field in ("is_difficult", "has_handwriting", "has_real_chart"):
+            if field in row and type(row[field]) is not bool:
+                raise ValueError(f"{field} must be boolean at line {line_number}")
         if not isinstance(row["issue_tags"], list) or not all(
             isinstance(tag, str) for tag in row["issue_tags"]
         ):
@@ -83,7 +89,11 @@ def read_labels(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
         key = (str(row["document_id"]), int(row["page_number"]))
         if key in labels:
             raise ValueError(f"Duplicate page label: {key}")
-        labels[key] = row
+        labels[key] = {
+            **row,
+            "schema_version": row.get("schema_version", LABEL_SCHEMA_VERSION),
+            "expected_route": expected_route,
+        }
     return labels
 
 
@@ -222,6 +232,9 @@ def evaluate(
     peak_memory = 0.0
     processed_pages = 0
     language_mismatches = 0
+    route_counts: Counter[str] = Counter()
+    suppressed_chart_reasons: Counter[str] = Counter()
+    preserved = Counter()
     for run_folder in run_folders:
         finalized_path = run_folder / "document_result.json"
         manifest = read_json(
@@ -242,11 +255,28 @@ def evaluate(
         )
         peak_memory = max(peak_memory, float(summary.get("peak_memory_mb", 0.0) or 0.0))
         for page in manifest.get("pages", []):
+            routing = page.get("chandra_routing", {})
+            target_source = (
+                routing.get("shadow_selected_text_source")
+                or routing.get("selected_text_source")
+                or page.get("selected_text_source")
+            )
+            route_counts[str(target_source or "none")] += 1
+            preserved["tables"] += len(page.get("tables", []))
+            preserved["forms"] += bool(page.get("form_candidate"))
+            preserved["form_results"] += bool(page.get("form_result"))
+            preserved["formulas"] += len(page.get("formula_regions", []))
+            preserved["widgets"] += len(page.get("widgets", []))
+            for picture in page.get("pictures", []):
+                if picture.get("granite_candidate") and not picture.get("granite_eligible"):
+                    suppressed_chart_reasons.update(
+                        picture.get("granite_suppression_reasons", [])
+                    )
             key = (document_id, int(page["page_number"]))
             label = labels.get(key)
             if not label:
                 continue
-            routed = bool(page.get("chandra_routing", {}).get("selected"))
+            routed = target_source == "chandra"
             acceptable = bool(label["tesseract_acceptable"])
             if not acceptable and routed:
                 confusion = "true_escalation"
@@ -306,6 +336,19 @@ def evaluate(
                 "selected_text_source": page.get("selected_text_source"),
                 "tesseract_acceptable": acceptable,
                 "chandra_selected": routed,
+                "is_difficult": bool(label.get("is_difficult", not acceptable)),
+                "has_handwriting": bool(label.get("has_handwriting", False)),
+                "has_real_chart": bool(label.get("has_real_chart", False)),
+                "granite_chart_submitted": any(
+                    picture.get("granite_eligible")
+                    and picture.get("classification", {}).get("is_chart")
+                    for picture in page.get("pictures", [])
+                ),
+                "failed_critical_tesseract_checks": len(
+                    routing.get("tesseract_acceptance", {}).get(
+                        "critical_failures", []
+                    )
+                ),
                 "confusion_category": confusion,
                 "cer": cer,
                 "wer": wer,
@@ -396,8 +439,11 @@ def evaluate(
         for row in rows
         if row["latex_token_error"] is not None
     ]
+    difficult_pages = [row for row in rows if row["is_difficult"]]
+    handwriting_pages = [row for row in rows if row["has_handwriting"]]
+    genuine_chart_pages = [row for row in rows if row["has_real_chart"]]
     report = {
-        "schema_version": "ocr-routing-evaluation-1.0",
+        "schema_version": "ocr-routing-evaluation-2.0",
         "labeled_page_count": len(rows),
         "processed_page_count": processed_pages,
         "confusion_matrix": dict(confusion),
@@ -412,6 +458,31 @@ def evaluate(
             sum(row["chandra_selected"] for row in rows) / len(rows)
             if rows else None
         ),
+        "route_counts": dict(route_counts),
+        "difficult_pages_routed_to_chandra": sum(
+            row["chandra_selected"] for row in difficult_pages
+        ),
+        "difficult_pages_retained_on_tesseract": sum(
+            not row["chandra_selected"] for row in difficult_pages
+        ),
+        "handwritten_pages_routed_to_chandra": sum(
+            row["chandra_selected"] for row in handwriting_pages
+        ),
+        "handwritten_pages_submitted_to_granite": sum(
+            row["granite_chart_submitted"] for row in handwriting_pages
+        ),
+        "genuine_chart_recall": (
+            sum(row["granite_chart_submitted"] for row in genuine_chart_pages)
+            / len(genuine_chart_pages) if genuine_chart_pages else None
+        ),
+        "suppressed_chart_candidates_by_reason": dict(suppressed_chart_reasons),
+        "tesseract_pages_with_failed_critical_checks": sum(
+            row["selected_text_source"] == "tesseract"
+            and row["failed_critical_tesseract_checks"] > 0
+            for row in rows
+        ),
+        "preserved_specialized_content": dict(preserved),
+        "projected_chandra_page_count": route_counts["chandra"],
         "mean_cer": sum(cer_values) / len(cer_values) if cer_values else None,
         "mean_wer": sum(wer_values) / len(wer_values) if wer_values else None,
         "formula_page_recall": (
@@ -526,7 +597,9 @@ def candidate_metrics(
 
 
 def calibrate_policy(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Search explainable rules by document split and retain weak rules in shadow."""
+    """Evaluate the fixed conservative policy without promoting a tiny sample."""
+
+    from ocr_routing import load_routing_policy
 
     ordinary = [
         row for row in rows
@@ -552,37 +625,9 @@ def calibrate_policy(rows: list[dict[str, Any]]) -> dict[str, Any]:
     calibration = [row for row in ordinary if row["document_id"] not in validation_documents]
     validation = [row for row in ordinary if row["document_id"] in validation_documents]
     split_is_valid = bool(calibration and validation)
-    candidates = itertools.product(
-        (1, 4, 8, 12),
-        (55.0, 65.0, 72.0, 80.0),
-        (60.0, 70.0, 76.0, 84.0),
-        (0.2, 0.3, 0.4, 0.5),
-        (0.0, 0.04, 0.08),
-        (0, 1, 2, 3),
-    )
-    eligible: list[tuple[float, dict[str, Any], dict[str, float]]] = []
-    for word_count, mean, median, low_fraction, lexicality, failed_checks in candidates:
-        thresholds = {
-            "minimum_word_count": word_count,
-            "minimum_mean_confidence": mean,
-            "minimum_median_confidence": median,
-            "maximum_low_confidence_fraction": low_fraction,
-            "maximum_empty_line_rate": 0.55,
-            "minimum_text_coverage": 0.002,
-            "minimum_lexicality": lexicality,
-            "maximum_repeated_token_fraction": 0.12,
-            "minimum_cross_output_similarity": 0.35,
-            "maximum_failed_checks": failed_checks,
-        }
-        metrics = candidate_metrics(calibration, thresholds)
-        if metrics["bad_page_recall"] >= 0.95 and metrics["false_escalation_rate"] <= 0.10:
-            eligible.append((metrics["chandra_page_rate"], thresholds, metrics))
-    if eligible:
-        _, thresholds, calibration_metrics = min(eligible, key=lambda item: item[0])
-    else:
-        from ocr_routing import load_routing_policy
-        thresholds = load_routing_policy()["thresholds"]
-        calibration_metrics = candidate_metrics(calibration, thresholds)
+    fixed_policy = load_routing_policy()
+    thresholds = fixed_policy["thresholds"]
+    calibration_metrics = candidate_metrics(calibration, thresholds)
     validation_metrics = candidate_metrics(validation, thresholds)
     validation_has_bad_pages = any(
         not row["tesseract_acceptable"] for row in validation
@@ -598,12 +643,12 @@ def calibrate_policy(rows: list[dict[str, Any]]) -> dict[str, Any]:
         and validation_metrics["false_escalation_rate"] <= 0.10
     ))
     return {
-        "schema_version": "ocr-routing-policy-1.0",
-        "policy_version": "cpu-first-ocr-2.0-calibrated",
-        "deployment_status": (
-            "production" if split_is_valid and eligible and passes else "shadow"
-        ),
+        "schema_version": "ocr-routing-policy-2.0",
+        "policy_version": "ocr-routing-policy-2.0-evaluated-shadow",
+        "deployment_status": "shadow",
         "thresholds": thresholds,
+        "complexity_thresholds": fixed_policy["complexity_thresholds"],
+        "picture_routing": fixed_policy["picture_routing"],
         "calibration_report": {
             "document_split": {
                 "calibration": sorted({str(row["document_id"]) for row in calibration}),
@@ -611,13 +656,13 @@ def calibrate_policy(rows: list[dict[str, Any]]) -> dict[str, Any]:
             },
             "calibration_metrics": calibration_metrics,
             "validation_metrics": validation_metrics,
-            "eligible_rule_found": bool(eligible),
+            "eligible_rule_found": False,
             "held_out_targets_passed": passes,
             "split_is_valid": split_is_valid,
             "validation_has_bad_pages": validation_has_bad_pages,
             "validation_has_acceptable_pages": validation_has_acceptable_pages,
             "shadow_reason": (
-                None if passes else (
+                "manual_canary_review_required" if passes else (
                     "at_least_two_labeled_documents_required"
                     if not split_is_valid
                     else "held_out_fold_requires_bad_and_acceptable_pages"
@@ -661,7 +706,8 @@ def main() -> None:
             key: calibrated[key]
             for key in (
                 "schema_version", "policy_version",
-                "deployment_status", "thresholds",
+                "deployment_status", "thresholds", "complexity_thresholds",
+                "picture_routing",
             )
         }
         args.calibrated_policy_output.write_text(
