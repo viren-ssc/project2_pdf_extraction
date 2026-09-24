@@ -1,7 +1,7 @@
 {
   "schema_version": "ocr-routing-policy-2.0",
-  "policy_version": "ocr-routing-policy-2.0-conservative-shadow",
-  "deployment_status": "shadow",
+  "policy_version": "ocr-routing-policy-2.0-conservative-enabled",
+  "deployment_status": "production",
   "thresholds": {
     "minimum_word_count": 8,
     "minimum_mean_confidence": 72.0,

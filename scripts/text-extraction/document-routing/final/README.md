@@ -1,13 +1,13 @@
 # Project 2: PDF Text Extraction and Document Routing Pipeline
 
-## CPU-first OCR routing in final-2.3
+## CPU-first OCR routing in final-2.5
 
 The active routing cascade is page-local. Valid native text is retained,
 ordinary printed scans receive a 300 DPI Tesseract TSV probe, and Chandra is
 reserved for failed quality gates plus formula, handwriting, flattened-form,
 and manual routes. Blank and photograph-only pages are excluded before OCR
-routing. The bundled `routing-policy-v2.json` is deliberately marked `shadow`
-until the held-out labeled run meets both routing targets.
+routing. The bundled `routing-policy-v2.json` is marked `production`, and the
+active CLI and SLURM launchers default to enabled Chandra routing.
 
 Extraction retains separate native, raw Docling, raw Tesseract, Chandra HTML,
 neutral evaluation, and downstream-cleaned Markdown artifacts. Formula records
@@ -136,7 +136,7 @@ for 8,000,000 PDFs.
 Its current version is:
 
 ```text
-final-2.3
+final-2.5
 ```
 
 ---
@@ -1575,7 +1575,7 @@ grep -n 'PIPELINE_VERSION' "$PIPELINE" | head
 Expected:
 
 ```text
-PIPELINE_VERSION = "final-2.3"
+PIPELINE_VERSION = "final-2.5"
 ```
 
 ---
@@ -2019,7 +2019,7 @@ pilot, but additional evaluation is still needed for:
 - Production-scale compact JSONL output and temporary-workspace cleanup
 - Clean end-to-end throughput measurement without infrastructure failures or
   reduced GPU availability
-- Chandra calibration strong enough to change the default from shadow mode
+- Broader enabled-mode Chandra validation across representative corpus samples
 
 The active multicluster input-preparation path now safely recovers multiple
 valid PDF members from ZIP records and recognizes members by PDF bytes rather
@@ -2120,10 +2120,11 @@ decoded pixels have explicit limits.
 # Selective Chandra OCR cascade
 
 The active pipeline and scale controller default to `--chandra-routing-mode
-shadow`. Shadow mode calculates and stores page decisions in
-`routing_decisions.jsonl` but does not publish automatic Chandra work. `off`
-disables automatic and shadow decisions. Explicit `--force-chandra-pages`
-values are intended for controlled tests.
+enabled`. Enabled mode calculates and stores page decisions in
+`routing_decisions.jsonl` and publishes selected Chandra work. `shadow` retains
+the decisions without publishing automatic Chandra work, while `off` disables
+automatic and shadow decisions. Explicit `--force-chandra-pages` values are
+intended for controlled tests.
 
 The 20-character PyMuPDF threshold remains an initial scan signal rather than a
 Chandra trigger. Blank and photograph-only pages are excluded. Formula pages,
@@ -2132,9 +2133,9 @@ their specialized routes. Other printed scans are probed with Tesseract at 300
 DPI and evaluated using confidence, completeness, lexicality, suspicious output,
 and cross-output agreement.
 
-The bundled `routing-policy-v2.json` is a shadow baseline. Even when the CLI
-mode is `enabled`, an ordinary Tesseract quality-gate failure cannot publish a
-Chandra task unless the selected policy has `deployment_status: production`.
+The bundled `routing-policy-v2.json` is the conservative production policy.
+An ordinary Tesseract quality-gate failure can publish a Chandra task only when
+the selected policy has `deployment_status: production`.
 Specialized and manual routes do not depend on calibrated Tesseract thresholds.
 This central check prevents a launcher from accidentally deploying an
 uncalibrated ordinary-page policy. Production routing never reads ground truth.
@@ -2183,10 +2184,11 @@ least-loaded healthy endpoint and retry unacknowledged tasks. Do not discard
 overflow candidates. Finalization waits only for terminal tasks belonging to
 its own document.
 
-For one enabled PDF run, set `GPU_TARGET=a100`,
-`CHANDRA_ROUTING_MODE=enabled`, and `CHANDRA_MODEL_ENDPOINT=host:port` before
-calling `submit_final_pipeline.sh`. Ordinary quality-gate escalation also
-requires an explicitly selected production policy. For the multicluster queue, create a plain
+For one enabled PDF run, set `CHANDRA_MODEL_ENDPOINT=host:port` before calling
+`submit_final_pipeline.sh`. The launcher defaults to `GPU_TARGET=a100` and
+`CHANDRA_ROUTING_MODE=enabled`; either can still be overridden explicitly.
+Ordinary quality-gate escalation requires a production policy. For the
+multicluster queue, create a plain
 text `CHANDRA_ENDPOINT_FILE` containing one ready `host:port` per line, then set
 that path with `CHANDRA_ROUTING_MODE=enabled`. The service readiness files use
 `host:port<TAB>job_id`; collect only their first fields while the owning jobs

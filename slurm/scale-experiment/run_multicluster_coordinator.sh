@@ -470,7 +470,7 @@ if (( RESERVED_MODE == 0 && EXTERNAL_CHANDRA_SERVICES == 0 )) && ! awk -F '\t' '
         "image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04"
 fi
 
-if (( RESERVED_MODE == 0 && EXTERNAL_CHANDRA_SERVICES == 0 )) && [[ "${CHANDRA_ROUTING_MODE:-shadow}" == "enabled" || \
+if (( RESERVED_MODE == 0 && EXTERNAL_CHANDRA_SERVICES == 0 )) && [[ "${CHANDRA_ROUTING_MODE:-enabled}" == "enabled" || \
       "${CHANDRA_FAILURE_FALLBACK:-disabled}" == "enabled" ]]; then
     if [[ ! -f "${CHANDRA_ENDPOINT_FILE:-}" ]]; then
         echo "Enabled Chandra routing requires CHANDRA_ENDPOINT_FILE." >&2
@@ -878,7 +878,7 @@ submit_cpu_retry_batches() {
             08:00:00) docling_timeout=2400 ;;
             *) echo "Unsupported extraction walltime profile: $walltime" >&2; continue ;;
         esac
-        retry_export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=${CHANDRA_ROUTING_MODE:-shadow},CHANDRA_FAILURE_FALLBACK=${CHANDRA_FAILURE_FALLBACK:-disabled},DOCLING_TIMEOUT_SECONDS=$docling_timeout,DEPENDENCY_PREFLIGHT=$preflight,PAGE_CHECKPOINT_SCHEMA_VERSION=${PAGE_CHECKPOINT_SCHEMA_VERSION:-page-checkpoint-1.1},PROJECT_COMMIT=$PROJECT_COMMIT,ARRAY_OFFSET=0,INDEX_LIST=$index_list,HOME=$HOME,PATH=$PATH"
+        retry_export="PROJECT_ROOT=$PROJECT_ROOT,PROJECT2_OUTPUT_ROOT=$PROJECT2_OUTPUT_ROOT,RUN_GROUP=$RUN_GROUP,DOCUMENT_MANIFEST=$DOCUMENT_MANIFEST,RUN_PREFIX=$RUN_PREFIX,EXPERIMENT_ROOT=$EXPERIMENT_ROOT,RUN_FOLDER_LIST=$RUN_FOLDER_LIST,CPU_TIMING_FOLDER=$CPU_TIMING_FOLDER,CPU_ATTEMPT_LEDGER_ROOT=$CPU_ATTEMPT_LEDGER_ROOT,GPU_QUEUE_ROOT=$GPU_QUEUE_ROOT,CHANDRA_ROUTING_MODE=${CHANDRA_ROUTING_MODE:-enabled},CHANDRA_FAILURE_FALLBACK=${CHANDRA_FAILURE_FALLBACK:-disabled},DOCLING_TIMEOUT_SECONDS=$docling_timeout,DEPENDENCY_PREFLIGHT=$preflight,PAGE_CHECKPOINT_SCHEMA_VERSION=${PAGE_CHECKPOINT_SCHEMA_VERSION:-page-checkpoint-1.1},PROJECT_COMMIT=$PROJECT_COMMIT,ARRAY_OFFSET=0,INDEX_LIST=$index_list,HOME=$HOME,PATH=$PATH"
         reserve_dynamic_submission "cpu_retry_$reservation_id" "$cluster" "$job_name"
         exclude_arguments=()
         if [[ -n "$excluded_nodes" ]]; then
@@ -1156,7 +1156,7 @@ fail_exhausted_model_tasks() {
 retry_failed_gpu_pool_submissions() {
     assert_coordinator_ownership
     targets=(v100 a100)
-    if [[ "${CHANDRA_ROUTING_MODE:-shadow}" == "enabled" || \
+    if [[ "${CHANDRA_ROUTING_MODE:-enabled}" == "enabled" || \
           "${CHANDRA_FAILURE_FALLBACK:-disabled}" == "enabled" ]]; then
         targets+=(chandra)
     fi
@@ -1200,7 +1200,7 @@ retry_failed_gpu_pool_submissions() {
         fi
     fi
 
-    if [[ "${CHANDRA_ROUTING_MODE:-shadow}" == "enabled" || \
+    if [[ "${CHANDRA_ROUTING_MODE:-enabled}" == "enabled" || \
           "${CHANDRA_FAILURE_FALLBACK:-disabled}" == "enabled" ]] && \
        ! awk -F '\t' '$1 == "chandra_worker" && $7 == "success" \
             {found=1} END {exit !found}' "$GPU_SUBMISSION_REPORT"; then

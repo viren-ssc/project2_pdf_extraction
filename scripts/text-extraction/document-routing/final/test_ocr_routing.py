@@ -93,20 +93,39 @@ class OcrRoutingTests(unittest.TestCase):
             features, mode="enabled", is_scan_candidate=True
         )
         self.assertTrue(decision["selected"])
-        self.assertFalse(decision["submit"])
-        self.assertIn("shadow_policy_not_deployable", decision["reasons"])
+        self.assertTrue(decision["submit"])
+        self.assertEqual(decision["policy_deployment_status"], "production")
 
-        production_policy = {
+        shadow_policy = {
             **ROUTING.load_routing_policy(),
-            "deployment_status": "production",
+            "deployment_status": "shadow",
         }
-        deployable = ROUTING.route_page(
+        not_deployable = ROUTING.route_page(
             features,
             mode="enabled",
             is_scan_candidate=True,
-            policy=production_policy,
+            policy=shadow_policy,
         )
-        self.assertTrue(deployable["submit"])
+        self.assertFalse(not_deployable["submit"])
+        self.assertIn("shadow_policy_not_deployable", not_deployable["reasons"])
+
+    def test_active_defaults_enable_production_routing(self) -> None:
+        policy = ROUTING.load_routing_policy()
+        self.assertEqual(policy["deployment_status"], "production")
+        self.assertEqual(
+            policy["policy_version"],
+            "ocr-routing-policy-2.0-conservative-enabled",
+        )
+
+        parser = PIPELINE.build_parser()
+        args = parser.parse_args([
+            "extract",
+            "--pdf", "source.pdf",
+            "--output-folder", "output",
+            "--trusted-output-root", ".",
+            "--inspection-json", "inspection.json",
+        ])
+        self.assertEqual(args.chandra_routing_mode, "enabled")
 
     def test_catastrophic_quality_failure_uses_existing_retry_route(self) -> None:
         decision = ROUTING.route_page(
@@ -1287,6 +1306,18 @@ class OcrRoutingTests(unittest.TestCase):
         submit_script = (
             repository_root / "slurm" / "final" / "submit_final_pipeline.sh"
         ).read_text(encoding="utf-8")
+        cpu_script = (
+            repository_root / "slurm" / "final" / "run_final_cpu.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn('GPU_TARGET="${GPU_TARGET:-a100}"', submit_script)
+        self.assertIn(
+            'CHANDRA_ROUTING_MODE="${CHANDRA_ROUTING_MODE:-enabled}"',
+            submit_script,
+        )
+        self.assertIn(
+            '--chandra-routing-mode "${CHANDRA_ROUTING_MODE:-enabled}"',
+            cpu_script,
+        )
         self.assertIn("CHANDRA_MODEL_ENDPOINT", submit_script)
         self.assertIn('FINAL_DEPENDENCY="afterok:$GPU_JOB:$CHANDRA_JOB"', submit_script)
         self.assertIn("run_model_queue_worker.sh", submit_script)

@@ -38,7 +38,7 @@ from text_quality import clean_document, clean_page, load_config
 # Pipeline constants
 # ---------------------------------------------------------------------------
 
-PIPELINE_VERSION = "final-2.4"
+PIPELINE_VERSION = "final-2.5"
 GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 GRANITE_PROMPT_VERSION = "granite-grounded-1.0"
 CHANDRA_MODEL_ID = "datalab-to/chandra-ocr-2"
@@ -1393,7 +1393,7 @@ def build_parser() -> argparse.ArgumentParser:
     extract_parser.add_argument(
         "--chandra-routing-mode",
         choices=("off", "shadow", "enabled"),
-        default="shadow",
+        default="enabled",
         help="Calculate selective Chandra routing or also publish its tasks.",
     )
     extract_parser.add_argument(
@@ -1414,7 +1414,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--routing-policy",
         type=Path,
         help=(
-            "Versioned OCR routing policy JSON. The bundled shadow policy is "
+            "Versioned OCR routing policy JSON. The bundled production policy is "
             "used when this option is omitted."
         ),
     )
