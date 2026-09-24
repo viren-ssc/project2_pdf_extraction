@@ -4,7 +4,7 @@ outputs/scale-manifests
 outputs/test-cleanup-test
 outputs/*
 !outputs/.gitkeep
-
+testing-data/
 # Local scratch folders created by filesystem queue tests
 .t/
 .u/
