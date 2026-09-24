@@ -268,10 +268,19 @@ class CanonicalDocumentTests(unittest.TestCase):
                 "button_states": {"normal": ["Off", "Yes"]},
             }]
             canonical = self.build(root, forms=forms, native_widgets=widgets)
-            field = canonical["forms"][0]["fields"]["consent"]
+            field = canonical["forms"][0]["fields"][0]
             self.assertEqual(field["button_states"]["normal"], ["Off", "Yes"])
+            self.assertEqual(field["field_type"], "checkbox")
             self.assertEqual(
-                canonical["forms"][1]["field_completeness"], "unknown"
+                canonical["forms"][0]["training_text"],
+                "Form\n\nconsent: Yes",
+            )
+            self.assertEqual(
+                canonical["forms"][1]["completeness"], "unknown"
+            )
+            self.assertEqual(canonical["forms"][1]["fields"], [])
+            self.assertFalse(
+                canonical["forms"][1]["uncertainty"]["structure_reliable"]
             )
 
     def test_chandra_routing_and_deterministic_serialization(self) -> None:
@@ -327,7 +336,90 @@ def write_finalize_fixture(output: Path) -> None:
     )
 
 
+def write_native_form_fixture(output: Path) -> None:
+    """Add one native form to a finalization fixture."""
+
+    forms_folder = output / "forms"
+    forms_folder.mkdir()
+    form = {
+        "page_number": 1,
+        "method": "pymupdf_native_widgets",
+        "status": "success",
+        "field_completeness": "complete",
+        "output_language": "en",
+        "fields": {
+            "first_name": {
+                "field_name": "first_name",
+                "field_label": "First Name",
+                "field_type": "Text",
+                "value": "John",
+                "raw_value": "John",
+                "field_flags": 0,
+                "bbox": [10, 20, 100, 40],
+            },
+        },
+    }
+    (forms_folder / "structured_forms.json").write_text(
+        json.dumps({"form_page_count": 1, "forms": [form]}),
+        encoding="utf-8",
+    )
+    (forms_folder / "native_widgets.json").write_text(
+        json.dumps([{
+            "page_number": 1,
+            "field_name": "first_name",
+            "field_label": "First Name",
+            "field_type": "Text",
+            "semantic_value": "John",
+            "raw_value": "John",
+            "field_flags": 0,
+            "bbox": [10, 20, 100, 40],
+            "button_states": None,
+        }]),
+        encoding="utf-8",
+    )
+
+
 class CanonicalFinalizeIntegrationTests(unittest.TestCase):
+    def test_canonical_json_contains_form_training_text_without_legacy_change(
+        self,
+    ) -> None:
+        with test_directory() as root:
+            without = root / "without-form-json"
+            without.mkdir()
+            write_finalize_fixture(without)
+            write_native_form_fixture(without)
+            PIPELINE.run_finalize(argparse.Namespace(
+                output_folder=without,
+                trusted_output_root=root,
+            ))
+            legacy_text = (without / "training_text.md").read_text(
+                encoding="utf-8"
+            )
+
+            enabled = root / "with-form-json"
+            enabled.mkdir()
+            write_finalize_fixture(enabled)
+            write_native_form_fixture(enabled)
+            PIPELINE.run_finalize(argparse.Namespace(
+                output_folder=enabled,
+                trusted_output_root=root,
+                write_canonical_json=True,
+            ))
+            canonical = json.loads(
+                (enabled / "canonical_document.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+
+            self.assertEqual(
+                canonical["forms"][0]["training_text"],
+                "Form\n\nFirst Name: John",
+            )
+            self.assertEqual(
+                legacy_text,
+                (enabled / "training_text.md").read_text(encoding="utf-8"),
+            )
+
     def test_canonical_json_is_opt_in_and_matches_training_file(self) -> None:
         with test_directory() as root:
             without = root / "without"

@@ -12,6 +12,7 @@ from page_checkpoints import sha256_file
 
 SCHEMA_VERSION = "canonical-document-1.0"
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+PDF_FIELD_IS_PASSWORD = 1 << 13
 
 
 def _table_cell_text(cell: dict[str, Any]) -> str:
@@ -209,6 +210,88 @@ def serialize_canonical_table(table: dict[str, Any]) -> str:
             )
 
     return "\n".join(lines)
+
+
+def normalize_form_field_type(field_type: Any) -> str:
+    """Map source-specific form field names into the canonical vocabulary."""
+
+    normalized = re.sub(r"[\s_-]+", "", str(field_type or "").lower())
+    aliases = {
+        "text": "text",
+        "textfield": "text",
+        "textbox": "text",
+        "checkbox": "checkbox",
+        "radiobutton": "radio",
+        "radio": "radio",
+        "choice": "choice",
+        "combobox": "choice",
+        "dropdown": "choice",
+        "listbox": "choice",
+        "button": "button",
+        "pushbutton": "button",
+        "signature": "signature",
+    }
+    return aliases.get(normalized, "unknown")
+
+
+def _form_text(value: Any) -> str:
+    """Return one-line form text while preserving its Unicode characters."""
+
+    return " ".join(str(value or "").split())
+
+
+def serialize_canonical_form(form: dict[str, Any]) -> str:
+    """Serialize reliable form semantics or conservative readable fallback text.
+
+    Blank native fields are omitted. For forms whose field relationships are
+    unverified, only the already available readable text is emitted and no
+    field/value pairs are constructed by this serializer.
+    """
+
+    uncertainty = form.get("uncertainty") or {}
+    if not uncertainty.get("structure_reliable", False):
+        raw_text = str(form.get("raw_text") or "").strip()
+        return f"Form content:\n\n{raw_text}" if raw_text else "Form content:"
+
+    lines = [_form_text(form.get("title")) or "Form", ""]
+    for field in form.get("fields") or []:
+        if not isinstance(field, dict):
+            continue
+        label = _form_text(field.get("label"))
+        if not label:
+            continue
+        field_type = str(field.get("field_type") or "unknown")
+        value = field.get("value")
+
+        if int(field.get("field_flags", 0) or 0) & PDF_FIELD_IS_PASSWORD:
+            value = "[Redacted password field]"
+
+        if field_type == "checkbox_group":
+            options = [
+                option
+                for option in (field.get("options") or [])
+                if isinstance(option, dict) and _form_text(option.get("label"))
+            ]
+            if not options:
+                continue
+            if lines[-1]:
+                lines.append("")
+            lines.append(f"{label}:")
+            for option in options:
+                state = "selected" if option.get("selected") else "not selected"
+                lines.append(f"- {_form_text(option.get('label'))}: {state}")
+        elif field_type == "checkbox" and isinstance(value, bool):
+            lines.append(f"{label}: {'Yes' if value else 'No'}")
+        elif field_type == "radio":
+            selected = _form_text(value)
+            if selected:
+                lines.append(f"{label}: {selected}")
+        else:
+            rendered_value = _form_text(value)
+            if rendered_value:
+                lines.append(f"{label}: {rendered_value}")
+
+    return "\n".join(lines).rstrip()
 
 
 def resolve_document_id(
@@ -508,27 +591,284 @@ def _build_elements(
     return elements, warnings
 
 
-def _build_forms(
+def build_canonical_forms(
     forms: list[dict[str, Any]],
     native_widgets: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    button_states = {
-        (int(widget.get("page_number", 0) or 0), str(widget.get("field_name") or "")):
-            copy.deepcopy(widget.get("button_states"))
-        for widget in native_widgets
-        if widget.get("button_states") is not None
-    }
-    canonical_forms = copy.deepcopy(forms)
-    for form in canonical_forms:
-        method = str(form.get("method") or "")
-        if method == "docling_generic_form_parser":
-            form["field_completeness"] = "unknown"
+    """Normalize current form results without exposing their legacy schema."""
+
+    widgets_by_page: dict[int, list[dict[str, Any]]] = {}
+    for widget in native_widgets:
+        page_number = int(widget.get("page_number", 0) or 0)
+        widgets_by_page.setdefault(page_number, []).append(widget)
+
+    canonical_forms = []
+    for form_number, form in enumerate(forms, start=1):
         page_number = int(form.get("page_number", 0) or 0)
-        for field_name, field in (form.get("fields") or {}).items():
-            key = (page_number, str(field.get("field_name") or field_name))
-            if key in button_states:
-                field["button_states"] = button_states[key]
+        method = str(form.get("method") or "unknown")
+        structure_reliable = method == "pymupdf_native_widgets"
+        source: dict[str, Any] = {
+            "system": (
+                "pymupdf_widgets"
+                if structure_reliable
+                else "heuristic_flattened_form"
+            ),
+            "method": method,
+        }
+        if form.get("output_language") is not None:
+            source["output_language"] = form.get("output_language")
+        candidate_count = (form.get("metrics") or {}).get("candidate_count")
+        if candidate_count is not None:
+            source["candidate_count"] = int(candidate_count)
+
+        canonical = {
+            "form_id": f"form_{form_number:04d}",
+            "page_number": page_number,
+            "source": source,
+            "status": str(form.get("status") or "unknown"),
+            "completeness": str(
+                form.get("field_completeness") or "unknown"
+            ),
+            "title": form.get("title"),
+            "sections": copy.deepcopy(form.get("sections") or []),
+            "fields": (
+                _canonical_native_fields(
+                    form,
+                    widgets_by_page.get(page_number, []),
+                )
+                if structure_reliable
+                else []
+            ),
+            "uncertainty": {
+                "structure_reliable": structure_reliable,
+                "reasons": [] if structure_reliable else [
+                    "flattened_form",
+                    "field_value_relationships_unverified",
+                ],
+            },
+        }
+        if not structure_reliable:
+            canonical["raw_text"] = str(form.get("readable_text") or "")
+        canonical["training_text"] = serialize_canonical_form(canonical)
+        canonical_forms.append(canonical)
     return canonical_forms
+
+
+def _canonical_bounding_box(value: Any) -> dict[str, float] | None:
+    """Normalize a form rectangle into named coordinates."""
+
+    if isinstance(value, dict):
+        coordinates = (
+            value.get("left"),
+            value.get("top"),
+            value.get("right"),
+            value.get("bottom"),
+        )
+    elif isinstance(value, (list, tuple)) and len(value) == 4:
+        coordinates = tuple(value)
+    else:
+        return None
+    if any(coordinate is None for coordinate in coordinates):
+        return None
+    return dict(zip(
+        ("left", "top", "right", "bottom"),
+        (float(coordinate) for coordinate in coordinates),
+    ))
+
+
+def _button_option_labels(button_states: Any) -> list[str]:
+    """Return distinct non-Off PDF export states in their source order."""
+
+    if not isinstance(button_states, dict):
+        return []
+    labels = []
+    for values in button_states.values():
+        if not isinstance(values, (list, tuple)):
+            continue
+        for value in values:
+            label = _form_text(value)
+            if label.lower() in {"", "off", "false", "none", "0"}:
+                continue
+            if label not in labels:
+                labels.append(label)
+    return labels
+
+
+def _canonical_native_fields(
+    form: dict[str, Any],
+    widgets: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build canonical fields from authoritative native PDF widget data."""
+
+    source_fields: list[dict[str, Any]] = []
+    if widgets and any(widget.get("field_type") for widget in widgets):
+        source_fields = [copy.deepcopy(widget) for widget in widgets]
+    else:
+        widget_metadata = {
+            _form_text(widget.get("field_name")): widget
+            for widget in widgets
+            if _form_text(widget.get("field_name"))
+        }
+        for key, value in (form.get("fields") or {}).items():
+            if not isinstance(value, dict):
+                continue
+            field = copy.deepcopy(value)
+            field.setdefault("field_name", key)
+            widget = widget_metadata.get(_form_text(field.get("field_name")))
+            if widget is not None:
+                for metadata_key in ("button_states", "field_flags", "bbox"):
+                    if widget.get(metadata_key) is not None:
+                        field[metadata_key] = copy.deepcopy(widget[metadata_key])
+            source_fields.append(field)
+
+    grouped_indices: set[int] = set()
+    groups: dict[tuple[str, str], list[int]] = {}
+    for index, field in enumerate(source_fields):
+        field_type = normalize_form_field_type(field.get("field_type"))
+        field_name = _form_text(field.get("field_name"))
+        if field_name and field_type in {"checkbox", "radio"}:
+            groups.setdefault((field_name, field_type), []).append(index)
+
+    grouped_fields: dict[int, dict[str, Any]] = {}
+    for indices in groups.values():
+        if len(indices) < 2:
+            continue
+        group_fields = [source_fields[index] for index in indices]
+        first = group_fields[0]
+        field_type = normalize_form_field_type(first.get("field_type"))
+        field_name = _form_text(first.get("field_name"))
+        common_labels = {
+            _form_text(field.get("field_label"))
+            for field in group_fields
+            if _form_text(field.get("field_label"))
+        }
+        group_label = (
+            next(iter(common_labels)) if len(common_labels) == 1 else field_name
+        )
+        options = []
+        for field in group_fields:
+            option_labels = _button_option_labels(field.get("button_states"))
+            field_label = _form_text(field.get("field_label"))
+            option_label = (
+                option_labels[0]
+                if option_labels
+                else field_label if field_label != group_label else ""
+            )
+            if not option_label:
+                continue
+            selected = bool(field.get("semantic_value", field.get("value")))
+            option: dict[str, Any] = {
+                "label": option_label,
+                "selected": selected,
+            }
+            if field.get("raw_value") is not None:
+                option["raw_value"] = copy.deepcopy(field.get("raw_value"))
+            if field.get("button_states") is not None:
+                option["button_states"] = copy.deepcopy(
+                    field.get("button_states")
+                )
+            bounding_box = _canonical_bounding_box(field.get("bbox"))
+            if bounding_box is not None:
+                option["bounding_box"] = bounding_box
+            if field.get("field_flags") is not None:
+                option["field_flags"] = int(field.get("field_flags") or 0)
+            options.append(option)
+        option_labels = [option["label"] for option in options]
+        if (
+            len(options) != len(group_fields)
+            or len(set(option_labels)) != len(option_labels)
+        ):
+            # A shared PDF field name proves a relationship, but it does not
+            # provide missing option semantics. Keep each widget separately
+            # when every distinct option cannot be named from widget metadata.
+            continue
+        grouped_indices.update(indices)
+        selected_options = [
+            option["label"] for option in options if option["selected"]
+        ]
+        value: Any = (
+            selected_options
+            if field_type == "checkbox"
+            else selected_options[0] if selected_options else None
+        )
+        grouped_fields[indices[0]] = {
+            "field_id": "",
+            "name": field_name or None,
+            "label": group_label or None,
+            "field_type": (
+                "checkbox_group" if field_type == "checkbox" else "radio"
+            ),
+            "value": value,
+            "options": options,
+            "source": {
+                "system": "pymupdf_widget",
+                "raw_field_type": first.get("field_type"),
+                "widget_count": len(group_fields),
+            },
+        }
+
+    canonical_fields: list[dict[str, Any]] = []
+    for index, field in enumerate(source_fields):
+        if index in grouped_fields:
+            canonical_fields.append(grouped_fields[index])
+            continue
+        if index in grouped_indices:
+            continue
+        canonical_fields.append(
+            _canonical_native_field(field, len(canonical_fields) + 1)
+        )
+    for field_number, field in enumerate(canonical_fields, start=1):
+        field["field_id"] = f"field_{field_number:04d}"
+    return canonical_fields
+
+
+def _canonical_native_field(
+    field: dict[str, Any],
+    field_number: int,
+) -> dict[str, Any]:
+    """Normalize one native widget field and retain useful PDF metadata."""
+
+    raw_type = field.get("field_type")
+    field_type = normalize_form_field_type(raw_type)
+    field_name = _form_text(field.get("field_name"))
+    label = _form_text(field.get("field_label")) or field_name or None
+    raw_value = field.get("raw_value")
+    value = field.get("semantic_value", field.get("value"))
+    options = _button_option_labels(field.get("button_states"))
+
+    if field_type == "radio":
+        selected = bool(value)
+        selected_label = _form_text(raw_value) if selected else ""
+        if selected_label.lower() in {"off", "false", "none", "0"}:
+            selected_label = ""
+        value = selected_label or (options[0] if selected and options else None)
+
+    canonical = {
+        "field_id": f"field_{field_number:04d}",
+        "name": field_name or None,
+        "label": label,
+        "field_type": field_type,
+        "value": value,
+        "source": {
+            "system": "pymupdf_widget",
+            "raw_field_type": raw_type,
+        },
+    }
+    if raw_value is not None:
+        canonical["raw_value"] = copy.deepcopy(raw_value)
+    if options:
+        canonical["options"] = [
+            {"label": option, "selected": option == value}
+            for option in options
+        ]
+    bounding_box = _canonical_bounding_box(field.get("bbox"))
+    if bounding_box is not None:
+        canonical["bounding_box"] = bounding_box
+    if field.get("field_flags") is not None:
+        canonical["field_flags"] = int(field.get("field_flags") or 0)
+    if field.get("button_states") is not None:
+        canonical["button_states"] = copy.deepcopy(field.get("button_states"))
+    return canonical
 
 
 def _build_routing(document_result: dict[str, Any]) -> list[dict[str, Any]]:
@@ -630,7 +970,7 @@ def build_canonical_document(
         "training_text": training_text,
         "elements": elements,
         "tables": tables,
-        "forms": _build_forms(forms, native_widgets),
+        "forms": build_canonical_forms(forms, native_widgets),
         "semantic_assets": assets,
         "routing": _build_routing(document_result),
         "quality": {
