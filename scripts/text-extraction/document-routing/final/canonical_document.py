@@ -14,6 +14,203 @@ SCHEMA_VERSION = "canonical-document-1.0"
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
+def _table_cell_text(cell: dict[str, Any]) -> str:
+    """Return cell text on one line without changing Unicode characters."""
+
+    return " ".join(str(cell.get("text") or "").split())
+
+
+def _table_size(
+    table: dict[str, Any],
+    cells: list[dict[str, Any]],
+) -> tuple[int, int]:
+    """Return declared table dimensions, extended for valid cell positions."""
+
+    row_count = int(table.get("row_count", 0) or 0)
+    column_count = int(table.get("column_count", 0) or 0)
+    for cell in cells:
+        row_count = max(row_count, int(cell.get("row_end", 0) or 0))
+        column_count = max(
+            column_count, int(cell.get("column_end", 0) or 0)
+        )
+    return row_count, column_count
+
+
+def _table_column_labels(
+    cells: list[dict[str, Any]],
+    column_count: int,
+    row_header_columns: set[int],
+) -> tuple[list[str], bool]:
+    """Build ordered header paths and disambiguate duplicate paths."""
+
+    header_cells = [
+        cell
+        for cell in cells
+        if cell.get("is_column_header") and _table_cell_text(cell)
+    ]
+    header_cells.sort(key=lambda cell: (
+        int(cell.get("row_start", 0) or 0),
+        int(cell.get("column_start", 0) or 0),
+        int(cell.get("row_end", 0) or 0),
+        int(cell.get("column_end", 0) or 0),
+    ))
+
+    labels = []
+    for column in range(column_count):
+        path = [
+            _table_cell_text(cell)
+            for cell in header_cells
+            if int(cell.get("column_start", 0) or 0)
+            <= column
+            < int(cell.get("column_end", 0) or 0)
+        ]
+        labels.append(" > ".join(path) if path else f"Column {column + 1}")
+
+    counts: dict[str, int] = {}
+    for column, label in enumerate(labels):
+        if column in row_header_columns:
+            continue
+        counts[label] = counts.get(label, 0) + 1
+    labels = [
+        f"{label} [column {column + 1}]"
+        if counts.get(label, 0) > 1
+        else label
+        for column, label in enumerate(labels)
+    ]
+    return labels, bool(header_cells)
+
+
+def _table_value_label(
+    cell: dict[str, Any],
+    column_labels: list[str],
+) -> str:
+    """Return the positional label for a possibly column-spanning value."""
+
+    column_start = max(int(cell.get("column_start", 0) or 0), 0)
+    column_end = max(
+        int(cell.get("column_end", column_start + 1) or 0),
+        column_start + 1,
+    )
+    labels = []
+    for label in column_labels[column_start:column_end]:
+        if label not in labels:
+            labels.append(label)
+    return " / ".join(labels) or f"Column {column_start + 1}"
+
+
+def serialize_canonical_table(table: dict[str, Any]) -> str:
+    """Serialize a canonical table as deterministic header-value text.
+
+    Empty value cells are omitted. Their positions still remain authoritative,
+    so later non-empty cells keep their own column labels and never shift.
+    """
+
+    cells = [
+        cell for cell in (table.get("cells") or []) if isinstance(cell, dict)
+    ]
+    cells.sort(key=lambda cell: (
+        int(cell.get("row_start", 0) or 0),
+        int(cell.get("column_start", 0) or 0),
+        int(cell.get("row_end", 0) or 0),
+        int(cell.get("column_end", 0) or 0),
+    ))
+    row_count, column_count = _table_size(table, cells)
+    row_header_columns = {
+        column
+        for cell in cells
+        if cell.get("is_row_header")
+        and not cell.get("is_column_header")
+        and not cell.get("is_row_section")
+        for column in range(
+            int(cell.get("column_start", 0) or 0),
+            int(cell.get("column_end", 0) or 0),
+        )
+    }
+    column_labels, has_headers = _table_column_labels(
+        cells, column_count, row_header_columns
+    )
+
+    lines = ["Table"]
+    displayed_columns = [
+        label
+        for column, label in enumerate(column_labels)
+        if column not in row_header_columns
+    ]
+    if has_headers and displayed_columns:
+        lines.extend(["", "Columns:", " | ".join(displayed_columns)])
+
+    header_rows = {
+        row
+        for cell in cells
+        if cell.get("is_column_header")
+        for row in range(
+            int(cell.get("row_start", 0) or 0),
+            int(cell.get("row_end", 0) or 0),
+        )
+    }
+    sections_by_row: dict[int, list[str]] = {}
+    values_by_row: dict[int, list[dict[str, Any]]] = {}
+    row_headers = [
+        cell
+        for cell in cells
+        if cell.get("is_row_header")
+        and not cell.get("is_column_header")
+        and not cell.get("is_row_section")
+        and _table_cell_text(cell)
+    ]
+    for cell in cells:
+        row_start = int(cell.get("row_start", 0) or 0)
+        text = _table_cell_text(cell)
+        if cell.get("is_row_section") and not cell.get("is_column_header"):
+            if text:
+                sections_by_row.setdefault(row_start, []).append(text)
+        elif not any((
+            cell.get("is_column_header"),
+            cell.get("is_row_header"),
+            cell.get("is_row_section"),
+        )):
+            values_by_row.setdefault(row_start, []).append(cell)
+
+    rendered_row_number = 0
+    for row in range(row_count):
+        if row in header_rows:
+            continue
+        section_text = " > ".join(sections_by_row.get(row, []))
+        if section_text:
+            lines.extend(["", f"Section: {section_text}"])
+            continue
+
+        identity = [
+            _table_cell_text(cell)
+            for cell in row_headers
+            if int(cell.get("row_start", 0) or 0)
+            <= row
+            < int(cell.get("row_end", 0) or 0)
+        ]
+        values = [
+            cell
+            for cell in values_by_row.get(row, [])
+            if _table_cell_text(cell)
+        ]
+        if not identity and not values:
+            continue
+
+        rendered_row_number += 1
+        heading = (
+            f"Row: {' > '.join(identity)}"
+            if identity
+            else f"Row {rendered_row_number}:"
+        )
+        lines.extend(["", heading])
+        for cell in values:
+            lines.append(
+                f"{_table_value_label(cell, column_labels)}: "
+                f"{_table_cell_text(cell)}"
+            )
+
+    return "\n".join(lines)
+
+
 def resolve_document_id(
     source_pdf: Path,
     checkpoint_summary: dict[str, Any] | None,
@@ -168,7 +365,7 @@ def _build_tables(
             if cell_box is not None:
                 cell["bounding_box"] = cell_box
             cells.append(cell)
-        tables.append({
+        table = {
             "table_id": table_id,
             "source": {
                 "system": "docling",
@@ -179,7 +376,9 @@ def _build_tables(
             "row_count": integer(data.get("num_rows")),
             "column_count": integer(data.get("num_cols")),
             "cells": cells,
-        })
+        }
+        table["training_text"] = serialize_canonical_table(table)
+        tables.append(table)
     return tables, identifiers
 
 

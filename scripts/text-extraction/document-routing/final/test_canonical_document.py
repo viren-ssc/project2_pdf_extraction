@@ -229,6 +229,11 @@ class CanonicalDocumentTests(unittest.TestCase):
             self.assertEqual(cell["column_span"], 2)
             self.assertNotIn("docling_private_field", cell)
             self.assertNotIn("data", table)
+            self.assertEqual(
+                table["training_text"],
+                "Table\n\nColumns:\n"
+                "Header [column 1] | Header [column 2]",
+            )
             self.assertEqual(len(canonical["semantic_assets"]), 1)
             self.assertEqual(
                 canonical["semantic_assets"][0]["granite_result"]["chart_summary"],
