@@ -682,6 +682,7 @@ class TrainingCleanupTests(unittest.TestCase):
                 "# Test document\n\nUseful source text.\n",
                 encoding="utf-8",
             )
+            (output / "source.pdf").write_bytes(b"%PDF-1.4\n")
             manifest = {
                 "pipeline_version": PIPELINE.PIPELINE_VERSION,
                 "source_pdf": "/public/test.pdf",
@@ -748,6 +749,7 @@ class TrainingCleanupTests(unittest.TestCase):
             (output / "document.md").write_text(
                 "Original Docling text.\n", encoding="utf-8"
             )
+            (output / "source.pdf").write_bytes(b"%PDF-1.4\n")
             (output / "document_pages.md").write_text(
                 "<!-- page-boundary:start:1 -->\n"
                 "Original Docling text.\n"

@@ -25,6 +25,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import unicodedata
 import urllib.request
@@ -1485,6 +1486,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     finalize_parser.add_argument("--output-folder", type=Path, required=True)
     finalize_parser.add_argument("--trusted-output-root", type=Path, required=True)
+    finalize_parser.add_argument(
+        "--write-canonical-json",
+        action="store_true",
+        help="Write the Stage 1 canonical document debug artifact.",
+    )
 
     return parser
 
@@ -7100,6 +7106,7 @@ def run_finalize(args: argparse.Namespace) -> None:
                 for route in page["routes"]
             ]
 
+    asset_manifest: dict[str, Any] = {"assets": []}
     asset_manifest_path = output_folder / "assets" / "manifest.json"
     if asset_manifest_path.is_file():
         asset_manifest = read_json(asset_manifest_path)
@@ -7528,6 +7535,55 @@ def run_finalize(args: argparse.Namespace) -> None:
         output_folder / source_pdf_copy
     ).is_file():
         summary["source_pdf_copy"] = source_pdf_copy
+    # Build the canonical layer after its inputs are final, but before the
+    # successful run summary is published. Debug output failures are fatal only
+    # when the caller explicitly requested the canonical JSON artifact.
+    from canonical_document import build_canonical_document
+
+    checkpoint_summary_path = output_folder / "page_checkpoint_summary.json"
+    checkpoint_summary = (
+        read_json(checkpoint_summary_path)
+        if checkpoint_summary_path.is_file()
+        else None
+    )
+    docling_document_path = output_folder / "document.json"
+    docling_document = (
+        read_json(docling_document_path)
+        if docling_document_path.is_file()
+        else {}
+    )
+    copied_source_pdf = output_folder / "source.pdf"
+    original_source_pdf = Path(str(manifest["source_pdf"])).expanduser()
+    source_pdf = (
+        copied_source_pdf if copied_source_pdf.is_file() else original_source_pdf
+    )
+    write_canonical_json = getattr(args, "write_canonical_json", False)
+    try:
+        canonical_document = build_canonical_document(
+            source_pdf=source_pdf,
+            source_occurrence_path=str(manifest["source_pdf"]),
+            training_text=training_markdown,
+            docling_document=docling_document,
+            document_result=document_result,
+            forms=forms,
+            asset_manifest=asset_manifest,
+            native_widgets=native_widgets,
+            checkpoint_summary=checkpoint_summary,
+        )
+        if write_canonical_json:
+            write_json(
+                output_folder / "canonical_document.json",
+                canonical_document,
+            )
+    except Exception as error:
+        if write_canonical_json:
+            raise
+        print(
+            "Warning: CanonicalDocument construction failed; legacy "
+            f"finalization will continue: {type(error).__name__}: {error}",
+            file=sys.stderr,
+        )
+
     write_json(output_folder / "run_summary.json", summary)
 
     print("Final pipeline output created.")
