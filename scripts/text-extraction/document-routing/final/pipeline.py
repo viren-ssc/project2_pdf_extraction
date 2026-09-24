@@ -681,11 +681,11 @@ def granite_result_is_compatible(
 
 
 def informative_picture_crop_failed(picture: dict[str, Any]) -> bool:
-    """Return whether an informative picture could not enter the GPU queue."""
+    """Return whether an informative picture candidate has no saved crop."""
 
     return bool(
         picture.get("classification", {}).get("granite_task_type")
-    ) and not bool(picture.get("granite_task_type"))
+    ) and not bool(picture.get("image_file"))
 
 
 def strip_markdown_code_fence(text: str | None) -> str | None:

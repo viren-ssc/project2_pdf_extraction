@@ -1112,6 +1112,19 @@ class TrainingCleanupTests(unittest.TestCase):
 
         self.assertTrue(PIPELINE.informative_picture_crop_failed(picture))
 
+    def test_suppressed_informative_crop_is_not_a_failure(self) -> None:
+        picture = {
+            "image_file": "assets/page_017_picture_08.png",
+            "classification": {"granite_task_type": "chart"},
+            "granite_candidate": True,
+            "granite_eligible": False,
+            "granite_suppression_reasons": [
+                "GRANITE_SUPPRESSED_CHANDRA_PAGE"
+            ],
+        }
+
+        self.assertFalse(PIPELINE.informative_picture_crop_failed(picture))
+
     def test_removes_unresolved_images_but_preserves_html_tables(self) -> None:
         markdown = """# Report
 
