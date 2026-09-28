@@ -230,6 +230,11 @@ class CanonicalDocumentTests(unittest.TestCase):
             self.assertNotIn("docling_private_field", cell)
             self.assertNotIn("data", table)
             self.assertEqual(
+                table["quality"]["schema_version"], "table-quality-1.0"
+            )
+            self.assertEqual(table["quality"]["status"], "poor")
+            self.assertIn("no_data_cells", table["quality"]["reasons"])
+            self.assertEqual(
                 table["training_text"],
                 "Table\n\nColumns:\n"
                 "Header [column 1] | Header [column 2]",
@@ -414,6 +419,15 @@ class CanonicalFinalizeIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 canonical["forms"][0]["training_text"],
                 "Form\n\nFirst Name: John",
+            )
+            self.assertEqual(
+                canonical["tables"][0]["quality"]["schema_version"],
+                "table-quality-1.0",
+            )
+            self.assertEqual(
+                canonical["tables"][0]["training_text"],
+                "Table\n\nColumns:\n"
+                "Header [column 1] | Header [column 2]",
             )
             self.assertEqual(
                 legacy_text,

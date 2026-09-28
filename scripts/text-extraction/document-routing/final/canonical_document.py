@@ -13,6 +13,7 @@ from page_checkpoints import sha256_file
 SCHEMA_VERSION = "canonical-document-1.0"
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 PDF_FIELD_IS_PASSWORD = 1 << 13
+TABLE_QUALITY_SCHEMA_VERSION = "table-quality-1.0"
 
 
 def _table_cell_text(cell: dict[str, Any]) -> str:
@@ -210,6 +211,277 @@ def serialize_canonical_table(table: dict[str, Any]) -> str:
             )
 
     return "\n".join(lines)
+
+
+def evaluate_table_quality(table: dict[str, Any]) -> dict[str, Any]:
+    """Return deterministic structural quality signals for a canonical table.
+
+    The validator deliberately uses only canonical structure. It does not try
+    to infer whether specialized, scientific, or bilingual cell text is
+    semantically plausible.
+    """
+
+    def integer(value: Any) -> int | None:
+        if isinstance(value, bool):
+            return None
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        try:
+            return parsed if float(value) == parsed else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def ratio(numerator: int, denominator: int) -> float:
+        return round(numerator / denominator, 6) if denominator else 0.0
+
+    row_count_value = integer(table.get("row_count"))
+    column_count_value = integer(table.get("column_count"))
+    row_count = row_count_value if row_count_value is not None else 0
+    column_count = (
+        column_count_value if column_count_value is not None else 0
+    )
+    dimensions_valid = row_count > 0 and column_count > 0
+
+    source_cells = table.get("cells") or []
+    if not isinstance(source_cells, list):
+        source_cells = []
+    valid_cells: list[tuple[dict[str, Any], tuple[int, int, int, int]]] = []
+    invalid_coordinate_cell_count = 0
+    invalid_span_cell_count = 0
+
+    for source_cell in source_cells:
+        if not isinstance(source_cell, dict):
+            invalid_coordinate_cell_count += 1
+            continue
+        row_start = integer(source_cell.get("row_start"))
+        row_end = integer(source_cell.get("row_end"))
+        column_start = integer(source_cell.get("column_start"))
+        column_end = integer(source_cell.get("column_end"))
+        row_span = integer(source_cell.get("row_span"))
+        column_span = integer(source_cell.get("column_span"))
+
+        coordinates_present = all(
+            value is not None
+            for value in (row_start, row_end, column_start, column_end)
+        )
+        coordinates_valid = bool(
+            coordinates_present
+            and row_start is not None
+            and row_end is not None
+            and column_start is not None
+            and column_end is not None
+            and row_start >= 0
+            and column_start >= 0
+            and (not dimensions_valid or row_end <= row_count)
+            and (not dimensions_valid or column_end <= column_count)
+        )
+        spans_valid = bool(
+            coordinates_present
+            and row_start is not None
+            and row_end is not None
+            and column_start is not None
+            and column_end is not None
+            and row_span is not None
+            and column_span is not None
+            and row_span > 0
+            and column_span > 0
+            and row_end > row_start
+            and column_end > column_start
+            and row_span == row_end - row_start
+            and column_span == column_end - column_start
+        )
+        if not coordinates_valid:
+            invalid_coordinate_cell_count += 1
+        if not spans_valid:
+            invalid_span_cell_count += 1
+        if dimensions_valid and coordinates_valid and spans_valid:
+            valid_cells.append((source_cell, (
+                row_start, row_end, column_start, column_end
+            )))
+
+    rectangles: dict[tuple[int, int, int, int], int] = {}
+    for _, rectangle in valid_cells:
+        rectangles[rectangle] = rectangles.get(rectangle, 0) + 1
+    duplicate_cell_position_count = sum(
+        count - 1 for count in rectangles.values() if count > 1
+    )
+
+    overlapping_cell_position_count = 0
+    for left_index, (_, left) in enumerate(valid_cells):
+        for _, right in valid_cells[left_index + 1:]:
+            if left == right:
+                continue
+            rows_intersect = left[0] < right[1] and right[0] < left[1]
+            columns_intersect = left[2] < right[3] and right[2] < left[3]
+            if rows_intersect and columns_intersect:
+                overlapping_cell_position_count += 1
+
+    row_header_columns: set[int] = set()
+    header_rows: set[int] = set()
+    section_rows: set[int] = set()
+    header_covered_columns: set[int] = set()
+    column_header_cell_count = 0
+    for cell, (row_start, row_end, column_start, column_end) in valid_cells:
+        if cell.get("is_column_header"):
+            header_rows.update(range(row_start, row_end))
+            if _table_cell_text(cell):
+                column_header_cell_count += 1
+                header_covered_columns.update(
+                    range(column_start, column_end)
+                )
+        if cell.get("is_row_section"):
+            section_rows.update(range(row_start, row_end))
+        if (
+            cell.get("is_row_header")
+            and not cell.get("is_column_header")
+            and not cell.get("is_row_section")
+        ):
+            row_header_columns.update(range(column_start, column_end))
+
+    eligible_columns = set(range(column_count)) - row_header_columns
+    covered_eligible_columns = eligible_columns & header_covered_columns
+    data_rows = [
+        row for row in range(row_count)
+        if row not in header_rows and row not in section_rows
+    ]
+    populated_positions: set[tuple[int, int]] = set()
+    for cell, (row_start, row_end, column_start, column_end) in valid_cells:
+        if (
+            not _table_cell_text(cell)
+            or cell.get("is_column_header")
+            or cell.get("is_row_section")
+        ):
+            continue
+        for row in range(row_start, row_end):
+            if row not in data_rows:
+                continue
+            for column in range(column_start, column_end):
+                populated_positions.add((row, column))
+
+    row_populations = [
+        sum((row, column) in populated_positions for column in range(column_count))
+        for row in data_rows
+    ]
+    row_occupancies = [
+        ratio(population, column_count) for population in row_populations
+    ]
+    sorted_occupancies = sorted(row_occupancies)
+    if sorted_occupancies:
+        midpoint = len(sorted_occupancies) // 2
+        if len(sorted_occupancies) % 2:
+            median_row_occupancy = sorted_occupancies[midpoint]
+        else:
+            median_row_occupancy = round(
+                (
+                    sorted_occupancies[midpoint - 1]
+                    + sorted_occupancies[midpoint]
+                ) / 2,
+                6,
+            )
+        minimum_row_occupancy = sorted_occupancies[0]
+        maximum_row_occupancy = sorted_occupancies[-1]
+    else:
+        minimum_row_occupancy = 0.0
+        median_row_occupancy = 0.0
+        maximum_row_occupancy = 0.0
+
+    sparse_row_count = sum(
+        population * 2 < column_count for population in row_populations
+    )
+    empty_data_column_count = sum(
+        not any((row, column) in populated_positions for row in data_rows)
+        for column in range(column_count)
+    )
+    expected_data_positions = len(data_rows) * column_count
+    populated_data_positions = len(populated_positions)
+
+    reasons = []
+    if not dimensions_valid:
+        reasons.append("invalid_table_dimensions")
+    if invalid_coordinate_cell_count:
+        reasons.append("invalid_cell_coordinates")
+    if invalid_span_cell_count:
+        reasons.append("invalid_cell_span")
+    if duplicate_cell_position_count:
+        reasons.append("duplicate_cell_position")
+    if overlapping_cell_position_count:
+        reasons.append("overlapping_cell_position")
+    if not populated_data_positions:
+        reasons.append("no_data_cells")
+    if (
+        covered_eligible_columns
+        and covered_eligible_columns != eligible_columns
+    ):
+        reasons.append("partial_column_headers")
+    if (
+        len(data_rows) >= 3
+        and ratio(sparse_row_count, len(data_rows)) >= 0.75
+    ):
+        reasons.append("high_sparse_row_fraction")
+
+    poor_reasons = {
+        "invalid_table_dimensions",
+        "invalid_cell_coordinates",
+        "invalid_cell_span",
+        "duplicate_cell_position",
+        "overlapping_cell_position",
+        "no_data_cells",
+    }
+    uncertain_reasons = {
+        "partial_column_headers", "high_sparse_row_fraction"
+    }
+    if poor_reasons.intersection(reasons):
+        status = "poor"
+    elif uncertain_reasons.intersection(reasons):
+        status = "uncertain"
+    else:
+        status = "accept"
+
+    structural_valid = not any((
+        not dimensions_valid,
+        invalid_coordinate_cell_count,
+        invalid_span_cell_count,
+        duplicate_cell_position_count,
+        overlapping_cell_position_count,
+    ))
+    signals = {
+        "structural_valid": structural_valid,
+        "row_count": row_count,
+        "column_count": column_count,
+        "cell_count": len(source_cells),
+        "valid_cell_count": len(valid_cells),
+        "column_header_cell_count": column_header_cell_count,
+        "header_eligible_column_count": len(eligible_columns),
+        "header_covered_column_count": len(covered_eligible_columns),
+        "column_header_coverage": ratio(
+            len(covered_eligible_columns), len(eligible_columns)
+        ),
+        "data_row_count": len(data_rows),
+        "expected_data_positions": expected_data_positions,
+        "populated_data_positions": populated_data_positions,
+        "empty_data_position_ratio": ratio(
+            expected_data_positions - populated_data_positions,
+            expected_data_positions,
+        ),
+        "minimum_row_occupancy": minimum_row_occupancy,
+        "median_row_occupancy": median_row_occupancy,
+        "maximum_row_occupancy": maximum_row_occupancy,
+        "sparse_row_count": sparse_row_count,
+        "sparse_row_fraction": ratio(sparse_row_count, len(data_rows)),
+        "empty_data_column_count": empty_data_column_count,
+        "invalid_coordinate_cell_count": invalid_coordinate_cell_count,
+        "invalid_span_cell_count": invalid_span_cell_count,
+        "duplicate_cell_position_count": duplicate_cell_position_count,
+        "overlapping_cell_position_count": overlapping_cell_position_count,
+    }
+    return {
+        "schema_version": TABLE_QUALITY_SCHEMA_VERSION,
+        "status": status,
+        "signals": signals,
+        "reasons": reasons,
+    }
 
 
 def normalize_form_field_type(field_type: Any) -> str:
@@ -460,6 +732,7 @@ def _build_tables(
             "column_count": integer(data.get("num_cols")),
             "cells": cells,
         }
+        table["quality"] = evaluate_table_quality(table)
         table["training_text"] = serialize_canonical_table(table)
         tables.append(table)
     return tables, identifiers

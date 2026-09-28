@@ -22,3 +22,16 @@ and roles, while HTML is presentation markup.
 
 Tradeoff: Legacy HTML and CSV temporarily remain during migration for
 regression comparison.
+
+## Canonical table quality
+
+Decision: Attach a versioned structural quality assessment to each
+CanonicalTable without changing its cells or training-text serialization.
+
+Reason: Dimensions, spans, logical placement, header coverage, and data
+occupancy provide deterministic warning and rejection signals without
+inventing missing table content or penalizing specialized bilingual text.
+
+Tradeoff: Source-text coverage, semantic or gibberish scoring, and multi-page
+table reconstruction remain deferred until independent evidence or explicit
+reconstruction support is available.
