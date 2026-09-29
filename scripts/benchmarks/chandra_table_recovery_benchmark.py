@@ -116,6 +116,34 @@ def selector_matches(item: dict[str, Any], selector: dict[str, Any]) -> bool:
     return True
 
 
+def validate_control_manifest(controls: dict[str, Any]) -> None:
+    """Reject incomplete or unstable benchmark selectors before preparation."""
+
+    expected = controls["expected_corpus"]
+    difficult_count = (
+        expected["quality_counts"]["uncertain"]
+        + expected["quality_counts"]["poor"]
+    )
+    if difficult_count != expected["difficult_count"]:
+        raise ValueError("Control manifest difficult count is inconsistent")
+    if (
+        difficult_count + expected["accepted_control_count"]
+        != expected["task_count"]
+    ):
+        raise ValueError("Control manifest task count is inconsistent")
+
+    selectors = [*controls["fixed_controls"], controls["regression_reference"]]
+    labels = [str(selector.get("label") or "") for selector in selectors]
+    if not all(labels) or len(labels) != len(set(labels)):
+        raise ValueError("Control selector labels must be present and unique")
+    for selector in selectors:
+        if not selector.get("run_name") or not selector.get("page_number"):
+            raise ValueError(
+                f"Control selector must use an exact run and page: "
+                f"{selector['label']}"
+            )
+
+
 def select_controls(
     records: list[dict[str, Any]], controls: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
@@ -159,16 +187,21 @@ def select_controls(
     return selected, labels
 
 
-def prepare(args: argparse.Namespace) -> None:
-    source_root = args.source_root.resolve(strict=True)
-    benchmark_root = args.benchmark_root.resolve()
-    benchmark_root.mkdir(parents=True, exist_ok=True)
-    controls = read_json(CONTROL_PATH)
+def select_benchmark_cases(
+    records: list[dict[str, Any]], controls: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Validate the corpus and select the complete deterministic benchmark."""
+
+    validate_control_manifest(controls)
     expected = controls["expected_corpus"]
-    records = inventory(source_root)
     counts = Counter(item["table"]["quality"]["status"] for item in records)
-    if len(records) != expected["table_count"] or dict(counts) != expected["quality_counts"]:
-        raise ValueError(f"Corpus invariant failed: tables={len(records)} quality={dict(counts)}")
+    if (
+        len(records) != expected["table_count"]
+        or dict(counts) != expected["quality_counts"]
+    ):
+        raise ValueError(
+            f"Corpus invariant failed: tables={len(records)} quality={dict(counts)}"
+        )
     accepted_controls, fixed_labels = select_controls(records, controls)
     difficult = [
         {
@@ -182,7 +215,20 @@ def prepare(args: argparse.Namespace) -> None:
     ]
     selected = difficult + accepted_controls
     if len(selected) != expected["task_count"]:
-        raise ValueError(f"Expected 23 benchmark tasks, selected {len(selected)}")
+        raise ValueError(
+            f"Expected {expected['task_count']} benchmark tasks, "
+            f"selected {len(selected)}"
+        )
+    return selected
+
+
+def prepare(args: argparse.Namespace) -> None:
+    source_root = args.source_root.resolve(strict=True)
+    benchmark_root = args.benchmark_root.resolve()
+    benchmark_root.mkdir(parents=True, exist_ok=True)
+    controls = read_json(CONTROL_PATH)
+    records = inventory(source_root)
+    selected = select_benchmark_cases(records, controls)
     all_tasks: list[dict[str, Any]] = []
     cases: list[dict[str, Any]] = []
     for item in selected:
@@ -350,6 +396,7 @@ def preflight(_args: argparse.Namespace) -> None:
     from table_recovery import evidence_from_sources
 
     controls = read_json(CONTROL_PATH)
+    validate_control_manifest(controls)
     expected = controls["expected_corpus"]
     if expected["difficult_count"] + expected["accepted_control_count"] != expected["task_count"]:
         raise ValueError("Tracked benchmark task counts are inconsistent")

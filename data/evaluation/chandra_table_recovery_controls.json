@@ -11,7 +11,7 @@
     {"label": "anti-influenza-page-2", "run_name": "sample_t1200_14_00e06be328680480", "page_number": 2},
     {"label": "anti-influenza-page-4", "run_name": "sample_t1200_14_00e06be328680480", "page_number": 4},
     {"label": "anti-influenza-page-5", "run_name": "sample_t1200_14_00e06be328680480", "page_number": 5},
-    {"label": "naics-page-14", "source_text_contains": "industry classification", "page_number": 14}
+    {"label": "naics-page-14", "run_name": "sample_t1200_09_000f82e9c9893d3c", "page_number": 14, "table_id": "table_0008"}
   ],
   "regression_reference": {
     "label": "granite-false-accept",
