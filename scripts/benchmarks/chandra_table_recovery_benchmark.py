@@ -99,29 +99,40 @@ def inventory(source_root: Path) -> list[dict[str, Any]]:
     return sorted(records.values(), key=lambda item: item["source_identity"]["identity_sha256"])
 
 
-def select_controls(records: list[dict[str, Any]], controls: dict[str, Any]) -> list[dict[str, Any]]:
+def selector_matches(item: dict[str, Any], selector: dict[str, Any]) -> bool:
+    """Return whether a benchmark record satisfies a control selector."""
+
+    identity = item["source_identity"]
+    if selector.get("run_name") and item["run_name"] != selector["run_name"]:
+        return False
+    if selector.get("source_contains") and selector["source_contains"].casefold() not in (item["run_name"] + " " + item["source_pdf"]).casefold():
+        return False
+    if selector.get("source_text_contains") and selector["source_text_contains"].casefold() not in serialize_canonical_table(item["table"]).casefold():
+        return False
+    if selector.get("page_number") and identity["page_number"] != selector["page_number"]:
+        return False
+    if selector.get("table_id") and item["table"].get("table_id") != selector["table_id"]:
+        return False
+    return True
+
+
+def select_controls(
+    records: list[dict[str, Any]], controls: dict[str, Any]
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
     accepted = [item for item in records if item["table"]["quality"]["status"] == "accept"]
     selected: list[dict[str, Any]] = []
     used: set[str] = set()
-    for selector in controls["fixed_controls"]:
-        matches = []
-        for item in accepted:
-            identity = item["source_identity"]
-            if selector.get("run_name") and item["run_name"] != selector["run_name"]:
-                continue
-            if selector.get("source_contains") and selector["source_contains"].casefold() not in (item["run_name"] + " " + item["source_pdf"]).casefold():
-                continue
-            if selector.get("source_text_contains") and selector["source_text_contains"].casefold() not in serialize_canonical_table(item["table"]).casefold():
-                continue
-            if selector.get("page_number") and identity["page_number"] != selector["page_number"]:
-                continue
-            if selector.get("table_id") and item["table"].get("table_id") != selector["table_id"]:
-                continue
-            matches.append(item)
+    labels: dict[str, str] = {}
+    selectors = [*controls["fixed_controls"], controls["regression_reference"]]
+    for selector in selectors:
+        matches = [item for item in records if selector_matches(item, selector)]
         if not matches:
-            raise ValueError(f"Required accepted control was not found: {selector['label']}")
+            raise ValueError(f"Required benchmark case was not found: {selector['label']}")
         choice = matches[0]
         digest = choice["source_identity"]["identity_sha256"]
+        labels[digest] = selector["label"]
+        if choice["table"]["quality"]["status"] != "accept":
+            continue
         if digest not in used:
             choice = {**choice, "control_label": selector["label"]}
             selected.append(choice)
@@ -145,7 +156,7 @@ def select_controls(records: list[dict[str, Any]], controls: dict[str, Any]) -> 
             break
     if len(selected) != 12:
         raise ValueError(f"Expected 12 accepted controls, found {len(selected)}")
-    return selected
+    return selected, labels
 
 
 def prepare(args: argparse.Namespace) -> None:
@@ -158,8 +169,18 @@ def prepare(args: argparse.Namespace) -> None:
     counts = Counter(item["table"]["quality"]["status"] for item in records)
     if len(records) != expected["table_count"] or dict(counts) != expected["quality_counts"]:
         raise ValueError(f"Corpus invariant failed: tables={len(records)} quality={dict(counts)}")
-    difficult = [item for item in records if item["table"]["quality"]["status"] in {"uncertain", "poor"}]
-    selected = difficult + select_controls(records, controls)
+    accepted_controls, fixed_labels = select_controls(records, controls)
+    difficult = [
+        {
+            **item,
+            "control_label": fixed_labels.get(
+                item["source_identity"]["identity_sha256"]
+            ),
+        }
+        for item in records
+        if item["table"]["quality"]["status"] in {"uncertain", "poor"}
+    ]
+    selected = difficult + accepted_controls
     if len(selected) != expected["task_count"]:
         raise ValueError(f"Expected 23 benchmark tasks, selected {len(selected)}")
     all_tasks: list[dict[str, Any]] = []
