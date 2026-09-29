@@ -2381,6 +2381,44 @@ confidence, block/paragraph/line/word numbers, `crop_box` in crop pixels, and
 `page_widget_count`. Widget overlap is report metadata only; it does not change
 routing.
 
+`table-source-evidence-1.2` puts every box in one frame: upright page points
+of the rendered crop (`page.rect`, top-left origin). On rotated pages native
+words, drawings, and widgets are read in unrotated PyMuPDF coordinates and
+mapped into that frame, which fixes the partial native evidence of earlier
+versions. It adds `rulings` and stroked `cell_rectangles` from vector drawings
+and a `geometry` block with page size, table box, native/Tesseract box
+alignment, and `status` (`ok`, `native_only`, `tesseract_only`,
+`alignment_unverified`, `misaligned`, `no_words`). Drawings are extracted once
+per page and only for tables already routed to recovery; accepted tables pay
+no extra cost.
+
+`TableRecoveryComparator.compare(..., geometry=True)` adds location-aware
+proofs (`table_geometry.py`, comparison schema 1.1). Geometry is opt-in and is
+currently used only by the offline `geometry-replay` benchmark; the shadow
+report still uses the unchanged default comparator. With geometry, native words
+are authoritative where present and confident Tesseract words fill uncovered
+regions; low-confidence words only mark local uncertain regions, and tokenless
+marks lying on drawn rules are ignored. Every non-empty candidate cell must map
+uniquely to disjoint source words, otherwise nothing is waived. Proofs only
+waive gates that treat the original extraction as truth:
+
+| Proof | Waives |
+|---|---|
+| `split_row_join`: rows equal the original except label wraps joined inside one drawn cell, with values on the first line | equal-coverage gate |
+| `header_band_correction`: at least one original column header lies in the data band, all headers sit above all values, and every value lies under its own header | equal-coverage, header-loss, and value-moved gates |
+| `spatial_header_grounding`: missing original headers map to candidate headers or same-column row labels | header-loss gate |
+| `localized_uncertainty`: no changed cell touches a low-confidence region | global uncertain-evidence veto |
+| `native_text_contradicts_original`: lost non-identifier tokens are absent from native text | token-loss gate |
+
+Geometry adds hard rejects: `cell_order_contradicts_source`,
+`row_split_not_source_grounded`, `row_incoherent_with_source`,
+`identifier_mismatch` (numbers, dates, money, percentages, and codes must match
+the source piece for piece, including sign, currency, and percent; OCR needs
+confidence 80), `empty_cell_contains_source_text`, and
+`changed_cell_in_low_confidence_region`. All other gates, including unsupported
+or duplicated values, empty structure, section and span damage, and lower
+coverage or precision, are unchanged. Multi-table results remain review-only.
+
 The comparator fails closed on identity mismatch, missing or uncertain
 evidence, ties, unsupported values, token loss, empty structure, section or
 span damage, header movement, duplication, and ungrounded added structure. A
@@ -2414,13 +2452,19 @@ python scripts/benchmarks/chandra_table_recovery_benchmark.py reparse \
   --benchmark-root <benchmark-root>
 python scripts/benchmarks/chandra_table_recovery_benchmark.py report \
   --benchmark-root <benchmark-root>
+python scripts/benchmarks/chandra_table_recovery_benchmark.py geometry-replay \
+  --benchmark-root <benchmark-root>
 python scripts/benchmarks/chandra_table_recovery_taxonomy.py \
   --benchmark-root <benchmark-root> --output <taxonomy.json>
 ```
 
-`regenerate-evidence` rebuilds evidence 1.1 from the stored crops into
-`artifacts/evidence-1.1/`; it refuses to overwrite and leaves the original
+`regenerate-evidence` rebuilds current-schema evidence from the stored crops
+into `artifacts/evidence-<version>/`; it refuses to overwrite and leaves older
 evidence untouched. It needs PyMuPDF and Tesseract with `eng` and `fra`.
+`geometry-replay` replays each stored output against evidence 1.2 with the
+default and the location-aware comparator, scores both against the review
+labels separately for weak tables and controls, runs every safety fixture, and
+writes `stage5b2_geometry_replay.json`.
 `reparse` replays the current worker, parser, and normalizer on each stored
 `raw.html`, runs the unchanged comparator with both evidence versions, and
 writes `stage5b1_reconciliation.json` with per-layer changes. When that file
@@ -2435,7 +2479,12 @@ human-confirmed from provisional labels.
 The structure-only Granite fixtures in
 `data/fixtures/chandra_table_recovery_granite_structure_only.json` use only
 source tokens, so they must be rejected by structural gates; `preflight` and
-the unit tests require every variant to be rejected. Real Chandra outputs used
+the unit tests require every variant to be rejected. The geometric fixtures in
+`data/fixtures/chandra_table_recovery_granite_geometry.json` add word boxes and
+drawn cells: only the genuine split-row joins may be recommended, while row
+collapse, row split, value permutation, header swap, section demotion, the
+Granite shift, a dropped sign, and a change inside a low-confidence region must
+all be rejected. Real Chandra outputs used
 by parser tests live in `data/fixtures/chandra_table_recovery_html/`.
 
 After the Stage 5 commit and branch are explicitly approved and pushed, run

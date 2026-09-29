@@ -43,8 +43,14 @@ STRUCTURE_ONLY_PATH = (
     PROJECT_ROOT / "data" / "fixtures" /
     "chandra_table_recovery_granite_structure_only.json"
 )
+GEOMETRY_FIXTURE_PATH = (
+    PROJECT_ROOT / "data" / "fixtures" /
+    "chandra_table_recovery_granite_geometry.json"
+)
 EVIDENCE_1_1_FOLDER = Path("artifacts") / "evidence-1.1"
+EVIDENCE_1_2_FOLDER = Path("artifacts") / "evidence-1.2"
 STAGE5B1_RECONCILIATION = "stage5b1_reconciliation.json"
+STAGE5B2_GEOMETRY_REPLAY = "stage5b2_geometry_replay.json"
 # Messages raised by the Stage 5 in-loop table parser; anything else is inference.
 TABLE_PARSE_ERROR_PREFIXES = (
     "ValueError: Chandra output must contain",
@@ -307,16 +313,18 @@ def case_identity(original: dict[str, Any], task: dict[str, Any]) -> dict[str, A
 
 
 def regenerate_evidence(args: argparse.Namespace) -> None:
-    """Write evidence 1.1 from existing crops beside, never over, the 1.0 evidence."""
+    """Write current-schema evidence from existing crops beside, never over, older evidence."""
 
     try:
         import pymupdf
     except ImportError:
         import fitz as pymupdf
+    from table_recovery import EVIDENCE_SCHEMA_VERSION, page_drawings
+
     root = args.benchmark_root.resolve(strict=True)
-    output = root / EVIDENCE_1_1_FOLDER
+    output = root / "artifacts" / f"evidence-{EVIDENCE_SCHEMA_VERSION.rsplit('-', 1)[1]}"
     if output.exists() and any(output.iterdir()):
-        raise FileExistsError(f"Evidence 1.1 already exists: {output}")
+        raise FileExistsError(f"Evidence already exists: {output}")
     output.mkdir(parents=True, exist_ok=True)
     cases = read_json(root / "cases.json")["cases"]
     for case in cases:
@@ -326,15 +334,17 @@ def regenerate_evidence(args: argparse.Namespace) -> None:
             raise ValueError(f"Crop digest changed: {crop_path}")
         inspection = read_json(Path(case["source_run"]) / "pymupdf_inspection.json")
         with pymupdf.open(task["source_pdf"]) as document:
+            page = document[int(task["page_number"]) - 1]
             evidence, tsv = collect_table_evidence(
-                document[int(task["page_number"]) - 1], task["crop"], crop_path,
+                page, task["crop"], crop_path,
                 ["eng", "fra"], inspection, int(task["page_number"]),
+                drawings=page_drawings(page),
             )
         evidence["source_identity"] = task["source_identity"]
         case_id = Path(task["output_folder"]).name
         (output / f"{case_id}.tsv").write_text(tsv, encoding="utf-8")
         write_json(output / f"{case_id}.json", evidence)
-    print(f"Wrote evidence 1.1 for {len(cases)} cases to {output}")
+    print(f"Wrote {EVIDENCE_SCHEMA_VERSION} for {len(cases)} cases to {output}")
 
 
 def replay_inference(result: dict[str, Any] | None) -> dict[str, Any]:
@@ -390,6 +400,53 @@ def _evidence_delta(before: dict[str, Any], after: dict[str, Any] | None) -> dic
     }
 
 
+def replay_case(case: dict[str, Any]) -> dict[str, Any]:
+    """Replay the current worker, parser, and normalizer on one stored raw output."""
+
+    task = case["task"]
+    result_path = Path(task["output_folder"]) / "result.json"
+    result = read_json(result_path) if result_path.is_file() else None
+    raw_path = Path(task["output_folder"]) / "raw.html"
+    raw = raw_path.read_text(encoding="utf-8") if raw_path.is_file() else ""
+    inference = replay_inference(result)
+    output_text = inference.pop("output_text")
+    inference["raw_html_matches_replayed_attempt"] = (
+        output_text == raw if output_text is not None else None
+    )
+    fields = table_recovery_result_fields(raw)
+    parsed_ok = (
+        inference["inference_status"] == "success"
+        and fields["table_parse"]["status"] in PARSED_TABLE_STATUSES
+    )
+    replayed = {
+        **(result or {}),
+        "status": "success" if parsed_ok else "failed",
+        "inference_status": inference["inference_status"],
+        "table_parse": fields["table_parse"] if inference["inference_status"] == "success" else None,
+        "table": fields["table"] if parsed_ok else None,
+        "table_blocks": fields["table_blocks"] if parsed_ok else [],
+        "context_blocks": fields["context_blocks"],
+    }
+    original = current_original(case)
+    candidate = (
+        candidate_table(original, replayed["table"], task["source_identity"])
+        if isinstance(replayed["table"], dict) else None
+    )
+    return {
+        "case_id": Path(task["output_folder"]).name,
+        "identity_sha256": task["source_identity"]["identity_sha256"],
+        "group": "control" if original["quality"]["status"] == "accept" else "weak",
+        "task": task,
+        "inference": inference,
+        "fields": fields,
+        "replayed": replayed,
+        "original": original,
+        "identity": case_identity(original, task),
+        "candidate": candidate,
+        "parts": review_candidate_parts(original, replayed, task["source_identity"]),
+    }
+
+
 def reparse(args: argparse.Namespace) -> None:
     """Replay Stage 5B-1 worker, parser, normalizer, and evidence on recorded outputs."""
 
@@ -402,39 +459,11 @@ def reparse(args: argparse.Namespace) -> None:
     comparator = TableRecoveryComparator()
     rows = []
     for case in cases:
-        task = case["task"]
-        case_id = Path(task["output_folder"]).name
-        digest = task["source_identity"]["identity_sha256"]
-        result_path = Path(task["output_folder"]) / "result.json"
-        result = read_json(result_path) if result_path.is_file() else None
-        raw_path = Path(task["output_folder"]) / "raw.html"
-        raw = raw_path.read_text(encoding="utf-8") if raw_path.is_file() else ""
-        inference = replay_inference(result)
-        output_text = inference.pop("output_text")
-        inference["raw_html_matches_replayed_attempt"] = (
-            output_text == raw if output_text is not None else None
-        )
-        fields = table_recovery_result_fields(raw)
-        parsed_ok = (
-            inference["inference_status"] == "success"
-            and fields["table_parse"]["status"] in PARSED_TABLE_STATUSES
-        )
-        replayed = {
-            **(result or {}),
-            "status": "success" if parsed_ok else "failed",
-            "inference_status": inference["inference_status"],
-            "table_parse": fields["table_parse"] if inference["inference_status"] == "success" else None,
-            "table": fields["table"] if parsed_ok else None,
-            "table_blocks": fields["table_blocks"] if parsed_ok else [],
-            "context_blocks": fields["context_blocks"],
-        }
-        original = current_original(case)
-        identity = case_identity(original, task)
-        candidate = (
-            candidate_table(original, replayed["table"], task["source_identity"])
-            if isinstance(replayed["table"], dict) else None
-        )
-        parts = review_candidate_parts(original, replayed, task["source_identity"])
+        replay = replay_case(case)
+        task, case_id, digest = replay["task"], replay["case_id"], replay["identity_sha256"]
+        inference, fields, replayed = replay["inference"], replay["fields"], replay["replayed"]
+        original, identity = replay["original"], replay["identity"]
+        candidate, parts = replay["candidate"], replay["parts"]
         evidence_1_0 = read_json(Path(task["evidence_file"]))
         evidence_path = root / EVIDENCE_1_1_FOLDER / f"{case_id}.json"
         evidence_1_1 = read_json(evidence_path) if evidence_path.is_file() else None
@@ -503,6 +532,140 @@ def reparse(args: argparse.Namespace) -> None:
         "cases": rows,
     })
     print(json.dumps(summary, indent=2))
+
+
+def geometry_fixture_outcomes() -> list[dict[str, Any]]:
+    """Run every geometric and structure-only Granite fixture with geometry enabled."""
+
+    from table_geometry import geometry_fixture_cases
+    from table_recovery import evidence_from_sources
+
+    outcomes = []
+    cases = geometry_fixture_cases(read_json(GEOMETRY_FIXTURE_PATH))
+    for case in cases:
+        identity = table_source_identity(case["original"], "a" * 64, 1)
+        outcome = TableRecoveryComparator().compare(
+            case["original"], case["candidate"], {"source_identity": identity},
+            {"status": "success", "source_identity": identity},
+            case["evidence"], identity, geometry=True,
+        )
+        outcomes.append({
+            "fixture": case["name"], "expected": case["expected"],
+            "recommendation": outcome["recommendation"],
+            "reasons": outcome["reasons"], "proofs": outcome["proofs"],
+            "passed": (outcome["recommendation"] == "chandra") == (case["expected"] == "accept"),
+        })
+    structure = read_json(STRUCTURE_ONLY_PATH)
+    flat = evidence_from_sources([{"text": structure["evidence_text"]}], "")
+    for name, reasons in structure_only_fixture_outcomes(evidence=flat, geometry=True).items():
+        outcomes.append({
+            "fixture": f"structure_only:{name}", "expected": "reject",
+            "recommendation": "original" if reasons else "chandra",
+            "reasons": reasons, "proofs": [], "passed": bool(reasons),
+        })
+    return outcomes
+
+
+def geometry_replay(args: argparse.Namespace) -> None:
+    """Score the location-aware comparator offline on stored outputs and evidence 1.2."""
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from chandra_table_recovery_taxonomy import LABELS_PATH, decision_metrics, load_labels
+
+    root = args.benchmark_root.resolve(strict=True)
+    labels = load_labels(LABELS_PATH)
+    baseline_path = root / STAGE5B1_RECONCILIATION
+    baseline = {
+        row["identity_sha256"]: row for row in read_json(baseline_path)["cases"]
+    } if baseline_path.is_file() else {}
+    comparator = TableRecoveryComparator()
+    rows = []
+    for case in read_json(root / "cases.json")["cases"]:
+        replay = replay_case(case)
+        evidence_path = root / EVIDENCE_1_2_FOLDER / f"{replay['case_id']}.json"
+        if not evidence_path.is_file():
+            raise FileNotFoundError(f"Run regenerate-evidence first: {evidence_path}")
+        evidence = read_json(evidence_path)
+        arguments = (
+            replay["original"], replay["candidate"], replay["task"],
+            replay["replayed"], evidence, replay["identity"],
+        )
+        legacy = comparator.compare(*arguments)
+        located = comparator.compare(*arguments, geometry=True)
+        label = labels[replay["identity_sha256"]]
+        rows.append({
+            "case_id": replay["case_id"],
+            "identity_sha256": replay["identity_sha256"],
+            "group": replay["group"],
+            "table_parse": (replay["replayed"]["table_parse"] or {}).get("status"),
+            "evidence_geometry": evidence.get("geometry"),
+            "vector_shapes": {
+                "rulings": len(evidence.get("rulings") or []),
+                "cell_rectangles": len(evidence.get("cell_rectangles") or []),
+            },
+            "native_words": len(evidence.get("native_words") or []),
+            "stage5b1_recommendation": (
+                (baseline.get(replay["identity_sha256"]) or {}).get("comparator") or {}
+            ).get("evidence_1_0_recommendation"),
+            "legacy_evidence_1_2": {"recommendation": legacy["recommendation"], "reasons": legacy["reasons"]},
+            "geometry": {
+                "recommendation": located["recommendation"],
+                "reasons": located["reasons"],
+                "proofs": located["proofs"],
+                "analysis": located["geometry"],
+            },
+            "review": {
+                "expected_recommendation": label["expected_recommendation"],
+                "source": label["source"],
+                "category": label["category"],
+            },
+        })
+
+    def metrics(selected: list[dict[str, Any]], key: str) -> dict[str, Any]:
+        return decision_metrics([
+            (
+                row["stage5b1_recommendation"] if key == "stage5b1" else row[key]["recommendation"],
+                row["review"]["expected_recommendation"],
+            )
+            for row in selected
+        ])
+
+    summary = {}
+    for group in ("weak", "control", "all"):
+        selected = [row for row in rows if group == "all" or row["group"] == group]
+        summary[group] = {
+            "cases": len(selected),
+            "evidence_geometry_status": dict(Counter(
+                (row["evidence_geometry"] or {}).get("status") for row in selected
+            )),
+            "analysis_status": dict(Counter(
+                row["geometry"]["analysis"].get("status") for row in selected
+            )),
+            "proofs": dict(Counter(
+                proof.split(":", 1)[1] for row in selected for proof in row["geometry"]["proofs"]
+            )),
+            "hard_geometry_reasons": dict(Counter(
+                reason for row in selected
+                for reason in (row["geometry"]["analysis"].get("hard_reasons") or [])
+            )),
+            "stage5b1": metrics(selected, "stage5b1"),
+            "legacy_evidence_1_2": metrics(selected, "legacy_evidence_1_2"),
+            "geometry": metrics(selected, "geometry"),
+            "recommend_chandra_cases": [
+                row["case_id"] for row in selected if row["geometry"]["recommendation"] == "chandra"
+            ],
+        }
+    fixtures = geometry_fixture_outcomes()
+    write_json(root / STAGE5B2_GEOMETRY_REPLAY, {
+        "schema_version": "chandra-table-recovery-stage5b2-geometry-replay-1.0",
+        "summary": summary,
+        "safety_fixtures": fixtures,
+        "cases": rows,
+    })
+    print(json.dumps({
+        "summary": summary,
+        "safety_fixtures_passed": all(item["passed"] for item in fixtures),
+    }, indent=2))
 
 
 def stage5b1_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -787,15 +950,24 @@ def preflight(_args: argparse.Namespace) -> None:
     accepted = [name for name, reasons in structure_outcomes.items() if not reasons]
     if accepted:
         raise ValueError(f"Structure-only Granite fixtures were accepted: {accepted}")
+    geometry_outcomes = geometry_fixture_outcomes()
+    failed = [item["fixture"] for item in geometry_outcomes if not item["passed"]]
+    if failed:
+        raise ValueError(f"Geometry regression fixtures failed: {failed}")
     print(json.dumps({
         "status": "passed", "expected_tasks": expected["task_count"],
         "false_accept_recommendation": outcome["recommendation"],
         "reasons": outcome["reasons"],
         "structure_only_reasons": structure_outcomes,
+        "geometry_fixtures": {
+            item["fixture"]: item["recommendation"] for item in geometry_outcomes
+        },
     }, indent=2))
 
 
-def structure_only_fixture_outcomes() -> dict[str, list[str]]:
+def structure_only_fixture_outcomes(
+    *, evidence: dict[str, Any] | None = None, geometry: bool = False,
+) -> dict[str, list[str]]:
     """Return comparator reasons for every structure-only Granite variant."""
 
     from table_recovery import evidence_from_sources
@@ -826,11 +998,12 @@ def structure_only_fixture_outcomes() -> dict[str, list[str]]:
 
     original = build(fixture["original"])
     identity = table_source_identity(original, "a" * 64, 1)
-    evidence = evidence_from_sources([{"text": fixture["evidence_text"]}], "")
+    evidence = evidence or evidence_from_sources([{"text": fixture["evidence_text"]}], "")
     return {
         variant["name"]: TableRecoveryComparator().compare(
             original, build(variant["candidate"]), {"source_identity": identity},
             {"status": "success", "source_identity": identity}, evidence, identity,
+            geometry=geometry,
         )["reasons"]
         for variant in fixture["variants"]
     }
@@ -843,7 +1016,7 @@ def build_parser() -> argparse.ArgumentParser:
     prepare_parser = subparsers.add_parser("prepare")
     prepare_parser.add_argument("--source-root", type=Path, required=True)
     prepare_parser.add_argument("--benchmark-root", type=Path, required=True)
-    for name in ("reconcile", "report", "regenerate-evidence", "reparse"):
+    for name in ("reconcile", "report", "regenerate-evidence", "reparse", "geometry-replay"):
         command = subparsers.add_parser(name)
         command.add_argument("--benchmark-root", type=Path, required=True)
     return parser
@@ -855,6 +1028,7 @@ def main() -> None:
         "preflight": preflight, "prepare": prepare,
         "reconcile": reconcile, "report": report,
         "regenerate-evidence": regenerate_evidence, "reparse": reparse,
+        "geometry-replay": geometry_replay,
     }[args.command](args)
 
 

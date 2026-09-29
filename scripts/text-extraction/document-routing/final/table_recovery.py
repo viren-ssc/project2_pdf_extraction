@@ -25,8 +25,10 @@ from canonical_document import evaluate_table_quality, serialize_canonical_table
 
 TASK_SCHEMA_VERSION = "chandra-table-recovery-task-1.0"
 RESULT_SCHEMA_VERSION = "chandra-table-recovery-result-1.1"
-EVIDENCE_SCHEMA_VERSION = "table-source-evidence-1.1"
+EVIDENCE_SCHEMA_VERSION = "table-source-evidence-1.2"
+GEOMETRY_FRAME = "page_rect_points_topleft"
 COMPARISON_SCHEMA_VERSION = "chandra-table-recovery-comparison-1.0"
+GEOMETRY_COMPARISON_SCHEMA_VERSION = "chandra-table-recovery-comparison-1.1"
 PROMPT_VERSION = "chandra-packaged-ocr-layout-1"
 CROP_STRATEGIES = {"tight", "expanded", "full_page"}
 RECOVERABLE_QUALITY = {"uncertain", "poor"}
@@ -529,9 +531,9 @@ def table_tokens(table: dict[str, Any]) -> Counter[str]:
 def _tesseract_page_box(
     crop_box: list[float], crop: dict[str, Any] | None
 ) -> list[float] | None:
-    """Map a crop-pixel box to upright page points when the crop was not rotated."""
+    """Map a crop-pixel box into the upright page frame the crop was rendered in."""
 
-    if not crop or int(crop.get("rotation_normalization", 0) or 0) != 0:
+    if not crop or not crop.get("expanded_box"):
         return None
     left, top = (float(value) for value in crop["expanded_box"][:2])
     scale = 72.0 / float(crop.get("render_dpi") or 200)
@@ -622,9 +624,9 @@ def evidence_from_sources(
         ],
         "tesseract_uncertainty_reasons": dict(Counter(uncertainty_reasons)),
         "coordinate_spaces": {
-            "native_words.box": "page_points_topleft",
+            "native_words.box": GEOMETRY_FRAME,
             "tesseract_words.crop_box": "crop_pixels",
-            "tesseract_words.page_box": "page_points_topleft_or_null_when_rotated",
+            "tesseract_words.page_box": GEOMETRY_FRAME,
         },
         "native_words": [
             {
@@ -642,7 +644,7 @@ def evidence_from_sources(
 def form_widget_overlap(
     inspection: dict[str, Any], page_number: int, box: list[float]
 ) -> dict[str, int]:
-    """Count native form widgets intersecting an upright page-point table box."""
+    """Count native form widgets intersecting a table box in unrotated page points."""
 
     left, top, right, bottom = box
     page_widgets = [
@@ -657,6 +659,95 @@ def form_widget_overlap(
     return {"form_widget_overlap": overlapping, "page_widget_count": len(page_widgets)}
 
 
+def page_drawings(page: Any) -> list[dict[str, Any]]:
+    """Return a page's vector rulings and stroked rectangles in the upright page frame."""
+
+    matrix = page.rotation_matrix
+    shapes: list[dict[str, Any]] = []
+    for drawing in page.get_drawings():
+        stroked = "s" in str(drawing.get("type") or "")
+        for item in drawing.get("items") or []:
+            if item[0] == "l":
+                start, end = item[1] * matrix, item[2] * matrix
+                box = [min(start.x, end.x), min(start.y, end.y), max(start.x, end.x), max(start.y, end.y)]
+                kind = "ruling"
+            elif item[0] == "re":
+                rect = item[1] * matrix
+                box = [rect.x0, rect.y0, rect.x1, rect.y1]
+                if box[2] - box[0] <= 2 or box[3] - box[1] <= 2:
+                    kind = "ruling"
+                elif stroked:
+                    kind = "cell_rectangle"
+                else:
+                    continue
+            else:
+                continue
+            box = [round(float(value), 3) for value in box]
+            if kind == "cell_rectangle":
+                shapes.append({"kind": kind, "box": box})
+                continue
+            width, height = box[2] - box[0], box[3] - box[1]
+            if max(width, height) >= 3:
+                shapes.append({
+                    "kind": kind,
+                    "orientation": "horizontal" if width >= height else "vertical",
+                    "box": box,
+                })
+    return shapes
+
+
+def _box_center(box: list[float]) -> tuple[float, float]:
+    return ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+
+
+def native_tesseract_alignment(
+    native_words: list[dict[str, Any]], tesseract_words: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Measure how well native and OCR boxes agree for identically spelled words."""
+
+    distances: list[float] = []
+    heights: list[float] = []
+    for word in tesseract_words:
+        if not word.get("page_box"):
+            continue
+        center = _box_center(word["page_box"])
+        candidates = [
+            native["box"] for native in native_words
+            if native.get("box") and native["text"] == word["text"]
+        ]
+        if not candidates:
+            continue
+        nearest = min(candidates, key=lambda box: (
+            abs(_box_center(box)[0] - center[0]) + abs(_box_center(box)[1] - center[1])
+        ))
+        native_center = _box_center(nearest)
+        distances.append(abs(native_center[0] - center[0]) + abs(native_center[1] - center[1]))
+        heights.append(nearest[3] - nearest[1])
+    if not distances:
+        return {"matched_words": 0, "median_center_distance": None, "median_word_height": None}
+    distances.sort()
+    heights.sort()
+    return {
+        "matched_words": len(distances),
+        "median_center_distance": round(distances[len(distances) // 2], 3),
+        "median_word_height": round(heights[len(heights) // 2], 3),
+    }
+
+
+def _geometry_status(evidence: dict[str, Any], alignment: dict[str, Any]) -> str:
+    if not evidence["native_words"] and not evidence["tesseract_words"]:
+        return "no_words"
+    if not evidence["native_words"]:
+        return "tesseract_only"
+    if not evidence["tesseract_words"]:
+        return "native_only"
+    if alignment["matched_words"] < 3:
+        return "alignment_unverified"
+    if alignment["median_center_distance"] > alignment["median_word_height"]:
+        return "misaligned"
+    return "ok"
+
+
 def collect_table_evidence(
     page: Any,
     crop: dict[str, Any],
@@ -664,31 +755,88 @@ def collect_table_evidence(
     languages: list[str],
     inspection: dict[str, Any],
     page_number: int,
+    *,
+    drawings: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Collect native, Tesseract, and routing evidence for one rendered crop."""
+    """Collect native, Tesseract, vector, and routing evidence for one hard-table crop.
+
+    The crop box lives in the rotated ``page.rect`` frame, while PyMuPDF text,
+    drawings, and widgets use unrotated coordinates.
+    """
 
     try:
         import pymupdf
     except ImportError:
         import fitz as pymupdf
     clip = pymupdf.Rect(*crop["expanded_box"])
-    native_words = [
-        {"text": word[4], "box": [word[0], word[1], word[2], word[3]]}
-        for word in page.get_text("words", clip=clip, sort=True)
-        if len(word) >= 5 and str(word[4]).strip()
-    ]
+    native_words = []
+    for word in page.get_text("words", clip=clip * page.derotation_matrix, sort=True):
+        if len(word) < 5 or not str(word[4]).strip():
+            continue
+        box = pymupdf.Rect(word[:4]) * page.rotation_matrix
+        native_words.append({
+            "text": word[4],
+            "box": [round(box.x0, 3), round(box.y0, 3), round(box.x1, 3), round(box.y1, 3)],
+        })
     tsv, tesseract_error = _run_tesseract_tsv(crop_path, languages)
     evidence = evidence_from_sources(native_words, tsv, crop=crop)
+    shapes = [
+        shape for shape in (page_drawings(page) if drawings is None else drawings)
+        if pymupdf.Rect(
+            shape["box"][0] - 0.5, shape["box"][1] - 0.5,
+            shape["box"][2] + 0.5, shape["box"][3] + 0.5,
+        ).intersects(clip)
+    ]
+    table_unrotated = pymupdf.Rect(*crop["original_box"]) * page.derotation_matrix
+    add_geometry_evidence(
+        evidence,
+        rulings=[shape for shape in shapes if shape["kind"] == "ruling"],
+        cell_rectangles=[shape["box"] for shape in shapes if shape["kind"] == "cell_rectangle"],
+        table_box=list(crop["original_box"]),
+        page_rotation=int(page.rotation),
+        page_width=float(page.rect.width),
+        page_height=float(page.rect.height),
+    )
     evidence.update({
         "crop_sha256": crop["crop_sha256"],
         "tesseract_error": tesseract_error,
         "routing_signals": form_widget_overlap(
-            inspection, page_number, list(crop["original_box"])
+            inspection, page_number,
+            [table_unrotated.x0, table_unrotated.y0, table_unrotated.x1, table_unrotated.y1],
         ),
     })
     if tesseract_error and not native_words:
         evidence["tesseract_uncertain"] = True
     return evidence, tsv
+
+
+def add_geometry_evidence(
+    evidence: dict[str, Any],
+    *,
+    rulings: list[dict[str, Any]],
+    cell_rectangles: list[list[float]],
+    table_box: list[float],
+    page_rotation: int = 0,
+    page_width: float,
+    page_height: float,
+) -> dict[str, Any]:
+    """Attach evidence-1.2 vector shapes and alignment status in the upright page frame."""
+
+    alignment = native_tesseract_alignment(evidence["native_words"], evidence["tesseract_words"])
+    evidence.update({
+        "rulings": rulings,
+        "cell_rectangles": cell_rectangles,
+        "geometry": {
+            "frame": GEOMETRY_FRAME,
+            "page_rotation": int(page_rotation),
+            "page_width": round(float(page_width), 3),
+            "page_height": round(float(page_height), 3),
+            "table_box": [round(float(value), 3) for value in table_box],
+            "native_tesseract_alignment": alignment,
+            "status": _geometry_status(evidence, alignment),
+        },
+    })
+    return evidence
 
 
 def _coverage(tokens: Counter[str], evidence: Counter[str]) -> tuple[float, float]:
@@ -752,6 +900,8 @@ class TableRecoveryComparator:
         result: dict[str, Any] | None,
         evidence: dict[str, Any] | None,
         current_identity: dict[str, Any],
+        *,
+        geometry: bool = False,
     ) -> dict[str, Any]:
         reasons: list[str] = []
         task_identity = task.get("source_identity") or {}
@@ -861,12 +1011,37 @@ class TableRecoveryComparator:
             if any(section not in line_text for section in new_sections):
                 reasons.append("new_section_not_isolated_source_line")
         reasons = list(dict.fromkeys(reasons))
+        if not geometry:
+            return {
+                "schema_version": COMPARISON_SCHEMA_VERSION,
+                "recommendation": "chandra" if not reasons else "original",
+                "applied": False,
+                "reasons": reasons,
+                "signals": signals,
+            }
+        analysis: dict[str, Any] = {"status": "not_evaluated"}
+        proofs: list[str] = []
+        if candidate is not None and evidence and evidence.get("geometry"):
+            from table_geometry import analyze_candidate, revise_reasons
+
+            analysis = analyze_candidate(original, candidate, evidence)
+            reasons, proofs = revise_reasons(
+                reasons, analysis, evidence=evidence,
+                coverage_equal=(
+                    signals.get("candidate_source_token_coverage")
+                    == signals.get("original_source_token_coverage")
+                ),
+            )
+        elif candidate is not None:
+            analysis = {"status": "evidence_without_geometry"}
         return {
-            "schema_version": COMPARISON_SCHEMA_VERSION,
+            "schema_version": GEOMETRY_COMPARISON_SCHEMA_VERSION,
             "recommendation": "chandra" if not reasons else "original",
             "applied": False,
             "reasons": reasons,
             "signals": signals,
+            "geometry": analysis,
+            "proofs": proofs,
         }
 
 
@@ -982,6 +1157,7 @@ def build_shadow_tasks(
         int(page["page_number"]): page for page in inspection.get("pages") or []
     }
     page_ordinals: dict[int, int] = defaultdict(int)
+    drawings_by_page: dict[int, list[dict[str, Any]]] = {}
     tasks: list[dict[str, Any]] = []
     try:
         import pymupdf
@@ -1030,8 +1206,11 @@ def build_shadow_tasks(
             )
             crop_path = root / "artifacts" / "crops" / f"{case_id}.png"
             crop = render_crop(pdf_path, page_number, geometry, crop_path)
+            if page_number not in drawings_by_page:
+                drawings_by_page[page_number] = page_drawings(page)
             evidence, tsv = collect_table_evidence(
-                page, crop, crop_path, languages, inspection, page_number
+                page, crop, crop_path, languages, inspection, page_number,
+                drawings=drawings_by_page[page_number],
             )
             evidence["source_identity"] = provisional
             evidence_folder = root / "artifacts" / "evidence"

@@ -165,5 +165,15 @@ class Stage5B1ReportTests(unittest.TestCase):
         self.assertEqual(replay["requests_under_5b1"], 3)
 
 
+class Stage5B2GeometryGateTests(unittest.TestCase):
+    def test_geometry_and_structure_only_fixtures_all_pass(self) -> None:
+        outcomes = BENCHMARK.geometry_fixture_outcomes()
+        self.assertTrue(all(item["passed"] for item in outcomes), [
+            item for item in outcomes if not item["passed"]
+        ])
+        accepted = {item["fixture"] for item in outcomes if item["recommendation"] == "chandra"}
+        self.assertEqual(accepted, {"genuine_split_row_join", "genuine_split_row_join_ocr_only"})
+
+
 if __name__ == "__main__":
     unittest.main()

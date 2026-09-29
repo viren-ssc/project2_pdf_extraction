@@ -455,11 +455,11 @@ class Stage5B1EvidenceTests(unittest.TestCase):
             {"low_confidence_tokenless_word": 1, "low_confidence_word": 1},
         )
 
-    def test_rotated_crop_has_no_page_box(self) -> None:
+    def test_rotated_crop_page_box_uses_the_upright_crop_frame(self) -> None:
         evidence = evidence_from_sources(
             [], self.TSV, crop={**self.CROP, "rotation_normalization": 270}
         )
-        self.assertIsNone(evidence["tesseract_words"][0]["page_box"])
+        self.assertEqual(evidence["tesseract_words"][0]["page_box"], [82.0, 56.0, 100.0, 63.2])
 
     def test_tokenless_low_confidence_word_still_vetoes_in_5b1(self) -> None:
         original = original_table()
