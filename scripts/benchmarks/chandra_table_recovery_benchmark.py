@@ -57,11 +57,19 @@ def source_pdf_for_run(run: Path, manifest: dict[str, Any]) -> Path:
     raise FileNotFoundError(f"No source PDF for {run}")
 
 
+def discover_run_manifests(source_root: Path) -> list[Path]:
+    """Return only the immediate sample runs from the approved benchmark."""
+
+    # The Stage 3 output root also contains smoke and experiment runs. The
+    # approved 103-table corpus was built only from its immediate sample_* runs.
+    return sorted(source_root.glob("sample_*/routing_manifest.json"))
+
+
 def inventory(source_root: Path) -> list[dict[str, Any]]:
     """Read Stage 3/4 runs and deduplicate exact table occurrences."""
 
     records: dict[tuple[str, int, int, str], dict[str, Any]] = {}
-    for manifest_path in sorted(source_root.rglob("routing_manifest.json")):
+    for manifest_path in discover_run_manifests(source_root):
         run = manifest_path.parent
         document_path = run / "document.json"
         if not document_path.is_file():
