@@ -68,7 +68,7 @@ def discover_run_manifests(source_root: Path) -> list[Path]:
 def inventory(source_root: Path) -> list[dict[str, Any]]:
     """Read Stage 3/4 runs and deduplicate exact table occurrences."""
 
-    records: dict[tuple[str, int, int, str], dict[str, Any]] = {}
+    records: dict[tuple[str, int, int], dict[str, Any]] = {}
     for manifest_path in discover_run_manifests(source_root):
         run = manifest_path.parent
         document_path = run / "document.json"
@@ -84,7 +84,9 @@ def inventory(source_root: Path) -> list[dict[str, Any]]:
             page = int(table.get("page_number", 0) or 0)
             page_counts[page] += 1
             identity = table_source_identity(table, digest, page_counts[page])
-            key = (digest, page, page_counts[page], identity["bounding_box_sha256"])
+            key = (digest, page, page_counts[page])
+            if key in records:
+                continue
             records[key] = {
                 "run": str(run), "run_name": run.name, "source_pdf": str(pdf),
                 "table": table, "source_identity": identity,
