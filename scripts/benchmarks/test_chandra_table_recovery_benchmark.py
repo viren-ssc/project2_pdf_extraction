@@ -42,6 +42,19 @@ def record(
 
 
 class BenchmarkSelectionTests(unittest.TestCase):
+    def test_service_uses_pinned_offline_model_snapshot(self) -> None:
+        service = (
+            BENCHMARK.PROJECT_ROOT / "slurm" / "final" / "run_chandra_vllm.sh"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn(
+            "af93b47dba1b47b6640c86ccf487ed2260ab9a09", service
+        )
+        self.assertIn('--model "$MODEL_PATH"', service)
+        self.assertIn('--served-model-name "$MODEL_ID"', service)
+        self.assertIn("VLLM_USE_FLASHINFER_SAMPLER=0", service)
+        self.assertIn("VLLM_CACHE_ROOT", service)
+
     def test_rejects_heuristic_fixed_selector(self) -> None:
         controls = copy.deepcopy(BENCHMARK.read_json(BENCHMARK.CONTROL_PATH))
         controls["fixed_controls"][-1].pop("run_name")
