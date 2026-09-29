@@ -116,7 +116,8 @@ class GpuTaskQueueTests(unittest.TestCase):
 
     def test_model_workers_have_exclusive_task_ownership(self) -> None:
         self.assertEqual(
-            QUEUE.allowed_task_types_for_model("chandra"), {"chandra_ocr"}
+            QUEUE.allowed_task_types_for_model("chandra"),
+            {"chandra_ocr", "chandra_table_recovery"},
         )
         self.assertEqual(
             QUEUE.allowed_task_types_for_model("granite"),

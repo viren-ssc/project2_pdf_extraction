@@ -2322,3 +2322,69 @@ per-document CSV records `fully_usable_epoch`.
 The same terminal report is created once as `baseline_report.json`. Later
 reporting runs do not replace that frozen file. Extraction output remains an
 observation and is not treated as ground truth.
+
+## Shadow Chandra table recovery
+
+Table recovery is disabled by default. To generate review-only tasks for
+CanonicalTables rated `uncertain` or `poor`, pass:
+
+```bash
+--table-recovery-mode shadow \
+--table-recovery-crop-strategy expanded \
+--table-recovery-margin-points 12
+```
+
+Shadow mode renders an upright 200-DPI crop from the source PDF, records native
+PDF words and Tesseract TSV evidence, and appends typed
+`chandra_table_recovery` records to `chandra_tasks.jsonl`. Crops and results
+remain under the ignored `.table-recovery` work area and never enter the
+semantic asset manifest. Page OCR tasks and table tasks have independent result
+schemas and table failures do not affect page replacement or
+`pipeline_complete`.
+
+Chandra must return one native HTML table. The parser expands explicit row and
+column spans into canonical coordinates and preserves empty cells. The
+comparator fails closed on identity mismatch, missing evidence, ties,
+unsupported values, token loss, empty structure, section or span damage,
+header movement, duplication, and ungrounded added structure. A passing result
+is only a recommendation in `table_recovery_shadow_report.json`; canonical
+tables and training output remain unchanged.
+
+The reproducible 23-case benchmark is prepared and reviewed with:
+
+```bash
+python scripts/benchmarks/chandra_table_recovery_benchmark.py prepare \
+  --source-root <stage3-output-root> --benchmark-root <benchmark-root>
+python scripts/benchmarks/chandra_table_recovery_benchmark.py reconcile \
+  --benchmark-root <benchmark-root>
+python scripts/benchmarks/chandra_table_recovery_benchmark.py report \
+  --benchmark-root <benchmark-root>
+```
+
+It covers all 11 difficult tables and 12 deterministic accepted controls. The
+report command writes `reconciliation_report.json`, `review.md`,
+`review/index.html`, a review-label template, and safety counts. Chandra table
+recovery is not approved unless human review records zero false accepts.
+
+After the Stage 5 commit and branch are explicitly approved and pushed, run
+the benchmark on HPC from that exact commit:
+
+```bash
+SOURCE_ROOT=/gpfs/fs7/ssc/ssc_dsai/.cache/project2-stage3-regression-50/stage3/outputs
+BENCH_ROOT=/gpfs/fs7/ssc/ssc_dsai/.cache/project2-chandra-table-stage5/<approved-stage-5-sha>
+
+python scripts/benchmarks/chandra_table_recovery_benchmark.py preflight
+python scripts/benchmarks/chandra_table_recovery_benchmark.py prepare \
+  --source-root "$SOURCE_ROOT" --benchmark-root "$BENCH_ROOT"
+sbatch --parsable --array=0-0 slurm/final/run_chandra_vllm.sh
+sbatch --parsable \
+  --export=ALL,PROJECT_ROOT="$PWD",BENCHMARK_ROOT="$BENCH_ROOT",CHANDRA_ENDPOINT_FILE="$PWD/outputs/final-services/chandra/replica-0/endpoint.ready" \
+  slurm/benchmarks/run_chandra_table_recovery.sh
+python scripts/benchmarks/chandra_table_recovery_benchmark.py reconcile \
+  --benchmark-root "$BENCH_ROOT"
+python scripts/benchmarks/chandra_table_recovery_benchmark.py report \
+  --benchmark-root "$BENCH_ROOT"
+```
+
+Git synchronizes the code. Crops, evidence, and model output are regenerated
+on HPC; source PDFs and prior extraction outputs are not transferred.

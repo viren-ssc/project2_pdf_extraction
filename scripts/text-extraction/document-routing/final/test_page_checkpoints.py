@@ -381,6 +381,9 @@ class DoclingPageRangeTests(unittest.TestCase):
             )
             self.assertEqual(manifest["source_page_numbers"], [7])
             self.assertEqual(manifest["pages"][0]["page_number"], 7)
+            self.assertNotIn("table_recovery_mode", manifest)
+            self.assertNotIn("table_recovery_task_count", manifest)
+            self.assertFalse((output / ".table-recovery").exists())
             self.assertTrue(
                 (output / "pages" / "markdown" / "page_007.md").is_file()
             )

@@ -18,6 +18,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ocr_routing import validate_chandra_task
+from table_recovery import (
+    RESULT_SCHEMA_VERSION as TABLE_RECOVERY_RESULT_SCHEMA_VERSION,
+    extract_single_table_html,
+    parse_chandra_table_html,
+    validate_task as validate_table_recovery_task,
+)
 
 
 CHANDRA_PROMPT_VERSION = "chandra-packaged-ocr-layout-1"
@@ -49,6 +55,19 @@ class ImagePolicyError(ValueError):
     def __init__(self, message: str, provenance: dict[str, Any]) -> None:
         super().__init__(message)
         self.task_telemetry = {"image_provenance": provenance}
+
+
+def validate_task(
+    task: Any, trusted_run_roots: set[Path]
+) -> dict[str, Any]:
+    """Dispatch validation without weakening either immutable task schema."""
+
+    if (
+        isinstance(task, dict)
+        and task.get("task_type") == "chandra_table_recovery"
+    ):
+        return validate_table_recovery_task(task, trusted_run_roots)
+    return validate_chandra_task(task, trusted_run_roots)
 
 
 class _LayoutParser(HTMLParser):
@@ -489,7 +508,8 @@ def process_task(
 ) -> dict[str, Any]:
     """Process one page with two bounded retries and retain every attempt."""
 
-    task = validate_chandra_task(task, trusted_run_roots)
+    task = validate_task(task, trusted_run_roots)
+    is_table_recovery = task["task_type"] == "chandra_table_recovery"
     prompt = load_packaged_ocr_layout_prompt()
     from chandra.output import parse_markdown
 
@@ -506,6 +526,8 @@ def process_task(
     layout_blocks: list[dict[str, Any]] = []
     equations: list[dict[str, Any]] = []
     output_warnings: list[dict[str, str]] = []
+    parsed_table: dict[str, Any] | None = None
+    table_html = ""
     for attempt_number in range(1, max_attempts + 1):
         attempt_started = time.perf_counter()
         request_started_epoch = int(time.time() * 1000) / 1000
@@ -536,6 +558,9 @@ def process_task(
                     f"Chandra generation may be truncated: {finish_reason}"
                 )
             parsed_markdown = str(parse_markdown(final_text) or "").strip()
+            if is_table_recovery:
+                parsed_table = parse_chandra_table_html(final_text)
+                table_html = extract_single_table_html(final_text)
             layout_blocks = parse_layout_blocks(final_text, image_dimensions)
             equations = extract_equations(
                 final_text,
@@ -610,8 +635,11 @@ def process_task(
         attempts[-1].get("retryable", False)
         or attempts[-1].get("status") == "repetition"
     )
-    return {
-        "schema_version": CHANDRA_RESULT_SCHEMA_VERSION,
+    result = {
+        "schema_version": (
+            TABLE_RECOVERY_RESULT_SCHEMA_VERSION
+            if is_table_recovery else CHANDRA_RESULT_SCHEMA_VERSION
+        ),
         "status": status,
         "model_id": model_id,
         "page_number": task["page_number"],
@@ -689,6 +717,17 @@ def process_task(
         "retryable": retryable if status == "failed" else False,
         "runtime_seconds": round(time.perf_counter() - started, 4),
     }
+    if is_table_recovery:
+        result.update({
+            "task_type": "chandra_table_recovery",
+            "source_identity": task["source_identity"],
+            "table": parsed_table if status == "success" else None,
+            "table_html": table_html if status == "success" else "",
+            "crop": task["crop"],
+            "evidence_file": task["evidence_file"],
+            "benchmark_only": task["benchmark_only"],
+        })
+    return result
 
 
 def write_result(task: dict[str, Any], result: dict[str, Any]) -> None:
@@ -705,6 +744,11 @@ def write_result(task: dict[str, Any], result: dict[str, Any]) -> None:
     (output_folder / "raw.html").write_text(
         str(result.get("raw_html") or ""), encoding="utf-8"
     )
+    if task.get("task_type") == "chandra_table_recovery":
+        (output_folder / "table.html").write_text(
+            str(result.get("table_html") or ""), encoding="utf-8"
+        )
+        return
     (output_folder / "page.md").write_text(
         str(result.get("parsed_markdown") or ""), encoding="utf-8"
     )
@@ -736,7 +780,7 @@ def main() -> None:
         if not line.strip():
             continue
         try:
-            task = validate_chandra_task(json.loads(line), {trusted_run})
+            task = validate_task(json.loads(line), {trusted_run})
             result = process_task(
                 task,
                 {trusted_run},
