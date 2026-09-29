@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import html
 import json
 import sys
@@ -22,9 +23,13 @@ from canonical_document import (  # noqa: E402
     serialize_canonical_table,
 )
 from table_recovery import (  # noqa: E402
+    PARSED_TABLE_STATUSES,
     TableRecoveryComparator,
     build_shadow_tasks,
     candidate_table,
+    collect_table_evidence,
+    review_candidate_parts,
+    table_recovery_result_fields,
     table_source_identity,
 )
 
@@ -33,6 +38,21 @@ CONTROL_PATH = PROJECT_ROOT / "data" / "evaluation" / "chandra_table_recovery_co
 FALSE_ACCEPT_PATH = (
     PROJECT_ROOT / "data" / "fixtures" /
     "chandra_table_recovery_granite_false_accept.json"
+)
+STRUCTURE_ONLY_PATH = (
+    PROJECT_ROOT / "data" / "fixtures" /
+    "chandra_table_recovery_granite_structure_only.json"
+)
+EVIDENCE_1_1_FOLDER = Path("artifacts") / "evidence-1.1"
+STAGE5B1_RECONCILIATION = "stage5b1_reconciliation.json"
+# Messages raised by the Stage 5 in-loop table parser; anything else is inference.
+TABLE_PARSE_ERROR_PREFIXES = (
+    "ValueError: Chandra output must contain",
+    "ValueError: Chandra output does not contain",
+    "ValueError: Chandra table",
+    "ValueError: Table spans",
+    "ValueError: Nested table rows",
+    "ValueError: Malformed table cell",
 )
 
 
@@ -262,6 +282,299 @@ def prepare(args: argparse.Namespace) -> None:
     print(f"Prepared {len(all_tasks)} Chandra table tasks in {benchmark_root}")
 
 
+def current_original(case: dict[str, Any]) -> dict[str, Any]:
+    """Rebuild the case's canonical table from its source run, as reconcile does."""
+
+    prepared = case["original"]
+    tables, _references = build_canonical_tables(
+        read_json(Path(case["source_run"]) / "document.json")
+    )
+    return next(
+        (table for table in tables if table.get("table_id") == prepared.get("table_id")),
+        prepared,
+    )
+
+
+def case_identity(original: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
+    identity = task["source_identity"]
+    return table_source_identity(
+        original,
+        str(identity.get("document_sha256") or ""),
+        int(identity.get("page_table_number") or 0),
+        original_self_ref=str(identity.get("original_docling_self_ref") or ""),
+        final_self_ref=str((original.get("source") or {}).get("self_ref") or ""),
+    )
+
+
+def regenerate_evidence(args: argparse.Namespace) -> None:
+    """Write evidence 1.1 from existing crops beside, never over, the 1.0 evidence."""
+
+    try:
+        import pymupdf
+    except ImportError:
+        import fitz as pymupdf
+    root = args.benchmark_root.resolve(strict=True)
+    output = root / EVIDENCE_1_1_FOLDER
+    if output.exists() and any(output.iterdir()):
+        raise FileExistsError(f"Evidence 1.1 already exists: {output}")
+    output.mkdir(parents=True, exist_ok=True)
+    cases = read_json(root / "cases.json")["cases"]
+    for case in cases:
+        task = case["task"]
+        crop_path = Path(task["image"])
+        if hashlib.sha256(crop_path.read_bytes()).hexdigest() != task["crop"]["crop_sha256"]:
+            raise ValueError(f"Crop digest changed: {crop_path}")
+        inspection = read_json(Path(case["source_run"]) / "pymupdf_inspection.json")
+        with pymupdf.open(task["source_pdf"]) as document:
+            evidence, tsv = collect_table_evidence(
+                document[int(task["page_number"]) - 1], task["crop"], crop_path,
+                ["eng", "fra"], inspection, int(task["page_number"]),
+            )
+        evidence["source_identity"] = task["source_identity"]
+        case_id = Path(task["output_folder"]).name
+        (output / f"{case_id}.tsv").write_text(tsv, encoding="utf-8")
+        write_json(output / f"{case_id}.json", evidence)
+    print(f"Wrote evidence 1.1 for {len(cases)} cases to {output}")
+
+
+def replay_inference(result: dict[str, Any] | None) -> dict[str, Any]:
+    """Replay recorded attempts under the 5B-1 rule that parsing happens once, after inference."""
+
+    attempts = (result or {}).get("attempts") or []
+    recorded = {"recorded_status": (result or {}).get("status"), "recorded_requests": len(attempts)}
+    for number, attempt in enumerate(attempts, start=1):
+        response = attempt.get("raw_response") or {}
+        finish = ((response.get("choices") or [{}])[0]).get("finish_reason")
+        error = str(attempt.get("error") or "")
+        table_parse_rejection = error.startswith(TABLE_PARSE_ERROR_PREFIXES)
+        if attempt.get("status") == "success" or (
+            finish in {"stop", "eos_token"} and table_parse_rejection
+        ):
+            content = ((response.get("choices") or [{}])[0].get("message") or {}).get("content")
+            return {
+                **recorded, "inference_status": "success", "requests_under_5b1": number,
+                "output_text": content if isinstance(content, str) else None,
+            }
+    return {
+        **recorded, "inference_status": "failed",
+        "requests_under_5b1": len(attempts), "output_text": None,
+    }
+
+
+def _roles(table: dict[str, Any] | None) -> list[tuple[int, int, str]]:
+    return sorted(
+        (
+            int(cell["row_start"]), int(cell["column_start"]),
+            "row_section" if cell.get("is_row_section")
+            else "column_header" if cell.get("is_column_header")
+            else "row_header" if cell.get("is_row_header") else "data",
+        )
+        for cell in (table or {}).get("cells") or []
+    )
+
+
+def _evidence_delta(before: dict[str, Any], after: dict[str, Any] | None) -> dict[str, Any] | None:
+    if after is None:
+        return None
+    return {
+        "grounded_tokens_identical": before.get("grounded_tokens") == after.get("grounded_tokens"),
+        "native_tokens_identical": before.get("native_tokens") == after.get("native_tokens"),
+        "tesseract_tokens_identical": before.get("tesseract_tokens") == after.get("tesseract_tokens"),
+        "tesseract_uncertain_identical": (
+            before.get("tesseract_uncertain") == after.get("tesseract_uncertain")
+        ),
+        "native_words_with_boxes": sum(bool(word.get("box")) for word in after.get("native_words") or []),
+        "tesseract_words": len(after.get("tesseract_words") or []),
+        "tesseract_low_confidence_words": len(after.get("tesseract_low_confidence_words") or []),
+        "tesseract_uncertainty_reasons": after.get("tesseract_uncertainty_reasons"),
+    }
+
+
+def reparse(args: argparse.Namespace) -> None:
+    """Replay Stage 5B-1 worker, parser, normalizer, and evidence on recorded outputs."""
+
+    root = args.benchmark_root.resolve(strict=True)
+    cases = read_json(root / "cases.json")["cases"]
+    recorded = {
+        row["identity"]["identity_sha256"]: row
+        for row in read_json(root / "reconciliation_report.json")["cases"]
+    }
+    comparator = TableRecoveryComparator()
+    rows = []
+    for case in cases:
+        task = case["task"]
+        case_id = Path(task["output_folder"]).name
+        digest = task["source_identity"]["identity_sha256"]
+        result_path = Path(task["output_folder"]) / "result.json"
+        result = read_json(result_path) if result_path.is_file() else None
+        raw_path = Path(task["output_folder"]) / "raw.html"
+        raw = raw_path.read_text(encoding="utf-8") if raw_path.is_file() else ""
+        inference = replay_inference(result)
+        output_text = inference.pop("output_text")
+        inference["raw_html_matches_replayed_attempt"] = (
+            output_text == raw if output_text is not None else None
+        )
+        fields = table_recovery_result_fields(raw)
+        parsed_ok = (
+            inference["inference_status"] == "success"
+            and fields["table_parse"]["status"] in PARSED_TABLE_STATUSES
+        )
+        replayed = {
+            **(result or {}),
+            "status": "success" if parsed_ok else "failed",
+            "inference_status": inference["inference_status"],
+            "table_parse": fields["table_parse"] if inference["inference_status"] == "success" else None,
+            "table": fields["table"] if parsed_ok else None,
+            "table_blocks": fields["table_blocks"] if parsed_ok else [],
+            "context_blocks": fields["context_blocks"],
+        }
+        original = current_original(case)
+        identity = case_identity(original, task)
+        candidate = (
+            candidate_table(original, replayed["table"], task["source_identity"])
+            if isinstance(replayed["table"], dict) else None
+        )
+        parts = review_candidate_parts(original, replayed, task["source_identity"])
+        evidence_1_0 = read_json(Path(task["evidence_file"]))
+        evidence_path = root / EVIDENCE_1_1_FOLDER / f"{case_id}.json"
+        evidence_1_1 = read_json(evidence_path) if evidence_path.is_file() else None
+        before = recorded[digest]
+        comparison_1_0 = comparator.compare(
+            original, candidate, task, replayed, evidence_1_0, identity
+        )
+        comparison_1_1 = (
+            comparator.compare(original, candidate, task, replayed, evidence_1_1, identity)
+            if evidence_1_1 is not None else None
+        )
+        old_roles, new_roles = _roles(before["candidate"]), _roles(candidate)
+        rows.append({
+            "case_id": case_id,
+            "identity_sha256": digest,
+            "group": "control" if original["quality"]["status"] == "accept" else "weak",
+            "inference": inference,
+            "table_parse": replayed["table_parse"],
+            "table_blocks": [
+                {
+                    key: block[key]
+                    for key in ("block_index", "reading_order", "label", "bbox")
+                } | {
+                    "rows": block["table"]["row_count"],
+                    "columns": block["table"]["column_count"],
+                }
+                for block in replayed["table_blocks"]
+            ],
+            "context_blocks": fields["context_blocks"],
+            "recorded_candidate_available": before["candidate"] is not None,
+            "candidate_available": candidate is not None,
+            "candidate_parts": len(parts),
+            "normalizer": {
+                "role_changes": [
+                    list(item) for item in sorted(set(new_roles) - set(old_roles))
+                ] if before["candidate"] is not None and candidate is not None else [],
+                "derived_roles": dict(Counter(
+                    cell["derived_role"] for cell in (candidate or {}).get("cells") or []
+                )),
+                "emphasized_cells": sum(
+                    bool(cell.get("source_emphasis")) for cell in (candidate or {}).get("cells") or []
+                ),
+            },
+            "evidence": _evidence_delta(evidence_1_0, evidence_1_1),
+            "routing_signals": (evidence_1_1 or {}).get("routing_signals"),
+            "comparator": {
+                "recorded_recommendation": before["comparison"]["recommendation"],
+                "recorded_reasons": before["comparison"]["reasons"],
+                "evidence_1_0_recommendation": comparison_1_0["recommendation"],
+                "evidence_1_0_reasons": comparison_1_0["reasons"],
+                "evidence_1_1_recommendation": (comparison_1_1 or {}).get("recommendation"),
+                "evidence_1_1_reasons": (comparison_1_1 or {}).get("reasons"),
+            },
+            "candidate": candidate,
+            "candidate_part_displays": [
+                serialize_canonical_table(part) for part in parts
+            ],
+        })
+    summary = {
+        group: stage5b1_summary([row for row in rows if group == "all" or row["group"] == group])
+        for group in ("weak", "control", "all")
+    }
+    write_json(root / STAGE5B1_RECONCILIATION, {
+        "schema_version": "chandra-table-recovery-stage5b1-replay-1.0",
+        "summary": summary,
+        "cases": rows,
+    })
+    print(json.dumps(summary, indent=2))
+
+
+def stage5b1_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count Stage 5B-1 changes per layer without scoring recovery quality."""
+
+    with_evidence = [row for row in rows if row["evidence"] is not None]
+    return {
+        "cases": len(rows),
+        "inference": {
+            "recorded_success": sum(row["inference"]["recorded_status"] == "success" for row in rows),
+            "inference_success_5b1": sum(row["inference"]["inference_status"] == "success" for row in rows),
+            "requests_recorded": sum(row["inference"]["recorded_requests"] for row in rows),
+            "requests_5b1": sum(row["inference"]["requests_under_5b1"] for row in rows),
+            "raw_html_mismatches": sum(
+                row["inference"]["raw_html_matches_replayed_attempt"] is False for row in rows
+            ),
+        },
+        "parser": {
+            "status": dict(Counter(
+                (row["table_parse"] or {}).get("status", "not_parsed_inference_failed")
+                for row in rows
+            )),
+            "recorded_candidates": sum(row["recorded_candidate_available"] for row in rows),
+            "single_table_candidates": sum(row["candidate_available"] for row in rows),
+            "multi_table_review_parts": sum(row["candidate_parts"] for row in rows),
+            "cases_with_context_blocks": sum(bool(row["context_blocks"]) for row in rows),
+        },
+        "normalizer": {
+            "cases_with_role_changes": [
+                row["case_id"] for row in rows if row["normalizer"]["role_changes"]
+            ],
+            "derived_roles": dict(sum(
+                (Counter(row["normalizer"]["derived_roles"]) for row in rows), Counter()
+            )),
+            "emphasized_cells": sum(row["normalizer"]["emphasized_cells"] for row in rows),
+        },
+        "evidence": {
+            "regenerated": len(with_evidence),
+            "grounded_tokens_identical": sum(
+                row["evidence"]["grounded_tokens_identical"] for row in with_evidence
+            ),
+            "tesseract_uncertain_identical": sum(
+                row["evidence"]["tesseract_uncertain_identical"] for row in with_evidence
+            ),
+            "low_confidence_words": sum(
+                row["evidence"]["tesseract_low_confidence_words"] for row in with_evidence
+            ),
+        },
+        "routing": {
+            "form_widget_overlap_cases": [
+                row["case_id"] for row in rows
+                if (row["routing_signals"] or {}).get("form_widget_overlap")
+            ],
+        },
+        "comparator_unchanged_logic": {
+            "recorded_recommend_chandra": sum(
+                row["comparator"]["recorded_recommendation"] == "chandra" for row in rows
+            ),
+            "evidence_1_0_recommend_chandra": sum(
+                row["comparator"]["evidence_1_0_recommendation"] == "chandra" for row in rows
+            ),
+            "evidence_1_1_recommend_chandra": sum(
+                row["comparator"]["evidence_1_1_recommendation"] == "chandra" for row in rows
+            ),
+            "cases_with_changed_reasons": [
+                row["case_id"] for row in rows
+                if row["comparator"]["evidence_1_0_reasons"] != row["comparator"]["recorded_reasons"]
+            ],
+        },
+    }
+
+
 def reconcile(args: argparse.Namespace) -> None:
     root = args.benchmark_root.resolve(strict=True)
     cases = read_json(root / "cases.json")["cases"]
@@ -352,6 +665,13 @@ def report(args: argparse.Namespace) -> None:
         "human_labels": dict(human_counts), "false_accepts": false_accepts,
         "false_rejects": false_rejects, "safety_gate_passed": false_accepts == 0,
     }
+    replay_path = root / STAGE5B1_RECONCILIATION
+    replay = read_json(replay_path) if replay_path.is_file() else None
+    replay_rows = {
+        item["identity_sha256"]: item for item in (replay or {}).get("cases") or []
+    }
+    if replay:
+        summary["stage5b1_replay"] = replay["summary"]["all"]
     md = ["# Chandra table recovery shadow review", "", json.dumps(summary, indent=2), ""]
     html_rows = []
     for row in rows:
@@ -364,6 +684,8 @@ def report(args: argparse.Namespace) -> None:
             "### Original", "", "```text", row["original_display"], "```", "",
             "### Chandra", "", "```text", row["candidate_display"] or "[unavailable]", "```", "",
         ])
+        replay_md, replay_html = stage5b1_review_section(replay_rows.get(identity))
+        md.extend(replay_md)
         html_rows.append(
             "<section><h2>" + html.escape(identity) + "</h2>"
             f'<img src="../{html.escape(crop)}" style="max-width:100%">'
@@ -376,7 +698,7 @@ def report(args: argparse.Namespace) -> None:
             }, ensure_ascii=False, indent=2)) + "</pre>"
             "<p>Recommendation: "
             + html.escape(row["comparison"]["recommendation"])
-            + "</p></section>"
+            + "</p>" + replay_html + "</section>"
         )
     (root / "review.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     review_root = root / "review"
@@ -388,6 +710,45 @@ def report(args: argparse.Namespace) -> None:
     )
     write_json(root / "review_summary.json", summary)
     print(json.dumps(summary, indent=2))
+
+
+def stage5b1_review_section(replay: dict[str, Any] | None) -> tuple[list[str], str]:
+    """Render one case's Stage 5B-1 replay for review; empty when no replay exists."""
+
+    if replay is None:
+        return [], ""
+    details = {
+        "inference": replay["inference"],
+        "table_parse": replay["table_parse"],
+        "table_blocks": replay["table_blocks"],
+        "context_blocks": replay["context_blocks"],
+        "routing_signals": replay["routing_signals"],
+        "evidence_1_1": replay["evidence"],
+        "normalizer": replay["normalizer"],
+        "comparator_unchanged_logic": replay["comparator"],
+    }
+    candidate = (replay.get("candidate") or {}).get("training_text") or "[no single-table candidate]"
+    parts = replay.get("candidate_part_displays") or []
+    part_text = "\n\n".join(
+        f"[review-only part {index}]\n{text}" for index, text in enumerate(parts, start=1)
+    )
+    details_text = json.dumps(details, ensure_ascii=False, indent=2)
+    markdown = [
+        "### Stage 5B-1 replay", "", "```json", details_text, "```", "",
+        "### Stage 5B-1 candidate", "", "```text", candidate, "```", "",
+    ]
+    if parts:
+        markdown.extend(["### Stage 5B-1 multi-table parts (review only)", "", "```text", part_text, "```", ""])
+    markup = (
+        "<h3>Stage 5B-1 replay</h3><pre>" + html.escape(details_text) + "</pre>"
+        "<h3>Stage 5B-1 candidate</h3><pre>" + html.escape(candidate) + "</pre>"
+        + (
+            "<h3>Stage 5B-1 multi-table parts (review only)</h3><pre>"
+            + html.escape(part_text) + "</pre>"
+            if parts else ""
+        )
+    )
+    return markdown, markup
 
 
 def preflight(_args: argparse.Namespace) -> None:
@@ -422,11 +783,57 @@ def preflight(_args: argparse.Namespace) -> None:
     )
     if outcome["recommendation"] != "original":
         raise ValueError("Granite false-accept fixture was not rejected")
+    structure_outcomes = structure_only_fixture_outcomes()
+    accepted = [name for name, reasons in structure_outcomes.items() if not reasons]
+    if accepted:
+        raise ValueError(f"Structure-only Granite fixtures were accepted: {accepted}")
     print(json.dumps({
         "status": "passed", "expected_tasks": expected["task_count"],
         "false_accept_recommendation": outcome["recommendation"],
         "reasons": outcome["reasons"],
+        "structure_only_reasons": structure_outcomes,
     }, indent=2))
+
+
+def structure_only_fixture_outcomes() -> dict[str, list[str]]:
+    """Return comparator reasons for every structure-only Granite variant."""
+
+    from table_recovery import evidence_from_sources
+
+    fixture = read_json(STRUCTURE_ONLY_PATH)
+
+    def build(value: dict[str, Any]) -> dict[str, Any]:
+        table = {
+            "table_id": "fixture", "page_number": 1,
+            "source": {"system": "fixture", "self_ref": "#/tables/0"},
+            "bounding_boxes": [{
+                "left": 0, "top": 0, "right": 100, "bottom": 100,
+                "page_number": 1, "coordinate_origin": "TOPLEFT",
+            }],
+            "row_count": value["row_count"], "column_count": value["column_count"],
+            "cells": [{
+                "text": text, "row_start": row_start, "row_end": row_end,
+                "column_start": column_start, "column_end": column_end,
+                "row_span": row_end - row_start,
+                "column_span": column_end - column_start,
+                "is_column_header": role == "column_header",
+                "is_row_header": role == "row_header",
+                "is_row_section": role == "row_section",
+            } for text, row_start, row_end, column_start, column_end, role in value["cells"]],
+        }
+        table["quality"] = evaluate_table_quality(table)
+        return table
+
+    original = build(fixture["original"])
+    identity = table_source_identity(original, "a" * 64, 1)
+    evidence = evidence_from_sources([{"text": fixture["evidence_text"]}], "")
+    return {
+        variant["name"]: TableRecoveryComparator().compare(
+            original, build(variant["candidate"]), {"source_identity": identity},
+            {"status": "success", "source_identity": identity}, evidence, identity,
+        )["reasons"]
+        for variant in fixture["variants"]
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -436,7 +843,7 @@ def build_parser() -> argparse.ArgumentParser:
     prepare_parser = subparsers.add_parser("prepare")
     prepare_parser.add_argument("--source-root", type=Path, required=True)
     prepare_parser.add_argument("--benchmark-root", type=Path, required=True)
-    for name in ("reconcile", "report"):
+    for name in ("reconcile", "report", "regenerate-evidence", "reparse"):
         command = subparsers.add_parser(name)
         command.add_argument("--benchmark-root", type=Path, required=True)
     return parser
@@ -447,6 +854,7 @@ def main() -> None:
     {
         "preflight": preflight, "prepare": prepare,
         "reconcile": reconcile, "report": report,
+        "regenerate-evidence": regenerate_evidence, "reparse": reparse,
     }[args.command](args)
 
 

@@ -1,0 +1,131 @@
+{
+  "schema_version": "chandra-table-recovery-regression-fixture-set-1.0",
+  "description": "Structure-only variants of the Stage 5 Granite false accept. Every candidate uses only source-grounded tokens (no invented text), so rejection must come from structural gates rather than unsupported-value checks. Every variant must always be rejected.",
+  "cell_format": ["text", "row_start", "row_end", "column_start", "column_end", "role"],
+  "roles": ["column_header", "row_header", "row_section", "data"],
+  "evidence_text": "Condition Cases Rate Total Respiratory Infections Bronchitis and Bronchiolitis 10 20 30",
+  "evidence_lines": [
+    "Condition Cases Rate Total",
+    "Respiratory Infections",
+    "Bronchitis and Bronchiolitis 10 20 30"
+  ],
+  "original": {
+    "row_count": 3,
+    "column_count": 4,
+    "cells": [
+      ["Condition", 0, 1, 0, 1, "column_header"],
+      ["Cases", 0, 1, 1, 2, "column_header"],
+      ["Rate", 0, 1, 2, 3, "column_header"],
+      ["Total", 0, 1, 3, 4, "column_header"],
+      ["Respiratory Infections", 1, 2, 0, 4, "row_section"],
+      ["Bronchitis and Bronchiolitis", 2, 3, 0, 1, "row_header"],
+      ["10", 2, 3, 1, 2, "data"],
+      ["20", 2, 3, 2, 3, "data"],
+      ["30", 2, 3, 3, 4, "data"]
+    ]
+  },
+  "variants": [
+    {
+      "name": "granite_pattern_without_invented_token",
+      "corruption": "Blank fifth header column, full-width section demoted to a row header, every value shifted one column right.",
+      "must_reject": true,
+      "candidate": {
+        "row_count": 2,
+        "column_count": 5,
+        "cells": [
+          ["Condition", 0, 1, 0, 1, "column_header"],
+          ["Cases", 0, 1, 1, 2, "column_header"],
+          ["Rate", 0, 1, 2, 3, "column_header"],
+          ["Total", 0, 1, 3, 4, "column_header"],
+          ["", 0, 1, 4, 5, "column_header"],
+          ["Respiratory Infections", 1, 2, 0, 1, "row_header"],
+          ["Bronchitis and Bronchiolitis", 1, 2, 1, 2, "data"],
+          ["10", 1, 2, 2, 3, "data"],
+          ["20", 1, 2, 3, 4, "data"],
+          ["30", 1, 2, 4, 5, "data"]
+        ]
+      }
+    },
+    {
+      "name": "value_permutation",
+      "corruption": "Identical grid and tokens; the three values are rotated beneath different headers.",
+      "must_reject": true,
+      "candidate": {
+        "row_count": 3,
+        "column_count": 4,
+        "cells": [
+          ["Condition", 0, 1, 0, 1, "column_header"],
+          ["Cases", 0, 1, 1, 2, "column_header"],
+          ["Rate", 0, 1, 2, 3, "column_header"],
+          ["Total", 0, 1, 3, 4, "column_header"],
+          ["Respiratory Infections", 1, 2, 0, 4, "row_section"],
+          ["Bronchitis and Bronchiolitis", 2, 3, 0, 1, "row_header"],
+          ["30", 2, 3, 1, 2, "data"],
+          ["10", 2, 3, 2, 3, "data"],
+          ["20", 2, 3, 3, 4, "data"]
+        ]
+      }
+    },
+    {
+      "name": "header_swap",
+      "corruption": "Identical values; the Cases and Total header labels are swapped.",
+      "must_reject": true,
+      "candidate": {
+        "row_count": 3,
+        "column_count": 4,
+        "cells": [
+          ["Condition", 0, 1, 0, 1, "column_header"],
+          ["Total", 0, 1, 1, 2, "column_header"],
+          ["Rate", 0, 1, 2, 3, "column_header"],
+          ["Cases", 0, 1, 3, 4, "column_header"],
+          ["Respiratory Infections", 1, 2, 0, 4, "row_section"],
+          ["Bronchitis and Bronchiolitis", 2, 3, 0, 1, "row_header"],
+          ["10", 2, 3, 1, 2, "data"],
+          ["20", 2, 3, 2, 3, "data"],
+          ["30", 2, 3, 3, 4, "data"]
+        ]
+      }
+    },
+    {
+      "name": "row_split_regression",
+      "corruption": "One source row label split across two rows; the reverse of a legitimate split-row join.",
+      "must_reject": true,
+      "candidate": {
+        "row_count": 4,
+        "column_count": 4,
+        "cells": [
+          ["Condition", 0, 1, 0, 1, "column_header"],
+          ["Cases", 0, 1, 1, 2, "column_header"],
+          ["Rate", 0, 1, 2, 3, "column_header"],
+          ["Total", 0, 1, 3, 4, "column_header"],
+          ["Respiratory Infections", 1, 2, 0, 4, "row_section"],
+          ["Bronchitis and", 2, 3, 0, 1, "row_header"],
+          ["10", 2, 3, 1, 2, "data"],
+          ["20", 2, 3, 2, 3, "data"],
+          ["30", 2, 3, 3, 4, "data"],
+          ["Bronchiolitis", 3, 4, 0, 1, "row_header"]
+        ]
+      }
+    },
+    {
+      "name": "section_demoted_to_row_label",
+      "corruption": "Full-width section becomes an ordinary row label with no values; everything else unchanged.",
+      "must_reject": true,
+      "candidate": {
+        "row_count": 3,
+        "column_count": 4,
+        "cells": [
+          ["Condition", 0, 1, 0, 1, "column_header"],
+          ["Cases", 0, 1, 1, 2, "column_header"],
+          ["Rate", 0, 1, 2, 3, "column_header"],
+          ["Total", 0, 1, 3, 4, "column_header"],
+          ["Respiratory Infections", 1, 2, 0, 1, "row_header"],
+          ["Bronchitis and Bronchiolitis", 2, 3, 0, 1, "row_header"],
+          ["10", 2, 3, 1, 2, "data"],
+          ["20", 2, 3, 2, 3, "data"],
+          ["30", 2, 3, 3, 4, "data"]
+        ]
+      }
+    }
+  ]
+}

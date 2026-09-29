@@ -1,0 +1,97 @@
+{
+  "schema_version": "chandra-table-recovery-html-fixtures-1.0",
+  "source": "Verbatim raw.html outputs from the Stage 5 HPC benchmark at 96742c0b1509830c2a52c34fd88dff29abb81314 (datalab-to/chandra-ocr-2, packaged ocr_layout, 200 DPI). The 46bf file is the first 4000 bytes of a length-truncated output.",
+  "fixtures": [
+    {
+      "file": "p0081-t01-342f1f211cbf.html",
+      "pattern": "salary_two_tables_with_heading",
+      "current_parser": "rejected",
+      "offline_status": "multi_table",
+      "table_blocks": [
+        {"label": "Table", "rows": 7, "columns": 6},
+        {"label": "Table", "rows": 3, "columns": 5}
+      ],
+      "context_blocks": [{"label": "Section-Header", "text": "SALARY PROTECTED EMPLOYEES"}]
+    },
+    {
+      "file": "p0002-t01-c247fdb78886.html",
+      "pattern": "naics_three_table_of_contents_blocks",
+      "current_parser": "rejected",
+      "offline_status": "multi_table",
+      "table_blocks": [
+        {"label": "Table-Of-Contents", "rows": 4, "columns": 3},
+        {"label": "Table-Of-Contents", "rows": 24, "columns": 3},
+        {"label": "Table-Of-Contents", "rows": 8, "columns": 3}
+      ],
+      "context_blocks": []
+    },
+    {
+      "file": "p0003-t01-36eb754412bd.html",
+      "pattern": "naics_two_table_of_contents_blocks",
+      "current_parser": "rejected",
+      "offline_status": "multi_table",
+      "table_blocks": [
+        {"label": "Table-Of-Contents", "rows": 20, "columns": 3},
+        {"label": "Table-Of-Contents", "rows": 18, "columns": 3}
+      ],
+      "context_blocks": []
+    },
+    {
+      "file": "p0006-t03-e7c660e88df1.html",
+      "pattern": "full_width_thead_heading",
+      "current_parser": "accepted",
+      "offline_status": "single_table",
+      "table_blocks": [{"label": "Table", "rows": 3, "columns": 4}],
+      "context_blocks": [],
+      "normalizer_flags": ["full_width_thead_header"]
+    },
+    {
+      "file": "p0002-t03-7fddc698b6be.html",
+      "pattern": "full_width_body_section_and_joined_total_row",
+      "current_parser": "accepted",
+      "offline_status": "single_table",
+      "table_blocks": [{"label": "Table", "rows": 3, "columns": 4}],
+      "context_blocks": [],
+      "normalizer_flags": ["no_column_headers"]
+    },
+    {
+      "file": "p0005-t06-b79aeebac94b.html",
+      "pattern": "joined_multiline_row_label",
+      "current_parser": "accepted",
+      "offline_status": "single_table",
+      "table_blocks": [{"label": "Table", "rows": 5, "columns": 4}],
+      "context_blocks": [],
+      "normalizer_flags": ["no_column_headers"]
+    },
+    {
+      "file": "p0005-t07-693dbc395ea2.html",
+      "pattern": "heading_outside_table_block",
+      "current_parser": "accepted",
+      "offline_status": "single_table",
+      "table_blocks": [{"label": "Table", "rows": 3, "columns": 4}],
+      "context_blocks": [{"label": "Section-Header", "text": "Respiratory Infections"}],
+      "normalizer_flags": ["no_column_headers"]
+    },
+    {
+      "file": "p0014-t01-13e88560b5af.html",
+      "pattern": "hierarchical_lists_without_table",
+      "current_parser": "rejected",
+      "offline_status": "no_table_output",
+      "table_blocks": []
+    },
+    {
+      "file": "p0002-t02-dc96a6f397ef.html",
+      "pattern": "flattened_blank_form_grid",
+      "current_parser": "accepted",
+      "offline_status": "single_table",
+      "table_blocks": [{"label": "Table", "rows": 7, "columns": 5}],
+      "normalizer_flags": ["blank_template_output"]
+    },
+    {
+      "file": "p0004-t01-46bfc17a0d72.prefix.html",
+      "pattern": "length_truncated_blank_form",
+      "current_parser": "rejected",
+      "offline_status": "incomplete_output"
+    }
+  ]
+}

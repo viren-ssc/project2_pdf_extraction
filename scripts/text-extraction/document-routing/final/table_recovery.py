@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import csv
 import hashlib
+import html
 import io
 import json
 import re
@@ -23,12 +24,20 @@ from canonical_document import evaluate_table_quality, serialize_canonical_table
 
 
 TASK_SCHEMA_VERSION = "chandra-table-recovery-task-1.0"
-RESULT_SCHEMA_VERSION = "chandra-table-recovery-result-1.0"
+RESULT_SCHEMA_VERSION = "chandra-table-recovery-result-1.1"
+EVIDENCE_SCHEMA_VERSION = "table-source-evidence-1.1"
 COMPARISON_SCHEMA_VERSION = "chandra-table-recovery-comparison-1.0"
 PROMPT_VERSION = "chandra-packaged-ocr-layout-1"
 CROP_STRATEGIES = {"tight", "expanded", "full_page"}
 RECOVERABLE_QUALITY = {"uncertain", "poor"}
 TOKEN_PATTERN = re.compile(r"[^\W_]+(?:['\u2019-][^\W_]+)*|\d+(?:[.,]\d+)*", re.UNICODE)
+TABLE_BLOCK_LABELS = {"Table", "Table-Of-Contents"}
+CONTEXT_BLOCK_LABELS = {"Section-Header", "Caption", "Title"}
+PARSED_TABLE_STATUSES = {"single_table", "multi_table"}
+EMPHASIS_TAGS = {"b", "strong", "i", "em", "u"}
+TESSERACT_MINIMUM_CONFIDENCE = 60
+_DIV_TAG = re.compile(r"<(/?)div\b([^>]*)>", re.IGNORECASE)
+_ATTRIBUTE = re.compile(r"""([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
 def canonical_digest(value: Any) -> str:
@@ -223,9 +232,12 @@ class _TableHTMLParser(HTMLParser):
             self.cell = {
                 "tag": tag, "section": self.section,
                 "rowspan": rowspan, "colspan": colspan, "text": [],
+                "emphasis": set(),
             }
         elif self.cell is not None and tag == "br":
             self.cell["text"].append("\n")
+        elif self.cell is not None and tag in EMPHASIS_TAGS:
+            self.cell["emphasis"].add(tag)
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.casefold()
@@ -289,6 +301,9 @@ def parse_chandra_table_html(raw_html: str) -> dict[str, Any]:
                     source["tag"] == "th" and source["section"] != "thead"
                 ),
                 "is_row_section": False,
+                "source_tag": source["tag"],
+                "source_section": source["section"],
+                "source_emphasis": sorted(source["emphasis"]),
             })
             column = column_end
             width = max(width, column_end)
@@ -296,15 +311,163 @@ def parse_chandra_table_html(raw_html: str) -> dict[str, Any]:
     if any((row, column) not in occupied for row in range(row_count) for column in range(width)):
         raise ValueError("Chandra table has unsupported span gaps")
     for cell in cells:
-        if (
-            not cell["is_column_header"]
-            and cell["row_span"] == 1
-            and cell["column_start"] == 0
-            and cell["column_end"] == width
-        ):
+        # A single-column table has no cell that stands apart as a section.
+        full_width_row = (
+            width > 1 and cell["row_span"] == 1
+            and cell["column_start"] == 0 and cell["column_end"] == width
+        )
+        if full_width_row:
             cell["is_row_section"] = True
+            cell["is_column_header"] = False
             cell["is_row_header"] = False
+        cell["derived_role"] = (
+            "row_section" if cell["is_row_section"]
+            else "column_header" if cell["is_column_header"]
+            else "row_header" if cell["is_row_header"]
+            else "data"
+        )
     return {"row_count": row_count, "column_count": width, "cells": cells}
+
+
+def _plain_text(fragment: str) -> str:
+    text = re.sub(r"<br\s*/?>", " ", fragment, flags=re.IGNORECASE)
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text)).split())
+
+
+def split_layout_blocks(raw_html: str) -> dict[str, Any]:
+    """Split Chandra output into top-level layout blocks in reading order."""
+
+    blocks: list[dict[str, Any]] = []
+    outside: list[str] = []
+    depth = 0
+    cursor = 0
+    unmatched_closing = 0
+    opening: re.Match[str] | None = None
+    for match in _DIV_TAG.finditer(raw_html):
+        if match.group(1) != "/":
+            if depth == 0:
+                outside.append(raw_html[cursor:match.start()])
+                opening = match
+            depth += 1
+            continue
+        if depth == 0:
+            unmatched_closing += 1
+            continue
+        depth -= 1
+        if depth == 0 and opening is not None:
+            blocks.append(_layout_block(
+                opening, raw_html[opening.end():match.start()], complete=True
+            ))
+            cursor = match.end()
+    if depth and opening is not None:
+        blocks.append(_layout_block(opening, raw_html[opening.end():], complete=False))
+        cursor = len(raw_html)
+    outside.append(raw_html[cursor:])
+    return {
+        "blocks": blocks,
+        "text_outside_blocks": _plain_text("".join(outside)),
+        "unmatched_closing_divs": unmatched_closing,
+    }
+
+
+def _layout_block(opening: re.Match[str], inner: str, *, complete: bool) -> dict[str, Any]:
+    attributes = {
+        key.casefold(): first or second
+        for key, first, second in _ATTRIBUTE.findall(opening.group(2))
+    }
+    bbox = [
+        float(value)
+        for value in re.findall(r"-?\d+(?:\.\d+)?", attributes.get("data-bbox", ""))
+    ]
+    return {
+        "label": attributes.get("data-label") or None,
+        "bbox": bbox if len(bbox) == 4 else None,
+        "complete": complete,
+        "html": inner,
+        "table_tag_count": len(re.findall(r"<table\b", inner, flags=re.IGNORECASE)),
+        "text": _plain_text(inner),
+    }
+
+
+def parse_table_recovery_output(raw_html: str) -> dict[str, Any]:
+    """Parse every top-level Chandra table block independently; never merge them."""
+
+    layout = split_layout_blocks(raw_html)
+    if not layout["blocks"] and re.search(r"<table\b", raw_html, re.IGNORECASE):
+        layout = {
+            "blocks": [{
+                "label": None, "bbox": None, "complete": True, "html": raw_html,
+                "table_tag_count": len(re.findall(r"<table\b", raw_html, re.IGNORECASE)),
+                "text": _plain_text(raw_html),
+            }],
+            "text_outside_blocks": "",
+            "unmatched_closing_divs": 0,
+        }
+    table_blocks: list[dict[str, Any]] = []
+    context_blocks: list[dict[str, Any]] = []
+    other_blocks: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for index, block in enumerate(layout["blocks"]):
+        location = {"block_index": index, "label": block["label"], "bbox": block["bbox"]}
+        if block["label"] not in TABLE_BLOCK_LABELS and not block["table_tag_count"]:
+            if block["label"] in CONTEXT_BLOCK_LABELS and block["text"]:
+                context_blocks.append({**location, "text": block["text"]})
+            else:
+                other_blocks.append(location)
+            continue
+        try:
+            if not block["complete"]:
+                raise ValueError("Chandra table block is incomplete")
+            parsed = parse_chandra_table_html(block["html"])
+            table_html = extract_single_table_html(block["html"])
+        except ValueError as error:
+            errors.append(f"block {index}: {error}")
+            continue
+        table_blocks.append({
+            **location, "reading_order": len(table_blocks),
+            "table": parsed, "table_html": table_html,
+        })
+    if any(not block["complete"] for block in layout["blocks"]) or layout["unmatched_closing_divs"]:
+        status = "incomplete_output"
+    elif layout["text_outside_blocks"]:
+        status = "text_outside_layout_blocks"
+    elif errors:
+        status = "block_parse_error"
+    elif not table_blocks:
+        status = "no_table_output"
+    else:
+        status = "single_table" if len(table_blocks) == 1 else "multi_table"
+    parsed_ok = status in PARSED_TABLE_STATUSES
+    return {
+        "status": status,
+        "error": "; ".join(errors) or (None if parsed_ok else status),
+        "bbox_space": "chandra_0_1000_crop",
+        "table_blocks": table_blocks if parsed_ok else [],
+        "context_blocks": context_blocks,
+        "other_blocks": other_blocks,
+        "text_outside_blocks": layout["text_outside_blocks"],
+    }
+
+
+def table_recovery_result_fields(raw_html: str) -> dict[str, Any]:
+    """Return result-1.1 table fields; only a single table populates ``table``."""
+
+    parsed = parse_table_recovery_output(raw_html)
+    blocks = parsed["table_blocks"]
+    return {
+        "table_parse": {
+            "status": parsed["status"],
+            "error": parsed["error"],
+            "table_block_count": len(blocks),
+            "context_block_count": len(parsed["context_blocks"]),
+            "bbox_space": parsed["bbox_space"],
+        },
+        "table": blocks[0]["table"] if parsed["status"] == "single_table" else None,
+        "table_html": "\n".join(block["table_html"] for block in blocks),
+        "table_blocks": blocks,
+        "context_blocks": parsed["context_blocks"],
+        "other_blocks": parsed["other_blocks"],
+    }
 
 
 def extract_single_table_html(raw_html: str) -> str:
@@ -321,7 +484,11 @@ def extract_single_table_html(raw_html: str) -> str:
 
 
 def candidate_table(
-    original: dict[str, Any], parsed: dict[str, Any], identity: dict[str, Any]
+    original: dict[str, Any],
+    parsed: dict[str, Any],
+    identity: dict[str, Any],
+    *,
+    block: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a review-only CanonicalTable candidate from parsed HTML."""
 
@@ -334,6 +501,11 @@ def candidate_table(
         "self_ref": identity.get("final_docling_self_ref"),
         "source_identity": copy.deepcopy(identity),
     }
+    if block is not None:
+        candidate["source"]["chandra_block"] = {
+            key: block.get(key)
+            for key in ("block_index", "reading_order", "label", "bbox")
+        }
     candidate["quality"] = evaluate_table_quality(candidate)
     candidate["training_text"] = serialize_canonical_table(candidate)
     return candidate
@@ -354,20 +526,46 @@ def table_tokens(table: dict[str, Any]) -> Counter[str]:
     )
 
 
+def _tesseract_page_box(
+    crop_box: list[float], crop: dict[str, Any] | None
+) -> list[float] | None:
+    """Map a crop-pixel box to upright page points when the crop was not rotated."""
+
+    if not crop or int(crop.get("rotation_normalization", 0) or 0) != 0:
+        return None
+    left, top = (float(value) for value in crop["expanded_box"][:2])
+    scale = 72.0 / float(crop.get("render_dpi") or 200)
+    return [
+        round(left + crop_box[0] * scale, 3), round(top + crop_box[1] * scale, 3),
+        round(left + crop_box[2] * scale, 3), round(top + crop_box[3] * scale, 3),
+    ]
+
+
 def evidence_from_sources(
-    native_words: list[dict[str, Any]], tesseract_tsv: str
+    native_words: list[dict[str, Any]],
+    tesseract_tsv: str,
+    *,
+    crop: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Combine native words and confident TSV tokens without treating either as truth."""
+    """Combine native words and confident TSV tokens without treating either as truth.
+
+    The 1.0 fields keep their exact semantics; 1.1 adds per-word geometry and
+    confidence, with low-confidence words retained separately.
+    """
 
     native = [str(item.get("text") or "") for item in native_words if item.get("text")]
     tesseract: list[str] = []
     lines: dict[tuple[str, str, str], list[tuple[int, str]]] = defaultdict(list)
     uncertain = False
+    uncertainty_reasons: list[str] = []
+    confident_words: list[dict[str, Any]] = []
+    low_confidence_words: list[dict[str, Any]] = []
     if tesseract_tsv.strip():
         reader = csv.DictReader(io.StringIO(tesseract_tsv), delimiter="\t")
         required = {"text", "conf", "block_num", "par_num", "line_num", "word_num"}
         if not reader.fieldnames or not required.issubset(reader.fieldnames):
             uncertain = True
+            uncertainty_reasons.append("missing_tsv_columns")
         else:
             for row in reader:
                 text = str(row.get("text") or "").strip()
@@ -377,10 +575,35 @@ def evidence_from_sources(
                     confidence = float(row.get("conf") or -1)
                 except ValueError:
                     uncertain = True
+                    uncertainty_reasons.append("invalid_confidence")
                     continue
-                if confidence < 60:
+                try:
+                    left, top = float(row.get("left") or 0), float(row.get("top") or 0)
+                    crop_box = [
+                        left, top,
+                        left + float(row.get("width") or 0),
+                        top + float(row.get("height") or 0),
+                    ]
+                except ValueError:
+                    crop_box = None
+                word = {
+                    "text": text,
+                    "tokens": normalize_tokens(text),
+                    "confidence": round(confidence, 3),
+                    "block": row.get("block_num"), "paragraph": row.get("par_num"),
+                    "line": row.get("line_num"), "word": row.get("word_num"),
+                    "crop_box": crop_box,
+                    "page_box": _tesseract_page_box(crop_box, crop) if crop_box else None,
+                }
+                if confidence < TESSERACT_MINIMUM_CONFIDENCE:
                     uncertain = True
+                    uncertainty_reasons.append(
+                        "low_confidence_word" if word["tokens"]
+                        else "low_confidence_tokenless_word"
+                    )
+                    low_confidence_words.append(word)
                     continue
+                confident_words.append(word)
                 tesseract.append(text)
                 key = (row["block_num"], row["par_num"], row["line_num"])
                 lines[key].append((int(row["word_num"]), text))
@@ -388,7 +611,7 @@ def evidence_from_sources(
     tesseract_tokens = normalize_tokens(" ".join(tesseract))
     grounded = Counter(native_tokens) | Counter(tesseract_tokens)
     return {
-        "schema_version": "table-source-evidence-1.0",
+        "schema_version": EVIDENCE_SCHEMA_VERSION,
         "native_tokens": native_tokens,
         "tesseract_tokens": tesseract_tokens,
         "grounded_tokens": dict(grounded),
@@ -397,7 +620,75 @@ def evidence_from_sources(
             normalize_tokens(" ".join(text for _number, text in sorted(values)))
             for _key, values in sorted(lines.items())
         ],
+        "tesseract_uncertainty_reasons": dict(Counter(uncertainty_reasons)),
+        "coordinate_spaces": {
+            "native_words.box": "page_points_topleft",
+            "tesseract_words.crop_box": "crop_pixels",
+            "tesseract_words.page_box": "page_points_topleft_or_null_when_rotated",
+        },
+        "native_words": [
+            {
+                "text": str(item.get("text") or ""),
+                "tokens": normalize_tokens(str(item.get("text") or "")),
+                "box": item.get("box"),
+            }
+            for item in native_words if item.get("text")
+        ],
+        "tesseract_words": confident_words,
+        "tesseract_low_confidence_words": low_confidence_words,
     }
+
+
+def form_widget_overlap(
+    inspection: dict[str, Any], page_number: int, box: list[float]
+) -> dict[str, int]:
+    """Count native form widgets intersecting an upright page-point table box."""
+
+    left, top, right, bottom = box
+    page_widgets = [
+        widget for widget in inspection.get("widgets") or []
+        if int(widget.get("page_number") or 0) == page_number and widget.get("bbox")
+    ]
+    overlapping = sum(
+        float(widget["bbox"][0]) < right and left < float(widget["bbox"][2])
+        and float(widget["bbox"][1]) < bottom and top < float(widget["bbox"][3])
+        for widget in page_widgets
+    )
+    return {"form_widget_overlap": overlapping, "page_widget_count": len(page_widgets)}
+
+
+def collect_table_evidence(
+    page: Any,
+    crop: dict[str, Any],
+    crop_path: Path,
+    languages: list[str],
+    inspection: dict[str, Any],
+    page_number: int,
+) -> tuple[dict[str, Any], str]:
+    """Collect native, Tesseract, and routing evidence for one rendered crop."""
+
+    try:
+        import pymupdf
+    except ImportError:
+        import fitz as pymupdf
+    clip = pymupdf.Rect(*crop["expanded_box"])
+    native_words = [
+        {"text": word[4], "box": [word[0], word[1], word[2], word[3]]}
+        for word in page.get_text("words", clip=clip, sort=True)
+        if len(word) >= 5 and str(word[4]).strip()
+    ]
+    tsv, tesseract_error = _run_tesseract_tsv(crop_path, languages)
+    evidence = evidence_from_sources(native_words, tsv, crop=crop)
+    evidence.update({
+        "crop_sha256": crop["crop_sha256"],
+        "tesseract_error": tesseract_error,
+        "routing_signals": form_widget_overlap(
+            inspection, page_number, list(crop["original_box"])
+        ),
+    })
+    if tesseract_error and not native_words:
+        evidence["tesseract_uncertain"] = True
+    return evidence, tsv
 
 
 def _coverage(tokens: Counter[str], evidence: Counter[str]) -> tuple[float, float]:
@@ -739,21 +1030,10 @@ def build_shadow_tasks(
             )
             crop_path = root / "artifacts" / "crops" / f"{case_id}.png"
             crop = render_crop(pdf_path, page_number, geometry, crop_path)
-            clip = pymupdf.Rect(*geometry["expanded_box"])
-            native_words = [
-                {"text": word[4], "box": [word[0], word[1], word[2], word[3]]}
-                for word in page.get_text("words", clip=clip, sort=True)
-                if len(word) >= 5 and str(word[4]).strip()
-            ]
-            tsv, tesseract_error = _run_tesseract_tsv(crop_path, languages)
-            evidence = evidence_from_sources(native_words, tsv)
-            evidence.update({
-                "source_identity": provisional,
-                "crop_sha256": crop["crop_sha256"],
-                "tesseract_error": tesseract_error,
-            })
-            if tesseract_error and not native_words:
-                evidence["tesseract_uncertain"] = True
+            evidence, tsv = collect_table_evidence(
+                page, crop, crop_path, languages, inspection, page_number
+            )
+            evidence["source_identity"] = provisional
             evidence_folder = root / "artifacts" / "evidence"
             evidence_folder.mkdir(parents=True, exist_ok=True)
             tsv_path = evidence_folder / f"{case_id}.tsv"
@@ -796,6 +1076,26 @@ def build_shadow_tasks(
     return tasks
 
 
+def review_candidate_parts(
+    original: dict[str, Any],
+    result: dict[str, Any] | None,
+    identity: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Build review-only candidates for multi-table output; never compared or applied."""
+
+    if not result or result.get("status") != "success":
+        return []
+    if (result.get("table_parse") or {}).get("status") != "multi_table":
+        return []
+    parts = []
+    for block in result.get("table_blocks") or []:
+        try:
+            parts.append(candidate_table(original, block["table"], identity, block=block))
+        except (KeyError, TypeError, ValueError):
+            return []
+    return parts
+
+
 def build_shadow_report(
     canonical_tables: list[dict[str, Any]],
     tasks: list[dict[str, Any]],
@@ -836,6 +1136,7 @@ def build_shadow_report(
                     candidate = candidate_table(original, result["table"], identity)
                 except (KeyError, TypeError, ValueError):
                     candidate = None
+            candidate_parts = review_candidate_parts(original, result, identity)
             current_identity = table_source_identity(
                 original,
                 str(identity.get("document_sha256") or ""),
@@ -857,6 +1158,10 @@ def build_shadow_report(
                 "candidate_quality": candidate.get("quality") if candidate else None,
                 "comparison": comparison,
                 "candidate": candidate,
+                "candidate_parts": candidate_parts,
+                "table_parse": (result or {}).get("table_parse"),
+                "context_blocks": (result or {}).get("context_blocks") or [],
+                "routing_signals": (evidence or {}).get("routing_signals"),
                 "result_status": str((result or {}).get("status") or "missing"),
             })
             break

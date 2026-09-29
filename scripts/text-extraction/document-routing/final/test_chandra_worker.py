@@ -446,5 +446,79 @@ class ChandraWorkerTests(unittest.TestCase):
             self.assertTrue(result["attempts"][0]["retryable"])
 
 
+FIXTURES = SCRIPT_FOLDER.parents[3] / "data" / "fixtures" / "chandra_table_recovery_html"
+
+
+class TableRecoveryWorkerTests(unittest.TestCase):
+    def run_table_task(self, content: str, finish: str = "stop") -> tuple[dict[str, object], mock.Mock]:
+        task = {
+            "task_type": "chandra_table_recovery", "page_number": 1,
+            "prompt_version": WORKER.CHANDRA_PROMPT_VERSION,
+            "temperature": 0, "top_p": 0.1, "max_tokens": 12_384, "dpi": 200,
+            "route_class": "table_crop", "expected_language": "unknown",
+            "formula_region_hints": [], "routing_reasons": ["table_quality_poor"],
+            "system_prompt": "table", "source_identity": {"identity_sha256": "a" * 64},
+            "crop": {"crop_sha256": "b" * 64}, "evidence_file": "evidence.json",
+            "benchmark_only": False,
+        }
+        sender = mock.Mock(return_value={"choices": [{
+            "message": {"content": content}, "finish_reason": finish,
+        }]})
+        with mock.patch.object(
+            WORKER, "validate_task", return_value=task
+        ), mock.patch.object(
+            WORKER, "load_packaged_ocr_layout_prompt", return_value="prompt"
+        ), mock.patch.object(
+            WORKER, "prepare_image",
+            return_value=(b"png", {"input_width": 1, "input_height": 1}),
+        ), mock.patch.dict(
+            sys.modules,
+            {"chandra.output": types.SimpleNamespace(parse_markdown=lambda value: value)},
+        ):
+            result = WORKER.process_task(
+                task, set(), endpoint="http://localhost", model_id="chandra",
+                sender=sender, max_attempts=3,
+            )
+        return result, sender
+
+    def test_non_table_output_is_parsed_once_and_never_re_requested(self) -> None:
+        raw = (FIXTURES / "p0014-t01-13e88560b5af.html").read_text(encoding="utf-8")
+        result, sender = self.run_table_task(raw)
+        self.assertEqual(sender.call_count, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["inference_status"], "success")
+        self.assertEqual(result["failure_stage"], "parser")
+        self.assertFalse(result["retryable"])
+        self.assertTrue(result["output_validation"]["nontruncated"])
+        self.assertEqual(result["table_parse"]["status"], "no_table_output")
+        self.assertIn("no_table_output", result["failure_detail"])
+
+    def test_multi_table_output_succeeds_without_a_single_candidate(self) -> None:
+        raw = (FIXTURES / "p0081-t01-342f1f211cbf.html").read_text(encoding="utf-8")
+        result, sender = self.run_table_task(raw)
+        self.assertEqual(sender.call_count, 1)
+        self.assertEqual(result["schema_version"], "chandra-table-recovery-result-1.1")
+        self.assertEqual(result["status"], "success")
+        self.assertIsNone(result["table"])
+        self.assertEqual(len(result["table_blocks"]), 2)
+        self.assertEqual(result["context_blocks"][0]["text"], "SALARY PROTECTED EMPLOYEES")
+        self.assertIsNone(result["failure_stage"])
+
+    def test_single_table_output_keeps_table_and_html(self) -> None:
+        raw = (FIXTURES / "p0005-t06-b79aeebac94b.html").read_text(encoding="utf-8")
+        result, _sender = self.run_table_task(raw)
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["table"]["row_count"], 5)
+        self.assertTrue(result["table_html"].startswith("<table"))
+
+    def test_truncation_remains_a_retryable_inference_failure(self) -> None:
+        raw = (FIXTURES / "p0004-t01-46bfc17a0d72.prefix.html").read_text(encoding="utf-8")
+        result, sender = self.run_table_task(raw, finish="length")
+        self.assertEqual(sender.call_count, 3)
+        self.assertEqual(result["failure_stage"], "inference")
+        self.assertTrue(result["retryable"])
+        self.assertIsNone(result["table_parse"])
+
+
 if __name__ == "__main__":
     unittest.main()

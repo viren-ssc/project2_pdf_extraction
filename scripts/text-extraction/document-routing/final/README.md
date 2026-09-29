@@ -2342,13 +2342,52 @@ semantic asset manifest. Page OCR tasks and table tasks have independent result
 schemas and table failures do not affect page replacement or
 `pipeline_complete`.
 
-Chandra must return one native HTML table. The parser expands explicit row and
-column spans into canonical coordinates and preserves empty cells. The
-comparator fails closed on identity mismatch, missing evidence, ties,
-unsupported values, token loss, empty structure, section or span damage,
-header movement, duplication, and ungrounded added structure. A passing result
-is only a recommendation in `table_recovery_shadow_report.json`; canonical
-tables and training output remain unchanged.
+Chandra's packaged `ocr_layout` output is a sequence of top-level
+`<div data-label data-bbox>` layout blocks. The worker requests inference, then
+parses the output exactly once, so a deterministic parse rejection never causes
+another identical request. Each `Table` or `Table-Of-Contents` block is parsed
+independently: explicit row and column spans are expanded into canonical
+coordinates and empty cells are preserved. Parsing fails closed on incomplete
+output, text outside layout blocks, a malformed block, or output without a
+table. Several valid table blocks are never merged; they are reported as
+review-only parts and are never compared or applied.
+
+Normalized cells keep the source HTML semantics in `source_tag` (`th`/`td`),
+`source_section` (`thead`/`tbody`/`tfoot`/`body`), `source_emphasis` (for
+example `b`, `u`), and `derived_role` (`column_header`, `row_header`,
+`row_section`, `data`). A lone row spanning every column becomes a section,
+including a full-width `<thead>` heading; single-column tables have no
+sections.
+
+`chandra-table-recovery-result-1.1` adds these fields to table results:
+
+| Field | Meaning |
+|---|---|
+| `inference_status` | Model/transport outcome before table parsing. |
+| `failure_stage` | `inference`, `parser`, or null on success. |
+| `failure_detail` | Parser failure summary used by the GPU queue. |
+| `table_parse` | `status` (`single_table`, `multi_table`, `no_table_output`, `block_parse_error`, `incomplete_output`, `text_outside_layout_blocks`), `error`, block counts, and `bbox_space`. |
+| `table` | Parsed grid only when exactly one table block exists. |
+| `table_blocks` | Every parsed table with `block_index`, `reading_order`, `label`, `bbox` (Chandra 0-1000 crop space), `table`, and `table_html`. |
+| `context_blocks` | Section-Header, Caption, and Title blocks with their text and boxes. |
+| `other_blocks` | Remaining non-table block labels and boxes. |
+
+`table-source-evidence-1.1` keeps every 1.0 field with identical semantics and
+adds `native_words` (text, tokens, page-point `box`), confident
+`tesseract_words` and separate `tesseract_low_confidence_words` (text, tokens,
+confidence, block/paragraph/line/word numbers, `crop_box` in crop pixels, and
+`page_box` in page points, null for rotated crops), `tesseract_uncertainty_reasons`,
+`coordinate_spaces`, and `routing_signals` with `form_widget_overlap` and
+`page_widget_count`. Widget overlap is report metadata only; it does not change
+routing.
+
+The comparator fails closed on identity mismatch, missing or uncertain
+evidence, ties, unsupported values, token loss, empty structure, section or
+span damage, header movement, duplication, and ungrounded added structure. A
+passing result is only a recommendation in `table_recovery_shadow_report.json`;
+canonical tables and training output remain unchanged. The shadow report also
+carries `table_parse`, `context_blocks`, `routing_signals`, and review-only
+`candidate_parts`.
 
 The reproducible 23-case benchmark is prepared and reviewed with:
 
@@ -2365,6 +2404,39 @@ It covers all 11 difficult tables and 12 deterministic accepted controls. The
 report command writes `reconciliation_report.json`, `review.md`,
 `review/index.html`, a review-label template, and safety counts. Chandra table
 recovery is not approved unless human review records zero false accepts.
+
+Stored results can be re-evaluated offline without another GPU run:
+
+```bash
+python scripts/benchmarks/chandra_table_recovery_benchmark.py regenerate-evidence \
+  --benchmark-root <benchmark-root>
+python scripts/benchmarks/chandra_table_recovery_benchmark.py reparse \
+  --benchmark-root <benchmark-root>
+python scripts/benchmarks/chandra_table_recovery_benchmark.py report \
+  --benchmark-root <benchmark-root>
+python scripts/benchmarks/chandra_table_recovery_taxonomy.py \
+  --benchmark-root <benchmark-root> --output <taxonomy.json>
+```
+
+`regenerate-evidence` rebuilds evidence 1.1 from the stored crops into
+`artifacts/evidence-1.1/`; it refuses to overwrite and leaves the original
+evidence untouched. It needs PyMuPDF and Tesseract with `eng` and `fra`.
+`reparse` replays the current worker, parser, and normalizer on each stored
+`raw.html`, runs the unchanged comparator with both evidence versions, and
+writes `stage5b1_reconciliation.json` with per-layer changes. When that file
+exists, `report` adds a Stage 5B-1 section to each case. The taxonomy tool
+classifies failures as routing, model, parser, normalizer, or comparator and
+scores decisions separately for weak tables and controls, using
+`data/evaluation/chandra_table_recovery_stage5_review_labels.json`. Those
+labels record raw Chandra quality separately from the normalized candidate and
+the downstream stage that failed; `review_status` distinguishes
+human-confirmed from provisional labels.
+
+The structure-only Granite fixtures in
+`data/fixtures/chandra_table_recovery_granite_structure_only.json` use only
+source tokens, so they must be rejected by structural gates; `preflight` and
+the unit tests require every variant to be rejected. Real Chandra outputs used
+by parser tests live in `data/fixtures/chandra_table_recovery_html/`.
 
 After the Stage 5 commit and branch are explicitly approved and pushed, run
 the benchmark on HPC from that exact commit:

@@ -125,7 +125,7 @@ def chandra_failure_from_metadata(metadata: dict[str, Any]) -> TaskProcessingErr
     """Preserve a Chandra worker's failure detail and retry decision."""
 
     attempts = metadata.get("attempts") or []
-    detail = (
+    detail = metadata.get("failure_detail") or (
         attempts[-1].get("error")
         if attempts
         else "Chandra OCR task failed without attempt metadata"
@@ -2417,7 +2417,10 @@ class GpuTaskQueue:
             if task.get("task_type") == "chandra_table_recovery":
                 return bool(
                     result.get("status") == "success"
-                    and isinstance(result.get("table"), dict)
+                    and (
+                        isinstance(result.get("table"), dict)
+                        or bool(result.get("table_blocks"))
+                    )
                     and (output_folder / "table.html").is_file()
                 )
             return bool(

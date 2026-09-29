@@ -131,5 +131,39 @@ class BenchmarkSelectionTests(unittest.TestCase):
         )
 
 
+class Stage5B1ReportTests(unittest.TestCase):
+    def test_replay_section_renders_parts_and_escapes_html(self) -> None:
+        replay = {
+            "inference": {"inference_status": "success"},
+            "table_parse": {"status": "multi_table"},
+            "table_blocks": [{"label": "Table", "rows": 2, "columns": 2}],
+            "context_blocks": [{"label": "Section-Header", "text": "<b>Heading</b>"}],
+            "routing_signals": {"form_widget_overlap": 0},
+            "evidence": None, "normalizer": {}, "comparator": {},
+            "candidate": None, "candidate_part_displays": ["Table\n\nRow 1:"],
+        }
+        markdown, markup = BENCHMARK.stage5b1_review_section(replay)
+        self.assertIn("### Stage 5B-1 multi-table parts (review only)", markdown)
+        self.assertIn("[no single-table candidate]", markup)
+        self.assertIn("&lt;b&gt;Heading&lt;/b&gt;", markup)
+        self.assertEqual(BENCHMARK.stage5b1_review_section(None), ([], ""))
+
+    def test_replay_counts_parse_rejections_as_completed_inference(self) -> None:
+        attempt = {
+            "error": "ValueError: Chandra output must contain exactly one complete HTML table",
+            "raw_response": {"choices": [{"finish_reason": "stop", "message": {"content": "x"}}]},
+        }
+        replay = BENCHMARK.replay_inference({"status": "failed", "attempts": [attempt] * 3})
+        self.assertEqual(replay["inference_status"], "success")
+        self.assertEqual((replay["recorded_requests"], replay["requests_under_5b1"]), (3, 1))
+        truncated = {
+            "error": "RetryableOutputValidationError: Chandra generation may be truncated: length",
+            "raw_response": {"choices": [{"finish_reason": "length"}]},
+        }
+        replay = BENCHMARK.replay_inference({"status": "failed", "attempts": [truncated] * 3})
+        self.assertEqual(replay["inference_status"], "failed")
+        self.assertEqual(replay["requests_under_5b1"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

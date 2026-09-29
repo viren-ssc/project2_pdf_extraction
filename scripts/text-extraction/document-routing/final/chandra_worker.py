@@ -19,9 +19,9 @@ from typing import Any, Callable
 
 from ocr_routing import validate_chandra_task
 from table_recovery import (
+    PARSED_TABLE_STATUSES,
     RESULT_SCHEMA_VERSION as TABLE_RECOVERY_RESULT_SCHEMA_VERSION,
-    extract_single_table_html,
-    parse_chandra_table_html,
+    table_recovery_result_fields,
     validate_task as validate_table_recovery_task,
 )
 
@@ -526,8 +526,6 @@ def process_task(
     layout_blocks: list[dict[str, Any]] = []
     equations: list[dict[str, Any]] = []
     output_warnings: list[dict[str, str]] = []
-    parsed_table: dict[str, Any] | None = None
-    table_html = ""
     for attempt_number in range(1, max_attempts + 1):
         attempt_started = time.perf_counter()
         request_started_epoch = int(time.time() * 1000) / 1000
@@ -558,9 +556,6 @@ def process_task(
                     f"Chandra generation may be truncated: {finish_reason}"
                 )
             parsed_markdown = str(parse_markdown(final_text) or "").strip()
-            if is_table_recovery:
-                parsed_table = parse_chandra_table_html(final_text)
-                table_html = extract_single_table_html(final_text)
             layout_blocks = parse_layout_blocks(final_text, image_dimensions)
             equations = extract_equations(
                 final_text,
@@ -635,6 +630,21 @@ def process_task(
         attempts[-1].get("retryable", False)
         or attempts[-1].get("status") == "repetition"
     )
+    inference_status = status
+    inference_ok = inference_status == "success"
+    table_fields: dict[str, Any] = {}
+    failure_detail = None
+    if is_table_recovery and status == "success":
+        # Parsing is deterministic, so a rejected output is never re-requested.
+        table_fields = table_recovery_result_fields(final_text)
+        table_parse = table_fields["table_parse"]
+        if table_parse["status"] not in PARSED_TABLE_STATUSES:
+            status = "failed"
+            retryable = False
+            failure_detail = (
+                f"TableRecoveryParseError: {table_parse['status']}: "
+                f"{table_parse['error']}"
+            )
     result = {
         "schema_version": (
             TABLE_RECOVERY_RESULT_SCHEMA_VERSION
@@ -660,16 +670,16 @@ def process_task(
             **image_dimensions,
         },
         "raw_html": final_text,
-        "parsed_markdown": parsed_markdown if status == "success" else "",
-        "layout_blocks": layout_blocks if status == "success" else [],
-        "equations": equations if status == "success" else [],
+        "parsed_markdown": parsed_markdown if inference_ok else "",
+        "layout_blocks": layout_blocks if inference_ok else [],
+        "equations": equations if inference_ok else [],
         "output_validation": {
-            "nonempty": bool(parsed_markdown) and status == "success",
-            "nonrepetitive": status == "success",
-            "nontruncated": status == "success",
+            "nonempty": bool(parsed_markdown) and inference_ok,
+            "nonrepetitive": inference_ok,
+            "nontruncated": inference_ok,
             "form_structure_detected": (
                 form_structure_detected(parsed_markdown)
-                if status == "success"
+                if inference_ok
                 else False
             ),
             "formula_hint_count": len(task["formula_region_hints"]),
@@ -680,13 +690,13 @@ def process_task(
             "equation_count": len([
                 equation for equation in equations
                 if str(equation.get("latex") or "").strip()
-            ]) if status == "success" else 0,
+            ]) if inference_ok else 0,
             "formula_regions_satisfied": (
                 not task["formula_region_hints"] or any(
                     str(equation.get("latex") or "").strip()
                     for equation in equations
                 )
-            ) if status == "success" else False,
+            ) if inference_ok else False,
             "formula_capture_status": (
                 "not_expected"
                 if not (
@@ -699,7 +709,7 @@ def process_task(
                     for equation in equations
                 )
                 else "not_detected"
-            ) if status == "success" else "processing_failed",
+            ) if inference_ok else "processing_failed",
         },
         "output_quality": "partial" if output_warnings else "complete",
         "output_warnings": output_warnings,
@@ -718,11 +728,23 @@ def process_task(
         "runtime_seconds": round(time.perf_counter() - started, 4),
     }
     if is_table_recovery:
+        parsed_ok = status == "success"
         result.update({
             "task_type": "chandra_table_recovery",
             "source_identity": task["source_identity"],
-            "table": parsed_table if status == "success" else None,
-            "table_html": table_html if status == "success" else "",
+            "inference_status": inference_status,
+            "failure_stage": (
+                None if parsed_ok
+                else "parser" if inference_status == "success"
+                else "inference"
+            ),
+            "failure_detail": failure_detail,
+            "table_parse": table_fields.get("table_parse"),
+            "table": table_fields.get("table") if parsed_ok else None,
+            "table_html": table_fields.get("table_html", "") if parsed_ok else "",
+            "table_blocks": table_fields.get("table_blocks", []) if parsed_ok else [],
+            "context_blocks": table_fields.get("context_blocks", []),
+            "other_blocks": table_fields.get("other_blocks", []),
             "crop": task["crop"],
             "evidence_file": task["evidence_file"],
             "benchmark_only": task["benchmark_only"],
