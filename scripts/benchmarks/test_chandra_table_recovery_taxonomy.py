@@ -125,7 +125,10 @@ class DecisionMetricTests(unittest.TestCase):
         confirmed = {
             item["case_id"][-12:] for item in labels.values() if item["source"] == "human"
         }
-        self.assertEqual(confirmed, {"a6a3f7238214", "deb4dbe7b066", "0a712a690610"})
+        self.assertEqual(confirmed, {
+            "a6a3f7238214", "deb4dbe7b066", "0a712a690610",
+            "ce58d8739917", "7fddc698b6be", "b79aeebac94b", "e7c660e88df1",
+        })
         self.assertNotIn(None, {item["expected_recommendation"] for item in labels.values()})
 
     def test_good_raw_output_broken_downstream_is_not_a_model_failure(self) -> None:
