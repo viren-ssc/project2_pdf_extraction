@@ -58,11 +58,16 @@ def source_pdf_for_run(run: Path, manifest: dict[str, Any]) -> Path:
 
 
 def discover_run_manifests(source_root: Path) -> list[Path]:
-    """Return only the immediate sample runs from the approved benchmark."""
+    """Return finalized immediate sample runs from the approved benchmark."""
 
-    # The Stage 3 output root also contains smoke and experiment runs. The
-    # approved 103-table corpus was built only from its immediate sample_* runs.
-    return sorted(source_root.glob("sample_*/routing_manifest.json"))
+    # The root also contains smoke runs and incomplete sample attempts. Stage 4
+    # evaluated only finalized sample runs, which form the 103-table corpus.
+    manifests = sorted(source_root.glob("sample_*/routing_manifest.json"))
+    return [
+        manifest
+        for manifest in manifests
+        if (manifest.parent / "canonical_document.json").is_file()
+    ]
 
 
 def inventory(source_root: Path) -> list[dict[str, Any]]:
