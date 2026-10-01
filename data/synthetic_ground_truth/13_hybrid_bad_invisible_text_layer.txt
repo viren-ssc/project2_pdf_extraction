@@ -1,8 +1,0 @@
-=== PAGE 1 ===
-Bridge Inspection Notice
-Visible notice
-The bridge inspection is scheduled for October 6, 2026, from 08:00 to 16:30.
-Detour
-Traffic will use Route 17 via Cedar Junction. Emergency vehicles will retain controlled access.
-Reference
-Notice number: BR-2026-104. Contact: infrastructure@example.gc.ca.

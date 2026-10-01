@@ -363,37 +363,8 @@ Native-text threshold: 20 characters
 
 ### 5.3 Parallel SLURM test
 
-The hybrid workflow used one array task per PDF.
-
-Small test:
-
-```bash
-mkdir -p logs/tesseract
-chmod +x experiments/tesseract-hybrid/slurm/run_tesseract_array.sh
-
-sbatch \
-  --array=0-1%2 \
-  experiments/tesseract-hybrid/slurm/run_tesseract_array.sh \
-  eng+fra \
-  300 \
-  2
-```
-
-Complete list:
-
-```bash
-cd ~/canai_projects/project2_pdf_extraction
-
-PDF_LIST="experiments/tesseract-hybrid/scripts/hybrid_pdf_list.txt"
-NUM_PDFS=$(wc -l < "$PDF_LIST")
-LAST_INDEX=$((NUM_PDFS - 1))
-
-sbatch \
-  --array=0-${LAST_INDEX}%5 \
-  experiments/tesseract-hybrid/slurm/run_tesseract_array.sh \
-  eng+fra \
-  300
-```
+The hybrid workflow used one array task per PDF. Its scripts were removed from
+the working tree and remain available through Git history.
 
 ### 5.4 Result
 
@@ -1157,10 +1128,6 @@ project2_pdf_extraction/
 │       ├── pdf_list.txt
 │       ├── recovered_pdf_list.txt
 │       └── valid_pdf_list.txt
-├── samples/
-│   └── warc_pdf_samples/
-│       ├── all/
-│       └── recovered_from_zip/
 ├── scripts/
 │   ├── evaluation/
 │   ├── warc-extraction/
@@ -1171,8 +1138,6 @@ project2_pdf_extraction/
 │               ├── pipeline.py
 │               ├── README.md
 │               └── validate_pdf_manifest.py
-├── experiments/
-│   └── tesseract-hybrid/
 ├── slurm/
 │   ├── final/
 │   │   ├── run_final_cpu.sh

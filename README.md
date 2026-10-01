@@ -38,12 +38,12 @@ Picture crops are produced by Docling rather than by custom bounding-box code. W
 
 - `scripts/text-extraction/document-routing/final/`: active consolidated pipeline and PDF-manifest validator.
 - `scripts/text-extraction/document-routing/unified/`: earlier multi-script MVP retained for evaluation and history.
-- `experiments/tesseract-hybrid/`: earlier PyMuPDF/Tesseract baseline retained for comparison.
 - `scripts/evaluation/`: standard-library evaluator and ten-document controlled manifest.
 - `scripts/warc-extraction/`: WARC scanning, PDF extraction, deduplication, and sample categorization.
 - `slurm/`: single-PDF, array, benchmark, evaluation, and model-download jobs for the SSC cluster.
-- `data/`: synthetic PDFs, UTF-8 truth text, routing fixtures, expected structured content, and WARC manifests.
-- `samples/warc_pdf_samples/`: curated real archive samples grouped by document characteristic.
+- `data/`: routing evaluation PDFs and expected structured content, Docling fixtures, evaluation manifests, and WARC pilot lists.
+
+Earlier experiment results, the PyMuPDF/Tesseract hybrid baseline, synthetic PDFs, and curated WARC samples were removed from the working tree and remain available through Git history.
 
 The root README is the project entry point. The README under `final/` contains
 the detailed experiment record and cluster operating instructions. READMEs in
@@ -148,7 +148,7 @@ Preserve three distinct text representations when adding cleanup: exact `raw_ext
 Useful lightweight checks are:
 
 ```bash
-python -m compileall scripts experiments/tesseract-hybrid/scripts
+python -m compileall scripts
 python scripts/text-extraction/document-routing/final/validate_pdf_manifest.py --help
 ```
 

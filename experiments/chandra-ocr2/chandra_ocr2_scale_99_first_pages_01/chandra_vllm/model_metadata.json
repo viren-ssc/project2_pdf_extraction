@@ -1,7 +1,0 @@
-{
-  "model_id": "datalab-to/chandra-ocr-2",
-  "requested_revision": "af93b47dba1b47b6640c86ccf487ed2260ab9a09",
-  "checkpoint_revision": "af93b47dba1b47b6640c86ccf487ed2260ab9a09",
-  "model_path": "/gpfs/fs7/ssc/ssc_dsai/.cache/huggingface/hub/models--datalab-to--chandra-ocr-2/snapshots/af93b47dba1b47b6640c86ccf487ed2260ab9a09",
-  "prepared_at": "2026-08-27T14:08:28.424651+00:00"
-}
