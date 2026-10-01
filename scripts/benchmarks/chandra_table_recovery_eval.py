@@ -721,9 +721,8 @@ def render_table_html(table: dict[str, Any] | None) -> str:
 
 
 def render_candidate(value: dict[str, Any] | list[dict[str, Any]] | None) -> str:
-    if isinstance(value, list):
-        return "".join(f"<p class=part>Table {index}</p>{render_table_html(part)}" for index, part in enumerate(value, 1))
-    return render_table_html(value)
+    parts = value if isinstance(value, list) else [value]
+    return "".join(f"<p class=part>Table {index}</p>{render_table_html(part)}" for index, part in enumerate(parts, 1))
 
 
 BLIND_STYLE = (
@@ -778,18 +777,32 @@ def review_bundle(args: argparse.Namespace) -> None:
     ordered = sorted(cases, key=lambda case: blind_assignment(key, case["task"]["source_identity"]["identity_sha256"])["token"])
     output = eval_root / "review" / "blind"
     output.mkdir(parents=True, exist_ok=True)
-    for start in range(0, len(ordered), args.batch_size):
+    reviewable, skipped = [], []
+    for case in ordered:
+        replayed = replay_candidates(case)
+        if replayed["chandra_view"] is None:
+            # A missing candidate would reveal which side is Chandra, so it is not blind-reviewable.
+            inference = replayed["replay"]["inference"]["inference_status"]
+            parse = (replayed["replay"]["replayed"]["table_parse"] or {}).get("status")
+            skipped.append({
+                "identity_sha256": case["task"]["source_identity"]["identity_sha256"],
+                "set": case.get("set"),
+                "reason": f"inference:{inference}" if inference != "success" else f"parser:{parse}",
+            })
+            continue
+        reviewable.append((case, replayed))
+    for start in range(0, len(reviewable), args.batch_size):
         batch = f"batch-{start // args.batch_size + 1:02d}"
         sections = []
-        for case in ordered[start:start + args.batch_size]:
+        for case, replayed in reviewable[start:start + args.batch_size]:
             identity = case["task"]["source_identity"]["identity_sha256"]
             assignment = blind_assignment(key, identity)
-            replayed = replay_candidates(case)
             views = {"original": replayed["replay"]["original"], "chandra": replayed["chandra_view"]}
             candidate_hash = hashlib.sha256(json.dumps(views["chandra"], sort_keys=True, default=str).encode()).hexdigest()
             mapping[assignment["token"]] = {
                 "identity_sha256": identity, "set": case.get("set"), "A": assignment["A"],
                 "B": assignment["B"], "candidate_sha256": candidate_hash, "batch": batch,
+                "multi_table": isinstance(views["chandra"], list),
             }
             sections.append(render_blind_case(
                 assignment["token"], Path(case["task"]["image"]).read_bytes(),
@@ -804,7 +817,8 @@ def review_bundle(args: argparse.Namespace) -> None:
         )
     write_json(mapping_path, mapping)
     os.chmod(mapping_path, 0o600)
-    print(f"Wrote {len(ordered)} blinded cases to {output}")
+    write_json(eval_root / "review" / "not_reviewable.json", {"cases": skipped})
+    print(f"Wrote {len(reviewable)} blinded cases to {output}; {len(skipped)} not reviewable")
 
 
 def load_labels() -> dict[str, Any]:

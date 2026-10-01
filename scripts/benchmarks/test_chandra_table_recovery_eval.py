@@ -266,6 +266,44 @@ class BlindReviewTests(unittest.TestCase):
         self.assertIn("candidate a", markup)
         self.assertEqual(EVAL.render_table_html(table("x")).count("<td"), 1)
 
+    def test_single_and_multi_table_candidates_use_identical_part_labels(self) -> None:
+        single = EVAL.render_candidate(table("x"))
+        multi = EVAL.render_candidate([table("x"), table("y")])
+        self.assertIn("<p class=part>Table 1</p>", single)
+        self.assertTrue(multi.startswith(single))
+
+    def test_cases_without_a_candidate_are_not_blind_reviewed(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        image = root / "crop.png"
+        image.write_bytes(b"png")
+
+        def case(identity: str) -> dict:
+            return {"set": "weak", "task": {"image": str(image), "source_identity": {"identity_sha256": identity}}}
+
+        (root / "cases.json").write_text(json.dumps({"cases": [case("good"), case("bad")]}))
+
+        def replay(item: dict) -> dict:
+            good = item["task"]["source_identity"]["identity_sha256"] == "good"
+            return {
+                "replay": {
+                    "original": table("orig"),
+                    "inference": {"inference_status": "success"},
+                    "replayed": {"table_parse": {"status": "single_table" if good else "no_table_output"}},
+                },
+                "chandra_view": table("cand") if good else None,
+            }
+
+        with mock.patch.object(EVAL, "replay_candidates", side_effect=replay):
+            EVAL.review_bundle(mock.Mock(eval_root=root, batch_size=25))
+        pages = "".join(page.read_text() for page in (root / "review" / "blind").glob("*.html"))
+        self.assertNotIn("[no table produced]", pages)
+        self.assertEqual(pages.count("<section data-token"), 1)
+        mapping = json.loads((root / "private" / "blinding_map.json").read_text())
+        self.assertEqual([entry["identity_sha256"] for entry in mapping.values()], ["good"])
+        skipped = json.loads((root / "review" / "not_reviewable.json").read_text())["cases"]
+        self.assertEqual(skipped, [{"identity_sha256": "bad", "set": "weak", "reason": "parser:no_table_output"}])
+
     def test_import_maps_blind_choice_to_source(self) -> None:
         mapping = {"tok": {"identity_sha256": "id1", "set": "weak", "A": "chandra", "B": "original", "candidate_sha256": "h"}}
         labels = {"labels": {}}
