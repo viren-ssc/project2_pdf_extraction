@@ -629,7 +629,7 @@ def _document_index(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return indexed
 
 
-def build_canonical_tables(
+def _build_tables(
     document: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Normalize useful Docling table fields into the canonical schema."""
@@ -1195,7 +1195,7 @@ def build_canonical_document(
 ) -> dict[str, Any]:
     """Combine finalized artifacts without changing or normalizing content."""
 
-    tables, table_references = build_canonical_tables(docling_document)
+    tables, table_references = _build_tables(docling_document)
     assets, picture_references = _build_assets(asset_manifest, document_result)
     elements, reference_warnings = _build_elements(
         docling_document, table_references, picture_references

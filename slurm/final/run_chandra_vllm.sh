@@ -74,8 +74,7 @@ nvidia-smi
     --dtype bfloat16 \
     --gpu-memory-utilization 0.85 \
     --max-model-len 18000 \
-    --max-num-seqs "${MAX_NUM_SEQS:-1}" \
-    --max-num-batched-tokens "${MAX_NUM_BATCHED_TOKENS:-4096}" \
+    --max-num-seqs "${MAX_NUM_SEQS:-4}" \
     --enable-prefix-caching \
     --limit-mm-per-prompt '{"image": 1, "video": 0}' \
     --mm-processor-kwargs '{"min_pixels": 3136, "max_pixels": 6291456}' \

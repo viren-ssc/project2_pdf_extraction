@@ -262,6 +262,15 @@ assert pipeline.load_config
         self.assertIn('"SLURM_JOB_ID"', service)
         self.assertNotIn("PORTS =", (FINAL / "service_session.py").read_text())
 
+    def test_persistent_service_uses_pinned_offline_model_snapshot(self) -> None:
+        service = (ROOT / "slurm/final/run_chandra_vllm.sh").read_text()
+        self.assertIn("af93b47dba1b47b6640c86ccf487ed2260ab9a09", service)
+        self.assertIn('--model "$MODEL_PATH"', service)
+        self.assertIn('--served-model-name "$MODEL_ID"', service)
+        self.assertIn("VLLM_USE_FLASHINFER_SAMPLER=0", service)
+        self.assertIn("VLLM_CACHE_ROOT", service)
+        self.assertIn('--max-num-seqs "${MAX_NUM_SEQS:-4}"', service)
+
     def test_service_uses_bounded_proven_vllm_launch_settings(self) -> None:
         service = (
             ROOT / "slurm/scale-experiment/run_chandra_service.sh"

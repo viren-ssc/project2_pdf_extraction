@@ -36,7 +36,6 @@ SUPPORTED_QUEUE_SCHEMA_VERSIONS = {"1.1", "1.2", QUEUE_SCHEMA_VERSION}
 MODEL_KINDS = ("chandra", "granite")
 DEFAULT_TASK_MODELS = {
     "chandra_ocr": "datalab-to/chandra-ocr-2",
-    "chandra_table_recovery": "datalab-to/chandra-ocr-2",
     "chart": "ibm-granite/granite-vision-4.1-4b",
     "photograph": "ibm-granite/granite-vision-4.1-4b",
     "map": "ibm-granite/granite-vision-4.1-4b",
@@ -125,7 +124,7 @@ def chandra_failure_from_metadata(metadata: dict[str, Any]) -> TaskProcessingErr
     """Preserve a Chandra worker's failure detail and retry decision."""
 
     attempts = metadata.get("attempts") or []
-    detail = metadata.get("failure_detail") or (
+    detail = (
         attempts[-1].get("error")
         if attempts
         else "Chandra OCR task failed without attempt metadata"
@@ -148,7 +147,7 @@ def chandra_failure_from_metadata(metadata: dict[str, Any]) -> TaskProcessingErr
 def model_kind_for_task_type(task_type: str) -> str:
     """Return the sole model family allowed to process one task type."""
 
-    if task_type in {"chandra_ocr", "chandra_table_recovery"}:
+    if task_type == "chandra_ocr":
         return "chandra"
     if task_type in {"chart", "photograph", "map"}:
         return "granite"
@@ -778,27 +777,9 @@ class GpuTaskQueue:
                         f"Task count exceeds {MAX_TASKS_PER_DOCUMENT}: {run_folder}"
                     )
                 try:
-                    raw_task = json.loads(line)
-                    if raw_task.get("task_type") == "chandra_table_recovery":
-                        recovery_path = routing_path.with_name("table_recovery.py")
-                        recovery_spec = importlib.util.spec_from_file_location(
-                            "final_table_recovery", recovery_path
-                        )
-                        if recovery_spec is None or recovery_spec.loader is None:
-                            raise ImportError(
-                                f"Cannot load table recovery module: {recovery_path}"
-                            )
-                        recovery_module = importlib.util.module_from_spec(
-                            recovery_spec
-                        )
-                        recovery_spec.loader.exec_module(recovery_module)
-                        task = recovery_module.validate_task(
-                            raw_task, {run_folder}
-                        )
-                    else:
-                        task = routing_module.validate_chandra_task(
-                            raw_task, {run_folder}
-                        )
+                    task = routing_module.validate_chandra_task(
+                        json.loads(line), {run_folder}
+                    )
                 except Exception as error:
                     raise ValueError(
                         f"Invalid Chandra task at {chandra_file}:{line_number}: {error}"
@@ -2029,9 +2010,7 @@ class GpuTaskQueue:
                 "task_id": task_id,
                 "task_type": task_type,
                 "model_kind": model_kind or (
-                    "chandra"
-                    if task_type in {"chandra_ocr", "chandra_table_recovery"}
-                    else "granite"
+                    "chandra" if task_type == "chandra_ocr" else "granite"
                 ),
                 "model_id": model_id or "unrecorded",
                 **worker,
@@ -2406,7 +2385,7 @@ class GpuTaskQueue:
     ) -> bool:
         """Validate the files finalization requires for a successful result."""
 
-        if task.get("task_type") in {"chandra_ocr", "chandra_table_recovery"}:
+        if task.get("task_type") == "chandra_ocr":
             result_path = output_folder / "result.json"
             if not result_path.is_file():
                 return False
@@ -2414,15 +2393,6 @@ class GpuTaskQueue:
                 result = read_json_object(result_path)
             except (json.JSONDecodeError, ValueError):
                 return False
-            if task.get("task_type") == "chandra_table_recovery":
-                return bool(
-                    result.get("status") == "success"
-                    and (
-                        isinstance(result.get("table"), dict)
-                        or bool(result.get("table_blocks"))
-                    )
-                    and (output_folder / "table.html").is_file()
-                )
             return bool(
                 result.get("status") == "success"
                 and str(result.get("parsed_markdown") or "").strip()
@@ -2504,9 +2474,7 @@ class GpuTaskQueue:
         }
         failure_filename = (
             "result.json"
-            if task.get("task_type") in {
-                "chandra_ocr", "chandra_table_recovery"
-            }
+            if task.get("task_type") == "chandra_ocr"
             else "granite_metadata.json"
         )
         write_json_atomically(temporary / failure_filename, metadata)
@@ -3413,7 +3381,7 @@ def allowed_task_types_for_model(model_kind: str) -> set[str]:
     """Return the task types exclusively owned by one vision model."""
 
     if model_kind == "chandra":
-        return {"chandra_ocr", "chandra_table_recovery"}
+        return {"chandra_ocr"}
     if model_kind == "granite":
         return {"chart", "photograph", "map"}
     raise ValueError(f"Unsupported model kind: {model_kind}")
@@ -3629,9 +3597,7 @@ def worker_process(args: argparse.Namespace) -> int:
                     source_run = Path(
                         str(task["source_run_folder"])
                     ).resolve(strict=True)
-                    if model_kind == "chandra" and task.get("task_type") in {
-                        "chandra_ocr", "chandra_table_recovery"
-                    }:
+                    if model_kind == "chandra" and task.get("task_type") == "chandra_ocr":
                         if not model_endpoint:
                             raise ValueError(
                                 "Chandra queue workers require --model-endpoint"
@@ -3670,16 +3636,10 @@ def worker_process(args: argparse.Namespace) -> int:
                             temporary_output / "raw.html",
                             str(metadata.get("raw_html") or ""),
                         )
-                        if task.get("task_type") == "chandra_table_recovery":
-                            pipeline.write_text_secure(
-                                temporary_output / "table.html",
-                                str(metadata.get("table_html") or ""),
-                            )
-                        else:
-                            pipeline.write_text_secure(
-                                temporary_output / "page.md",
-                                str(metadata.get("parsed_markdown") or ""),
-                            )
+                        pipeline.write_text_secure(
+                            temporary_output / "page.md",
+                            str(metadata.get("parsed_markdown") or ""),
+                        )
                     else:
                         if model_kind != "granite":
                             raise ValueError(
@@ -4034,10 +3994,7 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--summary-line", action="store_true")
     status.add_argument(
         "--nonterminal-task-type",
-        choices=(
-            "chart", "photograph", "chandra_ocr",
-            "chandra_table_recovery",
-        ),
+        choices=("chart", "photograph", "chandra_ocr"),
     )
 
     stop = subparsers.add_parser("stop")
@@ -4050,10 +4007,7 @@ def build_parser() -> argparse.ArgumentParser:
     fail_open.add_argument(
         "--task-type",
         action="append",
-        choices=(
-            "chart", "photograph", "chandra_ocr",
-            "chandra_table_recovery",
-        ),
+        choices=("chart", "photograph", "chandra_ocr"),
     )
 
     worker = subparsers.add_parser("worker")

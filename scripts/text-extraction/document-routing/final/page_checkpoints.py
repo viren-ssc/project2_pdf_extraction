@@ -583,19 +583,11 @@ def merge_page_generations(
             generation,
             output_folder,
         ))
-        generation_chandra_tasks = rewrite_paths(
+        chandra_tasks.extend(rewrite_paths(
             jsonl_objects(generation / "chandra_tasks.jsonl"),
             generation,
             output_folder,
-        )
-        table_offset = sum(
-            len(document.get("tables", []))
-            for _page_number, document in page_documents
-        )
-        from table_recovery import rebase_task_identity
-        for task in generation_chandra_tasks:
-            rebase_task_identity(task, table_offset)
-        chandra_tasks.extend(generation_chandra_tasks)
+        ))
         picture_tasks.extend(rewrite_paths(
             jsonl_objects(generation / "picture_tasks.jsonl"),
             generation,
@@ -644,9 +636,7 @@ def merge_page_generations(
         "chandra_selected_page_count": sum(
             bool(item.get("selected")) for item in routing
         ),
-        "chandra_task_count": sum(
-            task.get("task_type") == "chandra_ocr" for task in chandra_tasks
-        ),
+        "chandra_task_count": len(chandra_tasks),
         "pages": pages,
         "document_language": document_language,
         "source_pdf_copy": "source.pdf",
@@ -661,17 +651,6 @@ def merge_page_generations(
             ),
         },
     }
-    if any(
-        task.get("task_type") == "chandra_table_recovery"
-        for task in chandra_tasks
-    ):
-        merged_manifest.update({
-            "table_recovery_mode": "shadow",
-            "table_recovery_task_count": sum(
-                task.get("task_type") == "chandra_table_recovery"
-                for task in chandra_tasks
-            ),
-        })
     write_json_atomic(output_folder / "routing_manifest.json", merged_manifest)
     merged_markdown = "\n".join(markdown).strip() + "\n"
     write_text_atomic(output_folder / "document_pages.md", merged_markdown)

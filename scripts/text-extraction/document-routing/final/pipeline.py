@@ -1398,20 +1398,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Calculate selective Chandra routing or also publish its tasks.",
     )
     extract_parser.add_argument(
-        "--table-recovery-mode",
-        choices=("off", "shadow"),
-        default="off",
-        help="Generate review-only Chandra tasks for uncertain and poor tables.",
-    )
-    extract_parser.add_argument(
-        "--table-recovery-crop-strategy",
-        choices=("tight", "expanded", "full_page"),
-        default="expanded",
-    )
-    extract_parser.add_argument(
-        "--table-recovery-margin-points", type=float, default=12.0,
-    )
-    extract_parser.add_argument(
         "--force-chandra-pages",
         type=int,
         nargs="*",
@@ -2423,9 +2409,6 @@ def run_docling_extraction(
     docling_timeout_seconds: int = 600,
     page_range: tuple[int, int] | None = None,
     converter: Any | None = None,
-    table_recovery_mode: str = "off",
-    table_recovery_crop_strategy: str = "expanded",
-    table_recovery_margin_points: float = 12.0,
 ) -> None:
     """Run Docling, save extracted assets, and create the routing manifest."""
 
@@ -2489,8 +2472,7 @@ def run_docling_extraction(
 
     document_markdown = document.export_to_markdown()
     write_text_secure(output_folder / "document.md", document_markdown)
-    serialized_document = document.export_to_dict()
-    write_json(output_folder / "document.json", serialized_document)
+    write_json(output_folder / "document.json", document.export_to_dict())
 
     document_language_detection = detect_english_french_language(
         surrounding_language_text(document_markdown)
@@ -2577,24 +2559,6 @@ def run_docling_extraction(
                 "csv_file": str(csv_path),
                 "bounding_box": docling_item_bounding_box(table),
             }
-        )
-
-    table_recovery_tasks: list[dict[str, Any]] = []
-    if table_recovery_mode == "shadow":
-        from canonical_document import build_canonical_tables
-        from table_recovery import build_shadow_tasks
-
-        canonical_tables, _table_references = build_canonical_tables(
-            serialized_document
-        )
-        table_recovery_tasks = build_shadow_tasks(
-            canonical_tables,
-            pdf_path,
-            output_folder,
-            inspection,
-            languages,
-            strategy=table_recovery_crop_strategy,
-            margin_points=table_recovery_margin_points,
         )
 
     # Classify Docling pictures before creating crops. Explicitly excluded
@@ -2688,7 +2652,6 @@ def run_docling_extraction(
     pages: list[dict[str, Any]] = []
     routing_decisions: list[dict[str, Any]] = []
     chandra_tasks: list[dict[str, Any]] = []
-    chandra_tasks.extend(table_recovery_tasks)
     page_markdown_parts: list[str] = []
 
     if page_range is None:
@@ -3292,18 +3255,9 @@ def run_docling_extraction(
         "chandra_routing_policy_version": routing_policy["policy_version"],
         "routing_policy": routing_policy,
         "chandra_selected_page_count": sum(item["selected"] for item in routing_decisions),
-        "chandra_task_count": sum(
-            task.get("task_type") == "chandra_ocr" for task in chandra_tasks
-        ),
+        "chandra_task_count": len(chandra_tasks),
         "pages": pages,
     }
-    if table_recovery_mode == "shadow":
-        manifest.update({
-            "table_recovery_mode": "shadow",
-            "table_recovery_task_count": len(table_recovery_tasks),
-            "table_recovery_crop_strategy": table_recovery_crop_strategy,
-            "table_recovery_margin_points": table_recovery_margin_points,
-        })
     if (output_folder / "source.pdf").is_file():
         manifest["source_pdf_copy"] = "source.pdf"
 
@@ -3358,12 +3312,7 @@ def run_docling_extraction(
     )
     print(f"Chandra routing mode: {chandra_routing_mode}")
     print(f"Chandra pages selected: {sum(item['selected'] for item in routing_decisions)}")
-    print(
-        "Chandra page tasks queued: "
-        f"{sum(task.get('task_type') == 'chandra_ocr' for task in chandra_tasks)}"
-    )
-    if table_recovery_mode == "shadow":
-        print(f"Chandra table shadow tasks queued: {len(table_recovery_tasks)}")
+    print(f"Chandra tasks queued: {len(chandra_tasks)}")
 
 
 # ---------------------------------------------------------------------------
@@ -3783,9 +3732,6 @@ def run_extraction(args: argparse.Namespace) -> None:
             handwriting_pages=set(args.handwriting_pages),
             routing_policy_path=args.routing_policy,
             docling_timeout_seconds=args.docling_timeout_seconds,
-            table_recovery_mode=args.table_recovery_mode,
-            table_recovery_crop_strategy=args.table_recovery_crop_strategy,
-            table_recovery_margin_points=args.table_recovery_margin_points,
         )
     else:
         run_checkpointed_docling_extraction(
@@ -3813,14 +3759,6 @@ def run_checkpointed_docling_extraction(
     inspection_path: Path,
 ) -> None:
     """Reuse valid pages and commit new one-page Docling generations."""
-
-    table_recovery_mode = getattr(args, "table_recovery_mode", "off")
-    table_recovery_crop_strategy = getattr(
-        args, "table_recovery_crop_strategy", "expanded"
-    )
-    table_recovery_margin_points = getattr(
-        args, "table_recovery_margin_points", 12.0
-    )
 
     from importlib.metadata import PackageNotFoundError, version
 
@@ -3886,12 +3824,6 @@ def run_checkpointed_docling_extraction(
         "chandra_prompt_version": "chandra-packaged-ocr-layout-1",
         "project_commit": os.environ.get("PROJECT_COMMIT", "unknown"),
     }
-    if table_recovery_mode == "shadow":
-        configuration.update({
-            "table_recovery_mode": "shadow",
-            "table_recovery_crop_strategy": table_recovery_crop_strategy,
-            "table_recovery_margin_points": table_recovery_margin_points,
-        })
     store = PageCheckpointStore(
         root=args.page_checkpoint_root,
         source_pdf=pdf_path,
@@ -3929,13 +3861,6 @@ def run_checkpointed_docling_extraction(
                     docling_timeout_seconds=args.docling_timeout_seconds,
                     page_range=(selected_page, selected_page),
                     converter=converter,
-                    table_recovery_mode=table_recovery_mode,
-                    table_recovery_crop_strategy=(
-                        table_recovery_crop_strategy
-                    ),
-                    table_recovery_margin_points=(
-                        table_recovery_margin_points
-                    ),
                 )
 
             generation, record = store.commit_page(
@@ -7633,7 +7558,6 @@ def run_finalize(args: argparse.Namespace) -> None:
         copied_source_pdf if copied_source_pdf.is_file() else original_source_pdf
     )
     write_canonical_json = getattr(args, "write_canonical_json", False)
-    canonical_document = None
     try:
         canonical_document = build_canonical_document(
             source_pdf=source_pdf,
@@ -7659,56 +7583,6 @@ def run_finalize(args: argparse.Namespace) -> None:
             f"finalization will continue: {type(error).__name__}: {error}",
             file=sys.stderr,
         )
-
-    if (
-        canonical_document is not None
-        and manifest.get("table_recovery_mode") == "shadow"
-    ):
-        try:
-            from table_recovery import build_shadow_report
-
-            recovery_tasks = [
-                json.loads(line)
-                for line in (output_folder / "chandra_tasks.jsonl").read_text(
-                    encoding="utf-8"
-                ).splitlines()
-                if line.strip()
-                and json.loads(line).get("task_type")
-                == "chandra_table_recovery"
-            ]
-            recovery_report = build_shadow_report(
-                canonical_document.get("tables") or [], recovery_tasks
-            )
-            write_json(
-                output_folder / "table_recovery_shadow_report.json",
-                recovery_report,
-            )
-            summary["table_recovery"] = {
-                "mode": "shadow",
-                "tasks": len(recovery_tasks),
-                "results_available": sum(
-                    case["result_status"] == "success"
-                    for case in recovery_report["cases"]
-                ),
-                "recommended_chandra": sum(
-                    case["comparison"]["recommendation"] == "chandra"
-                    for case in recovery_report["cases"]
-                ),
-                "applied_replacements": 0,
-            }
-        except Exception as error:
-            summary["table_recovery"] = {
-                "mode": "shadow",
-                "tasks": int(manifest.get("table_recovery_task_count", 0)),
-                "report_status": "failed",
-                "report_error": f"{type(error).__name__}: {error}",
-                "applied_replacements": 0,
-            }
-            print(
-                "Warning: shadow table recovery reporting failed; canonical "
-                f"tables remain unchanged: {type(error).__name__}: {error}",
-                file=sys.stderr,
-            )
 
     write_json(output_folder / "run_summary.json", summary)
 

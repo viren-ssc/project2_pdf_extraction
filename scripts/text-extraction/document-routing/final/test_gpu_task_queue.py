@@ -116,8 +116,7 @@ class GpuTaskQueueTests(unittest.TestCase):
 
     def test_model_workers_have_exclusive_task_ownership(self) -> None:
         self.assertEqual(
-            QUEUE.allowed_task_types_for_model("chandra"),
-            {"chandra_ocr", "chandra_table_recovery"},
+            QUEUE.allowed_task_types_for_model("chandra"), {"chandra_ocr"}
         )
         self.assertEqual(
             QUEUE.allowed_task_types_for_model("granite"),
@@ -208,30 +207,6 @@ class GpuTaskQueueTests(unittest.TestCase):
         self.assertTrue(QUEUE.failure_is_retryable(transient))
         self.assertFalse(QUEUE.failure_is_retryable(deterministic))
         self.assertIn("temporary connection failure", str(transient))
-
-    def test_table_recovery_parse_failure_is_final_with_detail(self) -> None:
-        error = QUEUE.chandra_failure_from_metadata({
-            "retryable": False,
-            "failure_detail": "TableRecoveryParseError: no_table_output: no_table_output",
-            "attempts": [{"status": "success"}],
-        })
-        self.assertFalse(QUEUE.failure_is_retryable(error))
-        self.assertIn("no_table_output", str(error))
-
-    def test_multi_table_recovery_result_is_successful(self) -> None:
-        root = Path(__file__).parent / f".queue-table-test-{uuid.uuid4().hex}"
-        root.mkdir()
-        try:
-            (root / "table.html").write_text("<table></table>", encoding="utf-8")
-            task = {"task_type": "chandra_table_recovery"}
-            result = {"status": "success", "table": None, "table_blocks": [{"table": {}}]}
-            (root / "result.json").write_text(json.dumps(result), encoding="utf-8")
-            self.assertTrue(QUEUE.GpuTaskQueue.result_is_successful(root, task))
-            result["table_blocks"] = []
-            (root / "result.json").write_text(json.dumps(result), encoding="utf-8")
-            self.assertFalse(QUEUE.GpuTaskQueue.result_is_successful(root, task))
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
 
     def make_queue(
         self,

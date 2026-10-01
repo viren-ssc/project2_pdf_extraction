@@ -122,9 +122,6 @@ EXTRACT_COMMAND=(
     --inspection-json "$OUTPUT_FOLDER/pymupdf_inspection.json"
     --languages eng fra
     --chandra-routing-mode "${CHANDRA_ROUTING_MODE:-enabled}"
-    --table-recovery-mode "${TABLE_RECOVERY_MODE:-off}"
-    --table-recovery-crop-strategy "${TABLE_RECOVERY_CROP_STRATEGY:-expanded}"
-    --table-recovery-margin-points "${TABLE_RECOVERY_MARGIN_POINTS:-12}"
     --docling-timeout-seconds "${DOCLING_TIMEOUT_SECONDS:-600}"
 )
 

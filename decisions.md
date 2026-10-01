@@ -36,20 +36,19 @@ Tradeoff: Source-text coverage, semantic or gibberish scoring, and multi-page
 table reconstruction remain deferred until independent evidence or explicit
 reconstruction support is available.
 
-## Stage 5 shadow Chandra table recovery
+## Chandra table recovery (removed)
 
-Decision: Evaluate Chandra's packaged `ocr_layout` HTML as a shadow-only table
-candidate for CanonicalTables rated uncertain or poor. The mode is off by
-default and cannot replace canonical cells, serializers, or training text.
+Decision: Docling/TableFormer remains the only table extractor. Tables rated
+uncertain or poor keep their original CanonicalTable and Stage 4 quality
+metadata; no model is invoked to replace them.
 
-Reason: The preceding Granite experiment processed all 11 difficult tables but
-produced only one structurally accepted candidate. Human review found that
-candidate was a false accept: it invented a fifth column, damaged the
-full-width `Respiratory Infections` section, shifted values, and added an empty
-row. Structural quality alone was therefore not a safe replacement gate.
+Reason: Chandra table recovery was evaluated on a diverse 120-case blinded
+benchmark. Chandra often produced useful table improvements, but automated
+recovery selection did not generalize safely (0 true accepts and 1
+human-confirmed false accept on 93 reviewed cases), and inference was too
+expensive for the production-scale objective.
 
-Tradeoff: Chandra candidates require exact occurrence identity plus independent
-native-word and Tesseract evidence. The conservative comparator recommends the
-original on ties, missing or uncertain evidence, model or parser failures, and
-every listed structural regression. Approval still requires the 23-case HPC
-benchmark and zero human-confirmed false accepted replacements.
+Tradeoff: Automatic Chandra table recovery was removed from the production
+pipeline. Quality metadata lets data preparation include, exclude, down-weight,
+or selectively reprocess uncertain and poor tables. The historical
+implementation and evaluation tooling are available through Git history.
