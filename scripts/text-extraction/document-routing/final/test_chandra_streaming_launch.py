@@ -518,13 +518,6 @@ assert pipeline.load_config
         self.assertLess(abort_block.index("recover_initial_submissions"), abort_block.index("cancel_phase_jobs"))
 
     def test_picture_contracts_and_ocr_budget(self) -> None:
-        csv_prompt, summary_prompt = PIPELINE.chandra_picture_prompts("chart", "fr")
-        photo_prompt = PIPELINE.chandra_picture_prompts("photograph", "en")[0]
-        self.assertEqual(csv_prompt["max_tokens"], 4096)
-        self.assertEqual(summary_prompt["max_tokens"], 300)
-        self.assertEqual(photo_prompt["max_tokens"], 1024)
-        self.assertNotEqual(csv_prompt["max_tokens"], 300)
-        self.assertIn("nonempty CSV header", csv_prompt["system"])
         PIPELINE.validate_chart_csv("label,value\nA,1\nB,\n")
         PIPELINE.validate_chart_csv(",2025,2026\nSeries A,1,2\n")
         repaired = PIPELINE.validate_chart_csv(

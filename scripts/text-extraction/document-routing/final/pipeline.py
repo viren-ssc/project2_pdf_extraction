@@ -1089,63 +1089,6 @@ def map_prompt(language: str) -> dict[str, Any]:
     }
 
 
-def chandra_picture_prompts(
-    task_type: str, language: str
-) -> tuple[dict[str, Any], ...]:
-    """Return versioned Chandra prompts without changing Granite behavior."""
-
-    output_language = (
-        "French"
-        if language == "fr"
-        else "English"
-        if language == "en"
-        else "the visible source language; do not assume English"
-    )
-    if task_type == "chart":
-        return (
-            {
-                "system": (
-                    "Extract only visible chart evidence. Preserve exact labels, "
-                    "series, categories, units, and values. Use an empty cell when "
-                    "a value is unreadable. Do not translate or invent values. "
-                    "The first row must be a nonempty CSV header with at least "
-                    "two columns. Return plain RFC 4180 CSV without commentary, "
-                    "Markdown fences, HTML, or a title outside the CSV."
-                ),
-                "user": (
-                    "Extract the visible chart data as CSV. Begin with the "
-                    "nonempty header row and return CSV only."
-                ),
-                "max_tokens": 4096,
-                "prompt_version": "chandra-chart-csv-2",
-            },
-            {
-                "system": (
-                    f"Respond in {output_language} using only visible evidence. "
-                    "Give a concise factual interpretation. Preserve source labels "
-                    "and state uncertainty where necessary."
-                ),
-                "user": "Summarize the visible chart evidence.",
-                "max_tokens": 300,
-                "prompt_version": "chandra-chart-summary-1",
-            },
-        )
-    if task_type == "photograph":
-        return ({
-            "system": (
-                f"Respond in {output_language}. Describe only visible facts. "
-                "Preserve labels and proper names. Do not infer identity, event, "
-                "location, or intent. State uncertainty where necessary. Return "
-                "one to three complete plain-text sentences without Markdown, "
-                "HTML, lists, or preamble."
-            ),
-            "user": "Describe the photograph factually.",
-            "max_tokens": 1024,
-            "prompt_version": "chandra-photograph-2",
-        },)
-    raise ValueError(f"Unsupported Chandra picture task: {task_type}")
-
-
 def validate_chart_csv(csv_text: str) -> list[list[str]]:
     """Reject empty, malformed, or ragged chart CSV before publication."""
 
@@ -4212,20 +4155,6 @@ def isolated_task_results(
             yield task, None, error
 
 
-def granite_service_request(
-    endpoint: str,
-    model_id: str,
-    image_path: Path,
-    prompt: dict[str, Any],
-) -> str:
-    """Send one grounded Granite request to an OpenAI-compatible service."""
-
-    content, _ = granite_service_request_record(
-        endpoint, model_id, image_path, prompt
-    )
-    return content
-
-
 def granite_service_request_record(
     endpoint: str,
     model_id: str,
@@ -6842,24 +6771,6 @@ def reconcile_chandra_page_blocks(
         ],
     }
     return "\n".join(lines).strip(), metadata
-
-
-def page_requires_docling_preservation(page: dict[str, Any]) -> list[str]:
-    """Return authoritative structures that block whole-page OCR replacement."""
-
-    reasons: list[str] = []
-    if page.get("tables"):
-        reasons.append("docling_tables")
-    if any(
-        picture.get("granite_task_type")
-        for picture in page.get("pictures", [])
-    ):
-        reasons.append("granite_picture_placeholders")
-    if page.get("widgets"):
-        reasons.append("authoritative_pdf_widgets")
-    if page.get("form_candidate"):
-        reasons.append("docling_form_structure")
-    return reasons
 
 
 def run_finalize(args: argparse.Namespace) -> None:

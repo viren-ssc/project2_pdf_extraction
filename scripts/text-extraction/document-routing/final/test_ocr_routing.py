@@ -1284,23 +1284,6 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertIn("Formula: \\p{Latin} and notes", rendered)
         self.assertNotIn("Old OCR", rendered)
 
-    def test_selected_page_with_authoritative_structure_is_guarded(self) -> None:
-        reasons = PIPELINE.page_requires_docling_preservation({
-            "tables": [{"csv_file": "table.csv"}],
-            "pictures": [{"granite_task_type": "chart"}],
-            "widgets": [{"field_name": "Name"}],
-            "form_candidate": True,
-        })
-        self.assertEqual(
-            reasons,
-            [
-                "docling_tables",
-                "granite_picture_placeholders",
-                "authoritative_pdf_widgets",
-                "docling_form_structure",
-            ],
-        )
-
     def test_enabled_submission_waits_for_chandra_job(self) -> None:
         repository_root = SCRIPT_FOLDER.parents[3]
         submit_script = (
