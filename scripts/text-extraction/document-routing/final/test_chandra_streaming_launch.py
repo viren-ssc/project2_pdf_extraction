@@ -50,7 +50,7 @@ class ChandraStreamingLaunchTests(unittest.TestCase):
         cpu_worker = (
             ROOT / "slurm/scale-experiment/run_scale_cpu_array.sh"
         ).read_text()
-        pipeline = (FINAL / "pipeline.py").read_text(encoding="utf-8")
+        pipeline = (FINAL / "vision.py").read_text(encoding="utf-8")
         self.assertIn("umask 0077", cpu_worker)
         self.assertIn(
             "output_folder.mkdir(parents=True, exist_ok=True, mode=0o700)",

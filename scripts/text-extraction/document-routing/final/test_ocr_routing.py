@@ -18,6 +18,7 @@ if str(SCRIPT_FOLDER) not in sys.path:
 
 import ocr_routing as ROUTING  # noqa: E402
 import pipeline as PIPELINE  # noqa: E402
+import vision as VISION  # noqa: E402
 
 
 @contextmanager
@@ -526,7 +527,7 @@ class OcrRoutingTests(unittest.TestCase):
                 }
 
             with mock.patch.object(
-                PIPELINE,
+                VISION,
                 "granite_service_request_record",
                 side_effect=request,
             ):
@@ -597,7 +598,7 @@ class OcrRoutingTests(unittest.TestCase):
                 }
 
             with mock.patch.object(
-                PIPELINE,
+                VISION,
                 "granite_service_request_record",
                 side_effect=request,
             ):
@@ -655,7 +656,7 @@ class OcrRoutingTests(unittest.TestCase):
                 }
 
             with mock.patch.object(
-                PIPELINE,
+                VISION,
                 "granite_service_request_record",
                 side_effect=request,
             ):
@@ -709,7 +710,7 @@ class OcrRoutingTests(unittest.TestCase):
             )
 
             with mock.patch.object(
-                PIPELINE,
+                VISION,
                 "granite_service_request_record",
                 return_value=(response, {
                     "finish_reason": "stop",
@@ -787,7 +788,7 @@ class OcrRoutingTests(unittest.TestCase):
             torch_module.cuda.get_device_name.return_value = "test-gpu"
 
             with mock.patch.object(
-                PIPELINE,
+                VISION,
                 "run_granite_task",
                 return_value="The map shows Ottawa beside the Ottawa River.",
             ):
@@ -889,7 +890,7 @@ class OcrRoutingTests(unittest.TestCase):
             ]
 
             with mock.patch.object(
-                PIPELINE,
+                VISION,
                 "granite_service_request_record",
                 side_effect=lambda *args: (
                     responses.pop(0),
@@ -946,7 +947,7 @@ class OcrRoutingTests(unittest.TestCase):
                 }
 
             with mock.patch.object(
-                PIPELINE, "granite_service_request_record", side_effect=request
+                VISION, "granite_service_request_record", side_effect=request
             ), self.assertRaises(OSError) as raised:
                 PIPELINE.process_granite_endpoint_task(
                     task,
@@ -989,14 +990,14 @@ class OcrRoutingTests(unittest.TestCase):
             ]
 
             with mock.patch.object(
-                PIPELINE,
+                VISION,
                 "granite_service_request_record",
                 side_effect=lambda *args: (
                     responses.pop(0),
                     {"finish_reason": "stop", "prompt_version": "test"},
                 ),
             ), mock.patch.object(
-                PIPELINE,
+                VISION,
                 "validate_photo_description",
                 side_effect=[None, ValueError("invalid retry description")],
             ), self.assertRaises(ValueError) as raised:
