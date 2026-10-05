@@ -19,6 +19,7 @@ if str(SCRIPT_FOLDER) not in sys.path:
 import ocr_routing as ROUTING  # noqa: E402
 import pipeline as PIPELINE  # noqa: E402
 import vision as VISION  # noqa: E402
+import legacy_rendering as LEGACY_RENDERING  # noqa: E402
 
 
 @contextmanager
@@ -1230,14 +1231,14 @@ class OcrRoutingTests(unittest.TestCase):
         }
 
         with mock.patch.object(
-            PIPELINE,
+            LEGACY_RENDERING,
             "csv_to_embedded_html_table",
             return_value=csv_html,
         ):
             markdown, merge_metadata = PIPELINE.reconcile_chandra_page_blocks(
                 page, result
             )
-            with mock.patch.object(PIPELINE, "write_text_secure"):
+            with mock.patch.object(LEGACY_RENDERING, "write_text_secure"):
                 rendered, table_metadata = (
                     PIPELINE.replace_markdown_tables_with_html(
                         markdown,

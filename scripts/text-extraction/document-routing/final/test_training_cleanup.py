@@ -19,6 +19,7 @@ if SPEC is None or SPEC.loader is None:
 
 PIPELINE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PIPELINE)
+import legacy_rendering as LEGACY_RENDERING  # noqa: E402
 
 
 class TrainingCleanupTests(unittest.TestCase):
@@ -323,8 +324,8 @@ class TrainingCleanupTests(unittest.TestCase):
         self.assertEqual(docling_forms, 0)
 
     def test_training_size_limit_checks_input_boundary(self) -> None:
-        original_limit = PIPELINE.MAX_TRAINING_TEXT_CHARACTERS
-        PIPELINE.MAX_TRAINING_TEXT_CHARACTERS = 10
+        original_limit = LEGACY_RENDERING.MAX_TRAINING_TEXT_CHARACTERS
+        LEGACY_RENDERING.MAX_TRAINING_TEXT_CHARACTERS = 10
 
         try:
             accepted, _ = PIPELINE.build_training_markdown("123456789")
@@ -333,7 +334,7 @@ class TrainingCleanupTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PIPELINE.build_training_markdown("12345678901")
         finally:
-            PIPELINE.MAX_TRAINING_TEXT_CHARACTERS = original_limit
+            LEGACY_RENDERING.MAX_TRAINING_TEXT_CHARACTERS = original_limit
 
     def test_cumulative_form_size_limit(self) -> None:
         form = {
@@ -347,9 +348,9 @@ class TrainingCleanupTests(unittest.TestCase):
                 },
             },
         }
-        original_limit = PIPELINE.MAX_TRAINING_TEXT_CHARACTERS
+        original_limit = LEGACY_RENDERING.MAX_TRAINING_TEXT_CHARACTERS
         form_text, _ = PIPELINE.training_form_text(form)
-        PIPELINE.MAX_TRAINING_TEXT_CHARACTERS = len(form_text) + 6
+        LEGACY_RENDERING.MAX_TRAINING_TEXT_CHARACTERS = len(form_text) + 6
 
         try:
             blocks = PIPELINE.cache_training_form_blocks([form], 4)
@@ -358,7 +359,7 @@ class TrainingCleanupTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PIPELINE.cache_training_form_blocks([form], 5)
         finally:
-            PIPELINE.MAX_TRAINING_TEXT_CHARACTERS = original_limit
+            LEGACY_RENDERING.MAX_TRAINING_TEXT_CHARACTERS = original_limit
 
     def test_picture_classification_routes_photos_and_excludes_logos(self) -> None:
         class Picture:
