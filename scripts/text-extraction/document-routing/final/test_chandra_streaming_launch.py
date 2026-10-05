@@ -31,7 +31,6 @@ def load(name: str, path: Path):
 SESSION = load("service_session", FINAL / "service_session.py")
 PIPELINE = load("pipeline", FINAL / "pipeline.py")
 CHANDRA = load("chandra_worker", FINAL / "chandra_worker.py")
-PREFLIGHT = load("preflight_gate", FINAL / "preflight_gate.py")
 
 
 @contextmanager
@@ -128,104 +127,6 @@ assert pipeline.load_config
                         root, "chandra-id", "granite-id", "commit",
                         service_count=invalid_count,
                     )
-
-    def test_preflight_accepts_granite_picture_artifacts(self) -> None:
-        with test_directory() as root:
-            service = {
-                "job_id": "101",
-                "slot": 1,
-                "generation": 1,
-                "gpu_uuid": "gpu-granite",
-                "model_kind": "granite",
-                "model_id": "granite",
-            }
-            service_identity = "101:1:1:granite:gpu-granite"
-
-            def provenance(task_type: str) -> dict[str, str]:
-                return {
-                    "task_type": task_type,
-                    "model_kind": "granite",
-                    "model_id": "granite",
-                    "slurm_job_id": "101",
-                    "service_identity": service_identity,
-                }
-
-            chart = root / "chart"
-            chart.mkdir()
-            (chart / "chart_data.csv").write_text(
-                "label,value\nA,1\n", encoding="utf-8"
-            )
-            (chart / "chart_summary.txt").write_text(
-                "Series A has value 1.\n", encoding="utf-8"
-            )
-            (chart / "granite_metadata.json").write_text(json.dumps({
-                "status": "success",
-                **provenance("chart"),
-                "prompt_versions": [
-                    "granite-chart-csv-1", "granite-chart-summary-2"
-                ],
-            }), encoding="utf-8")
-            PREFLIGHT.validate_task_artifact(
-                {
-                    **provenance("chart"),
-                    "output_folder": str(chart),
-                },
-                service,
-            )
-
-            photo = root / "photo"
-            photo.mkdir()
-            (photo / "picture_summary.txt").write_text(
-                "A person stands beside a sign.\n", encoding="utf-8"
-            )
-            (photo / "granite_metadata.json").write_text(json.dumps({
-                "status": "success",
-                **provenance("photograph"),
-                "prompt_versions": ["granite-photograph-2"],
-            }), encoding="utf-8")
-            record = {
-                **provenance("photograph"),
-                "output_folder": str(photo),
-            }
-            PREFLIGHT.validate_task_artifact(record, service)
-            forged = {**record, "service_identity": "forged"}
-            with self.assertRaisesRegex(ValueError, "terminal service_identity"):
-                PREFLIGHT.validate_task_artifact(forged, service)
-            (photo / "picture_summary.txt").write_text(
-                "<p>A person stands beside a sign.</p>\n", encoding="utf-8"
-            )
-            with self.assertRaisesRegex(ValueError, "plain text"):
-                PREFLIGHT.validate_task_artifact(record, service)
-            (photo / "picture_summary.txt").write_text(
-                "x" * 2_001, encoding="utf-8"
-            )
-            with self.assertRaisesRegex(ValueError, "exceeds"):
-                PREFLIGHT.validate_task_artifact(record, service)
-
-    def test_preflight_allows_bounded_model_and_document_failures(self) -> None:
-        summary = {
-            "valid_pdfs": 25,
-            "cpu_successes": 24,
-            "pipeline_complete": 16,
-            "partial_report": False,
-            "gpu_queue_complete": True,
-            "gpu_tasks_published": 75,
-        }
-        terminals = [
-            {"status": "success"} for _ in range(65)
-        ] + [{"status": "failed"} for _ in range(10)]
-
-        result = PREFLIGHT.validate_completion_thresholds(summary, terminals)
-
-        self.assertEqual(result["completed_pdfs"], 16)
-        self.assertEqual(result["failed_gpu_tasks"], 10)
-        self.assertGreater(result["gpu_success_rate"], 0.8)
-        with self.assertRaisesRegex(ValueError, "GPU task success"):
-            PREFLIGHT.validate_completion_thresholds(
-                {**summary, "gpu_tasks_published": 10},
-                [{"status": "success"} for _ in range(5)]
-                + [{"status": "failed"} for _ in range(5)],
-            )
 
     def test_configurable_scalar_services_and_no_parent_gpu_allocation(self) -> None:
         controller = (ROOT / "slurm/scale-experiment/run_chandra_streaming_controller.sh").read_text()

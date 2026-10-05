@@ -10,14 +10,10 @@ Docling or Granite commands; Docling requires `DOCLING_ARTIFACTS_PATH`.
 
 - `final/` runs one PDF through CPU inspection/extraction, conditional Granite
   picture processing, optional enabled Chandra processing, and finalization.
-- `warc-pilot/` runs validated PDF manifests as corresponding SLURM arrays.
-- `benchmarks/` contains CPU-allocation experiments.
-- `evaluation/` submits the controlled legacy regression workflow.
-- `unified/` supports the earlier implementation and remains because the
-  evaluator still consumes `outputs/unified/eval_*`.
+- `scale-experiment/` runs the streaming multi-cluster workflow.
 
 Use `slurm/final/submit_final_pipeline.sh` for the active single-PDF pipeline
-and `slurm/warc-pilot/submit_warc_pilot_arrays.sh` for the validated pilot.
+and `slurm/scale-experiment/submit_chandra_streaming_pipeline.sh` for scale runs.
 
 ## Single-PDF GPU targets
 

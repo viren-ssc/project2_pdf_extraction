@@ -36,19 +36,14 @@ Picture crops are produced by Docling rather than by custom bounding-box code. W
 
 ## Repository layout
 
-- `scripts/text-extraction/document-routing/final/`: active consolidated pipeline and PDF-manifest validator.
-- `scripts/text-extraction/document-routing/unified/`: earlier multi-script MVP retained for evaluation and history.
-- `scripts/evaluation/`: standard-library evaluator and ten-document controlled manifest.
-- `scripts/warc-extraction/`: WARC scanning, PDF extraction, deduplication, and sample categorization.
-- `slurm/`: single-PDF, array, benchmark, evaluation, and model-download jobs for the SSC cluster.
-- `data/`: routing evaluation PDFs and expected structured content, Docling fixtures, evaluation manifests, and WARC pilot lists.
+- `scripts/text-extraction/document-routing/final/`: active consolidated pipeline.
+- `slurm/`: single-PDF, scale-experiment, and model-setup jobs for the SSC cluster.
+- `data/`: routing evaluation PDFs and expected structured content, Docling fixtures, and OCR-routing label examples.
 
-Earlier experiment results, the PyMuPDF/Tesseract hybrid baseline, synthetic PDFs, and curated WARC samples were removed from the working tree and remain available through Git history.
+Earlier experiment results, the PyMuPDF/Tesseract hybrid baseline, synthetic PDFs, curated WARC samples, the unified MVP, the WARC pilot workflow, and the model-selection benchmarks were removed from the working tree and remain available through Git history.
 
 The root README is the project entry point. The README under `final/` contains
-the detailed experiment record and cluster operating instructions. READMEs in
-`unified/` and `experiments/` describe retained historical implementations and
-must not be read as the current production workflow.
+the detailed experiment record and cluster operating instructions.
 
 The [PDF content retention policy](docs/pdf-content-retention-policy.md)
 defines which document elements should be kept, simplified, conditionally
@@ -63,8 +58,7 @@ The checked-in scripts assume the SSC SLURM filesystem and pre-existing Conda en
 - `canai-rag`: PyMuPDF, Tesseract-related tooling, WARC dependencies.
 - `canai-docling`: Docling 2.x, layout models, TableFormer, and Tesseract CLI integration.
 - `canai-granite-v100`: PyTorch, Transformers, Pillow, and Granite Vision on a V100 GPU.
-- `canai-qwen3-vl`: Qwen3-VL benchmark dependencies.
-- `canai-chandra-ocr2`: Chandra OCR 2 benchmark dependencies.
+- `canai-chandra-ocr2`: Chandra OCR 2 and vLLM service dependencies.
 
 Before using these environments, source `$HOME/shared_cache_env.sh`; `DOCLING_ARTIFACTS_PATH` is mandatory for Docling. Generated outputs and SLURM logs remain under this repository, while environments and model caches use GPFS to avoid the smaller VNAS user quota. Cluster account names, container images, absolute project paths, and Python locations are currently embedded in the SLURM scripts and must be adapted for another environment. There is no lockfile or automated installer in this repository.
 
@@ -96,13 +90,7 @@ validated picture tasks through an already-running OpenAI-compatible vLLM
 endpoint. It is an execution variant of the Granite stage, not a separate
 content route.
 
-For a validated WARC sample batch:
-
-```bash
-bash slurm/warc-pilot/submit_warc_pilot_arrays.sh
-```
-
-The wrapper checks each payload for the literal `%PDF-` signature before submitting bounded CPU, GPU, and finalize arrays. The current benchmark-selected CPU allocation is 2 CPUs and 7 GB per PDF.
+The current benchmark-selected CPU allocation is 2 CPUs and 7 GB per PDF.
 
 That allocation came from a controlled 24-PDF comparison at a fixed 24-core budget. Two CPUs per PDF produced the best projected throughput (about 134 PDFs/hour in that test) even though four CPUs reduced individual-document latency. On the SSC `standard` partition, memory is coupled to CPU allocation (`DefMemPerCPU=3604` MB); the former 16 GB request silently allocated five CPUs. Seven GB keeps the job at two CPUs and covered the observed sample peak of about 5.2 GiB. The multicluster recovery workflow now retries memory outliers through configurable 7, 14, and 28 GB tiers rather than raising the allocation for every PDF.
 
@@ -128,14 +116,12 @@ Each active run is written to `outputs/final/<run-name>/`. Important files are:
 
 ## Evaluation and development checks
 
-The repository does not use pytest or enforce a coverage threshold. Its main regression suite is a controlled ten-PDF routing sample covering digital/scanned text, tables, forms, charts, and mixed documents:
+The repository does not use pytest or enforce a coverage threshold. Unit tests use `unittest`:
 
 ```bash
-bash slurm/evaluation/submit_synthetic_evaluation.sh
-sbatch slurm/evaluation/run_evaluation_summary.sh
+cd scripts/text-extraction/document-routing/final
+python -m unittest discover -s . -p 'test_*.py'
 ```
-
-The evaluator reports routing accuracy, word/character similarity, table cell accuracy, form-field accuracy, chart detection/data accuracy, and component runtimes. It currently evaluates the earlier `outputs/unified/eval_*` workflow, so do not assume it targets `outputs/final/` without adjusting its paths and manifest.
 
 Evaluation should use three complementary tiers:
 
@@ -149,7 +135,6 @@ Useful lightweight checks are:
 
 ```bash
 python -m compileall scripts
-python scripts/text-extraction/document-routing/final/validate_pdf_manifest.py --help
 ```
 
 Never use ground-truth text as extraction input. Preserve raw outputs before cleanup, keep CSV as the canonical table format, and retain source WARC URI, record identifiers, hashes, archive-member names, errors, and routing decisions when extending production ingestion.

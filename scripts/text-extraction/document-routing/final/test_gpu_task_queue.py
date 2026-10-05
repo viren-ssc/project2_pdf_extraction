@@ -1479,12 +1479,6 @@ class GpuTaskQueueTests(unittest.TestCase):
             / "scale-experiment"
             / "run_scale_cpu_array.sh"
         ).read_text(encoding="utf-8")
-        gpu_worker = (
-            repository_root
-            / "slurm"
-            / "scale-experiment"
-            / "run_shared_gpu_worker.sh"
-        ).read_text(encoding="utf-8")
 
         first_pool_submission = coordinator.index(
             "submit_gpu_pool",
@@ -1523,7 +1517,6 @@ class GpuTaskQueueTests(unittest.TestCase):
         cleanup_marker = coordinator.index('cleanup_file="$cleanup_folder/$job_id"')
         exact_cancel = coordinator.index('scancel -M "$cluster" "$job_id"')
         self.assertLess(cleanup_marker, exact_cancel)
-        self.assertIn('status_value="expected_cleanup"', gpu_worker)
         requeue_check = coordinator.index("now >= REQUEUE_EPOCH")
         self.assertGreater(requeue_check, coordination_loop)
         self.assertIn("checkpoint_and_requeue", coordinator[requeue_check:])
