@@ -1,0 +1,204 @@
+"""Focused tests for CanonicalDocument-native assembly and training text."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import canonical_training as TRAINING  # noqa: E402
+import document_assembly as ASSEMBLY  # noqa: E402
+from text_quality import load_config  # noqa: E402
+
+
+def write_json(path: Path, value: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+class ChandraParsingTests(unittest.TestCase):
+    def test_void_tags_lists_math_and_inputs_keep_all_text(self) -> None:
+        raw = (
+            '<div data-bbox="100 100 900 200" data-label="Text"><p>Name: A<br/>'
+            'File: B<hr/>Line 2<sup>nd</sup></p></div>'
+            '<div data-bbox="100 210 900 300" data-label="List-Group"><ul>'
+            '<li>first</li><li>second</li></ul><ol><li>alpha</li></ol></div>'
+            '<div data-bbox="100 310 900 400" data-label="Equation-Block">'
+            '<math display="block">x^2</math></div>'
+            '<div data-bbox="100 410 900 500" data-label="Text"><p>Inline '
+            '<math>y</math> here <input type="checkbox" checked/> Yes '
+            '<input type="checkbox"/> No</p></div>'
+            '<div data-bbox="100 510 900 600" data-label="Image">'
+            '<img alt="A red maple leaf"/></div>'
+        )
+        blocks = ASSEMBLY.parse_chandra_blocks(raw)
+        self.assertEqual([block["label"] for block in blocks], [
+            "Text", "List-Group", "Equation-Block", "Text", "Image",
+        ])
+        self.assertEqual(blocks[0]["text"], "Name: A\nFile: B\nLine 2^{nd}")
+        self.assertEqual(blocks[1]["text"], "- first\n- second\n1. alpha")
+        self.assertEqual(blocks[2]["equations"], [("x^2", True)])
+        self.assertEqual(blocks[3]["text"], "Inline \\( y \\) here [x] Yes [ ] No")
+        self.assertEqual(blocks[4]["text"], "A red maple leaf")
+        self.assertEqual(blocks[0]["bounding_box"], [0.1, 0.1, 0.9, 0.2])
+
+    def test_authoritative_table_replaces_matching_model_table(self) -> None:
+        blocks = ASSEMBLY.parse_chandra_blocks(
+            '<div data-bbox="100 100 900 150" data-label="Text"><p>Intro</p></div>'
+            '<div data-bbox="100 200 900 500" data-label="Table"><table><tr>'
+            '<td>wrong</td></tr></table></div>'
+            '<div data-bbox="100 600 900 700" data-label="Table"><table><tr>'
+            '<td>orphan</td></tr></table></div>'
+            '<div data-bbox="100 800 900 850" data-label="Text"><p>Outro</p></div>'
+        )
+        table = {
+            "page_number": 1, "kind": "table", "table_id": "table_0001",
+            "bounding_box": [0.1, 0.21, 0.9, 0.5],
+            "provenance": {"system": "tableformer"},
+        }
+        unmatched = {
+            "page_number": 1, "kind": "table", "table_id": "table_0002",
+            "bounding_box": [0.0, 0.0, 0.05, 0.05],
+            "provenance": {"system": "tableformer"},
+        }
+        elements, metadata, _, _ = ASSEMBLY.chandra_page_elements(
+            blocks, 1, [table, unmatched], []
+        )
+        kinds = [(element["kind"], element.get("table_id")) for element in elements]
+        self.assertEqual(kinds, [
+            ("text", None), ("table", "table_0001"), ("model_table", None),
+            ("text", None), ("table", "table_0002"),
+        ])
+        self.assertEqual(metadata["status"], "merge_partial")
+        self.assertNotIn("matched_chandra_block", table["provenance"])
+
+
+class TrainingSerializationTests(unittest.TestCase):
+    def test_reliable_form_drops_viewer_buttons_and_redacts_passwords(self) -> None:
+        form = {
+            "uncertainty": {"structure_reliable": True},
+            "title": None,
+            "fields": [
+                {"label": "Name", "field_type": "text", "value": "Ada"},
+                {"label": "Secret", "field_type": "text", "value": "pw", "field_flags": 1 << 13},
+                {"label": "Print", "field_type": "button", "value": "Print"},
+                {"label": "Empty", "field_type": "text", "value": None},
+            ],
+        }
+        text, discarded = TRAINING.form_training_text(form)
+        self.assertEqual(discarded, 1)
+        self.assertEqual(text, "Form\n\nName: Ada\nSecret: [Redacted password field]")
+        flattened = {"uncertainty": {"structure_reliable": False}, "raw_text": "x"}
+        self.assertEqual(TRAINING.form_training_text(flattened), ("", 0))
+
+    def test_cleaning_removes_noise_but_never_math(self) -> None:
+        config, _ = load_config()
+        cleaned, metadata = TRAINING.clean_page_prose(
+            ["Readable sentence.\n######################\n\\( a_{1} \\) ~~~~~~~~~~~~~~~~"],
+            config,
+        )
+        self.assertEqual(cleaned, ["Readable sentence.\n\\( a_{1} \\) ~~~~~~~~~~~~~~~~"])
+        self.assertEqual(metadata["removed_line_count"], 1)
+
+    def test_table_falls_back_to_lossless_grid_when_cells_would_be_dropped(self) -> None:
+        table = {
+            "training_text": "Table\n\nRow 1:\nA: 1",
+            "cells": [
+                {"text": "A", "row_start": 0, "column_start": 0},
+                {"text": "1", "row_start": 1, "column_start": 0},
+                {"text": "hidden", "row_start": 1, "column_start": 1},
+            ],
+        }
+        text, method = TRAINING.table_training_text(table)
+        self.assertEqual(method, "lossless_row_grid")
+        self.assertEqual(text, "Table\n\nRow 1: A\nRow 2: 1 | hidden")
+
+
+class AssemblyIntegrationTests(unittest.TestCase):
+    def build_run(self, root: Path, chandra_status: str) -> Path:
+        run = root / "run_0001"
+        pages = [
+            {
+                "page_number": 1, "page_class": "digital_text",
+                "selected_text_source": "docling_structure_preserved",
+                "routes": ["docling_native_text", "granite_photograph_pending"],
+                "route_reason_codes": [], "is_scanned_candidate": False,
+                "pictures": [{
+                    "page_picture_number": 1, "docling_self_ref": "#/pictures/0",
+                    "classification": {"top_class": "photograph", "top_confidence": 0.9},
+                    "granite_task_type": "photograph", "image_file": str(run / "assets/p.png"),
+                    "granite_output_folder": str(run / "charts/page_001_photograph_01"),
+                }],
+            },
+            {
+                "page_number": 2, "page_class": "printed_scan",
+                "selected_text_source": "chandra",
+                "routes": ["docling_ocr_text", "chandra_pending"],
+                "route_reason_codes": [], "is_scanned_candidate": True,
+                "pictures": [], "tesseract_quality": {},
+            },
+        ]
+        write_json(run / "routing_manifest.json", {
+            "source_pdf": str(run / "source.pdf"), "page_count": 2, "pages": pages,
+        })
+        write_json(run / "page_checkpoint_summary.json", {"source_sha256": "a" * 64})
+        box = {"l": 10, "t": 700, "r": 500, "b": 650, "coord_origin": "BOTTOMLEFT"}
+        write_json(run / "document.json", {
+            "pages": {"1": {"size": {"width": 600, "height": 800}}, "2": {"size": {"width": 600, "height": 800}}},
+            "body": {"children": [
+                {"$ref": "#/texts/0"}, {"$ref": "#/texts/1"}, {"$ref": "#/pictures/0"},
+                {"$ref": "#/texts/2"},
+            ]},
+            "texts": [
+                {"self_ref": "#/texts/0", "label": "page_header", "content_layer": "furniture", "text": "Running header", "prov": [{"page_no": 1, "bbox": box}]},
+                {"self_ref": "#/texts/1", "label": "section_header", "level": 1, "text": "Heading", "prov": [{"page_no": 1, "bbox": box}]},
+                {"self_ref": "#/texts/2", "label": "text", "text": "Docling scan text", "prov": [{"page_no": 2, "bbox": box}]},
+            ],
+            "pictures": [{"self_ref": "#/pictures/0", "prov": [{"page_no": 1, "bbox": box}]}],
+            "tables": [], "groups": [],
+        })
+        folder = run / "charts/page_001_photograph_01"
+        write_json(folder / "granite_metadata.json", {
+            "schema_version": "picture-result-2.1", "status": "success",
+            "task_type": "photograph", "prompt_versions": ["granite-photograph-2"],
+        })
+        (folder / "picture_summary.txt").write_text("A bridge at dusk.", encoding="utf-8")
+        result = {"status": chandra_status, "output_quality": "complete", "parsed_markdown": "Chandra text"}
+        write_json(run / "chandra/page_002/result.json", result)
+        (run / "chandra/page_002/raw.html").write_text(
+            '<div data-bbox="0 0 1000 100" data-label="Text"><p>Chandra text</p></div>', encoding="utf-8"
+        )
+        return run
+
+    def test_accepted_chandra_page_and_granite_visual(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            document = ASSEMBLY.assemble_document(self.build_run(Path(temporary), "success"))
+        self.assertEqual(document["assembly"]["status"], "complete")
+        self.assertEqual(
+            [page["final_text_source"] for page in document["pages"]], ["docling", "chandra"]
+        )
+        self.assertEqual(
+            document["training_text"],
+            "## Heading\n\nPhotograph: A bridge at dusk.\n\nChandra text\n",
+        )
+        header = next(element for element in document["elements"] if element.get("furniture"))
+        self.assertEqual(header["training"]["reason"], "page_furniture")
+
+    def test_failed_chandra_falls_back_and_marks_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            document = ASSEMBLY.assemble_document(self.build_run(Path(temporary), "failed"))
+        self.assertEqual(document["assembly"]["status"], "incomplete")
+        self.assertEqual(document["pages"][1]["final_text_source"], "docling_fallback")
+        self.assertIn("Docling scan text", document["training_text"])
+        self.assertEqual(
+            [item["requirement"] for item in document["assembly"]["unsatisfied_requirements"]],
+            ["chandra_page_result"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

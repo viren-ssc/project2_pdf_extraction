@@ -1,0 +1,413 @@
+"""Serialize canonical document elements into model training text.
+
+The serializer works only on canonical elements. Tables and reliable forms use
+the canonical serializers in ``canonical_document``; prose is cleaned with the
+conservative line scorer in ``text_quality``. Presentation markup, anchors and
+placeholders never exist here, so no rule is needed to remove them.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from typing import Any
+
+from canonical_document import serialize_canonical_form
+from common import MAX_TRAINING_TEXT_CHARACTERS
+from text_quality import TextQualityConfig, load_config, normalize_text, score_line
+
+
+TRAINING_SERIALIZER_VERSION = "canonical-training-text-1.0"
+PROSE_KINDS = {"text", "heading", "list_item"}
+MATH_PATTERN = re.compile(r"\\\[.*?\\\]|\\\(.*?\\\)", re.DOTALL)
+MATH_SENTINEL = "\ue000MATH{index}\ue001"
+MATH_SENTINEL_PATTERN = re.compile("\ue000MATH(\\d+)\ue001")
+VIEWER_BUTTON_LABELS = {
+    "annuler",
+    "back",
+    "cancel",
+    "clear",
+    "close",
+    "effacer",
+    "fermer",
+    "imprimer",
+    "next",
+    "previous",
+    "print",
+    "précédent",
+    "reset",
+    "retour",
+    "réinitialiser",
+    "soumettre",
+    "submit",
+    "suivant",
+}
+CHART_TYPE_NAMES = {
+    "bar_chart": "bar chart",
+    "box_plot": "box plot",
+    "flow_chart": "flow chart",
+    "line_chart": "line chart",
+    "pie_chart": "pie chart",
+    "scatter_plot": "scatter plot",
+}
+
+
+def _one_line(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+# ---------------------------------------------------------------------------
+# Element serialization
+# ---------------------------------------------------------------------------
+
+
+def serialize_prose(element: dict[str, Any]) -> str:
+    """Serialize one text-like element with minimal useful structure."""
+
+    text = str(element.get("text") or "").strip()
+    if not text:
+        return ""
+    kind = element.get("kind")
+    if kind == "heading":
+        level = min(max(int(element.get("level") or 2), 1), 6)
+        return f"{'#' * level} {_one_line(text)}"
+    if kind == "list_item":
+        marker = str(element.get("marker") or "").strip() or "-"
+        if text.startswith(marker):
+            return text
+        return f"{marker} {text}"
+    if element.get("checkbox") is not None:
+        return f"[{'x' if element['checkbox'] else ' '}] {text}"
+    return text
+
+
+def serialize_formula(element: dict[str, Any]) -> str:
+    """Return verbatim LaTeX in the canonical display or inline delimiters."""
+
+    latex = str(element.get("latex") or "")
+    if not latex.strip():
+        return ""
+    if element.get("display", True):
+        return f"\\[ {latex} \\]"
+    return f"\\( {latex} \\)"
+
+
+def serialize_visual(visual: dict[str, Any]) -> str:
+    """Serialize a validated visual description; unresolved visuals emit nothing."""
+
+    text = _serialize_primary_visual(visual)
+    extra = str(visual.get("chandra_description") or "").strip()
+    description = visual.get("description") or {}
+    if text and extra and description.get("source") == "granite":
+        text = f"{text}\n\nAdditional description: {extra}"
+    return text
+
+
+def _serialize_primary_visual(visual: dict[str, Any]) -> str:
+    description = visual.get("description") or {}
+    task_type = description.get("task_type")
+    summary = str(description.get("summary") or "").strip()
+    if task_type == "chart":
+        data = str(description.get("chart_data") or "").strip()
+        if not summary and not data:
+            return ""
+        chart_type = CHART_TYPE_NAMES.get(
+            str(visual.get("classification") or ""), "chart"
+        )
+        lines = [f"Chart ({chart_type})"]
+        if summary:
+            lines.extend(["", summary])
+        if data:
+            lines.extend(["", "Chart data:", data])
+        return "\n".join(lines)
+    if task_type in {"photograph", "map"} and summary:
+        kind = "Map" if task_type == "map" else "Photograph"
+        detected = str(visual.get("classification") or "").replace("_", " ").strip()
+        if detected and detected.casefold() != kind.casefold():
+            kind = f"{kind} ({detected})"
+        return f"{kind}: {summary}"
+    if task_type == "model_description" and summary:
+        return f"Figure: {summary}"
+    return ""
+
+
+def table_grid_text(table: dict[str, Any]) -> str:
+    """Serialize every non-empty canonical cell once, row by row."""
+
+    rows: dict[int, list[tuple[int, str]]] = {}
+    for cell in table.get("cells") or []:
+        if not isinstance(cell, dict):
+            continue
+        text = _one_line(cell.get("text"))
+        if text:
+            rows.setdefault(int(cell.get("row_start", 0) or 0), []).append(
+                (int(cell.get("column_start", 0) or 0), text)
+            )
+    lines = ["Table", ""]
+    for number, row in enumerate(sorted(rows), start=1):
+        cells = [text for _, text in sorted(rows[row])]
+        lines.append(f"Row {number}: {' | '.join(cells)}")
+    return "\n".join(lines).rstrip()
+
+
+def table_training_text(table: dict[str, Any]) -> tuple[str, str]:
+    """Return table training text and the serialization method used.
+
+    The canonical header-value serialization is preferred. If it would omit
+    any non-empty cell (for example under overlapping header spans), the
+    lossless row grid is used instead so no extracted cell text is dropped.
+    """
+
+    canonical = str(table.get("training_text") or "").strip()
+    flattened = " ".join(canonical.split())
+    cell_texts = [
+        _one_line(cell.get("text"))
+        for cell in table.get("cells") or []
+        if isinstance(cell, dict) and _one_line(cell.get("text"))
+    ]
+    if all(text in flattened for text in cell_texts):
+        return canonical, "canonical_header_value"
+    return table_grid_text(table), "lossless_row_grid"
+
+
+def is_viewer_button(field: dict[str, Any]) -> bool:
+    """Return whether a canonical field is a document-viewer control button."""
+
+    if field.get("field_type") != "button":
+        return False
+    labels = {
+        _one_line(value).casefold()
+        for value in (field.get("label"), field.get("value"))
+        if _one_line(value)
+    }
+    if not labels and _one_line(field.get("name")):
+        labels.add(_one_line(field.get("name")).casefold())
+    return bool(labels & VIEWER_BUTTON_LABELS)
+
+
+def form_training_text(form: dict[str, Any]) -> tuple[str, int]:
+    """Serialize a reliable canonical form without viewer buttons.
+
+    Flattened forms are not serialized: their source text is already part of
+    the page text, and their field relationships are unverified. Returns the
+    text and the number of discarded viewer buttons.
+    """
+
+    if not (form.get("uncertainty") or {}).get("structure_reliable", False):
+        return "", 0
+    fields = [
+        field for field in (form.get("fields") or []) if isinstance(field, dict)
+    ]
+    retained = [field for field in fields if not is_viewer_button(field)]
+    discarded = len(fields) - len(retained)
+    trimmed = copy.deepcopy(form)
+    trimmed["fields"] = retained
+    text = serialize_canonical_form(trimmed)
+    # Only a title line means no field carried a value worth training on.
+    if len(text.splitlines()) <= 1:
+        return "", discarded
+    return text, discarded
+
+
+# ---------------------------------------------------------------------------
+# Prose quality cleaning
+# ---------------------------------------------------------------------------
+
+
+def protect_math(text: str) -> tuple[str, list[str]]:
+    segments: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        segments.append(match.group(0))
+        return MATH_SENTINEL.format(index=len(segments) - 1)
+
+    return MATH_PATTERN.sub(replace, text), segments
+
+
+def restore_math(text: str, segments: list[str]) -> str:
+    return MATH_SENTINEL_PATTERN.sub(
+        lambda match: segments[int(match.group(1))], text
+    )
+
+
+def clean_page_prose(
+    texts: list[str],
+    config: TextQualityConfig,
+    ocr_confidence: dict[str, Any] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """Remove high-confidence garbage lines from one page of prose elements.
+
+    Lines are scored independently by ``text_quality.score_line``; lines that
+    carry math are never removed. Page failure uses the policy thresholds.
+    """
+
+    cleaned: list[str] = []
+    nonblank = removed_lines = removed_characters = total_characters = 0
+    flags: list[str] = []
+    for text in texts:
+        protected, segments = protect_math(normalize_text(text))
+        retained: list[str] = []
+        for line in protected.splitlines():
+            total_characters += len(line) + 1
+            if not line.strip():
+                retained.append(line)
+                continue
+            nonblank += 1
+            if MATH_SENTINEL_PATTERN.search(line) or not config.enabled:
+                retained.append(line)
+                continue
+            score, reasons = score_line(
+                line, config, ocr_confidence=ocr_confidence
+            )
+            if score < 1.0:
+                removed_lines += 1
+                removed_characters += len(line)
+                flags.extend(reasons)
+            else:
+                retained.append(line)
+        result = re.sub(r"\n{3,}", "\n\n", "\n".join(retained)).strip()
+        cleaned.append(restore_math(result, segments))
+    bad_line_ratio = removed_lines / nonblank if nonblank else 0.0
+    removed_ratio = (
+        removed_characters / total_characters if total_characters else 0.0
+    )
+    page_failure = bool(
+        nonblank
+        and bad_line_ratio >= config.page_failure_bad_line_ratio
+        and removed_ratio >= config.page_failure_removed_char_ratio
+    )
+    if page_failure:
+        flags.append("TEXT_QUALITY_OCR_FAILURE")
+    return cleaned, {
+        "line_count": nonblank,
+        "removed_line_count": removed_lines,
+        "removed_char_count": removed_characters,
+        "quality_score": round(
+            max(0.0, 1.0 - 0.65 * removed_ratio - 0.35 * bad_line_ratio), 6
+        ),
+        "flags": list(dict.fromkeys(flags)),
+        "page_failure": page_failure,
+    }
+
+
+def page_prose_quality(
+    texts: list[str],
+    ocr_confidence: dict[str, Any] | None = None,
+) -> float:
+    """Return the page quality score used to compare competing OCR sources."""
+
+    config, _ = load_config()
+    _, metadata = clean_page_prose(texts, config, ocr_confidence)
+    return float(metadata["quality_score"])
+
+
+# ---------------------------------------------------------------------------
+# Document training text
+# ---------------------------------------------------------------------------
+
+
+def build_training_text(
+    elements: list[dict[str, Any]],
+    *,
+    tables: dict[str, dict[str, Any]],
+    forms: dict[str, dict[str, Any]],
+    visuals: dict[str, dict[str, Any]],
+    page_ocr_confidence: dict[int, dict[str, Any]] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Serialize included elements in reading order and clean prose per page.
+
+    Each element receives ``training`` metadata describing whether it
+    contributed text. The returned metadata summarizes cleaning and content.
+    """
+
+    config, policy = load_config()
+    confidences = page_ocr_confidence or {}
+    pages: dict[int, list[dict[str, Any]]] = {}
+    for element in elements:
+        pages.setdefault(int(element.get("page_number") or 0), []).append(element)
+
+    serialized: dict[str, str] = {}
+    page_quality: dict[int, dict[str, Any]] = {}
+    buttons_discarded = 0
+    for page_number, page_elements in pages.items():
+        prose = [
+            element
+            for element in page_elements
+            if element.get("kind") in PROSE_KINDS
+            and element["training"]["included"]
+        ]
+        cleaned, metadata = clean_page_prose(
+            [serialize_prose(element) for element in prose],
+            config,
+            confidences.get(page_number),
+        )
+        page_quality[page_number] = metadata
+        for element, text in zip(prose, cleaned):
+            serialized[element["element_id"]] = text
+        for element in page_elements:
+            if not element["training"]["included"]:
+                continue
+            kind = element.get("kind")
+            if kind == "formula":
+                serialized[element["element_id"]] = serialize_formula(element)
+            elif kind == "table":
+                text, method = table_training_text(
+                    tables.get(str(element.get("table_id")), {})
+                )
+                element["table_serialization"] = method
+                serialized[element["element_id"]] = text
+            elif kind == "visual":
+                serialized[element["element_id"]] = serialize_visual(
+                    visuals.get(str(element.get("visual_id")), {})
+                )
+            elif kind == "form":
+                text, discarded = form_training_text(
+                    forms.get(str(element.get("form_id")), {})
+                )
+                buttons_discarded += discarded
+                serialized[element["element_id"]] = text
+
+    parts: list[str] = []
+    kind_characters: dict[str, int] = {}
+    for element in elements:
+        text = serialized.get(element["element_id"], "")
+        if element["training"]["included"] and not text:
+            element["training"] = {"included": False, "reason": "empty_after_serialization"}
+        if not text:
+            continue
+        element["training"]["characters"] = len(text)
+        kind_characters[element["kind"]] = (
+            kind_characters.get(element["kind"], 0) + len(text)
+        )
+        parts.append(text)
+
+    training_text = "\n\n".join(parts).strip()
+    training_text = training_text + "\n" if training_text else ""
+    total_lines = sum(item["line_count"] for item in page_quality.values())
+    removed_characters = sum(
+        item["removed_char_count"] for item in page_quality.values()
+    )
+    metadata = {
+        "serializer_version": TRAINING_SERIALIZER_VERSION,
+        "quality_policy_version": policy["policy_version"],
+        "characters": len(training_text),
+        "characters_by_kind": kind_characters,
+        "prose_line_count": total_lines,
+        "removed_line_count": sum(
+            item["removed_line_count"] for item in page_quality.values()
+        ),
+        "removed_char_count": removed_characters,
+        "quality_score": round(
+            max(0.0, 1.0 - removed_characters / max(len(training_text) + removed_characters, 1)),
+            6,
+        ),
+        "flags": list(dict.fromkeys(
+            flag for item in page_quality.values() for flag in item["flags"]
+        )),
+        "page_failures": sorted(
+            page for page, item in page_quality.items() if item["page_failure"]
+        ),
+        "viewer_buttons_discarded": buttons_discarded,
+        "within_size_limit": len(training_text) <= MAX_TRAINING_TEXT_CHARACTERS,
+    }
+    return training_text, metadata
