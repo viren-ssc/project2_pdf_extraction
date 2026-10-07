@@ -7,7 +7,7 @@ separate stages instead of importing every library at the same time:
 1. inspect  -> PyMuPDF checks native text and interactive form widgets.
 2. extract  -> Docling extracts text, tables, picture crops, and form content.
 3. charts   -> Granite Vision processes charts and informative photographs.
-4. finalize -> All results are merged into JSON, Markdown, and a run summary.
+4. finalize -> Results are assembled into one CanonicalDocument and a summary.
 
 Keeping the stages in one file makes the complete flow easier to follow while
 still allowing each stage to run in the environment that contains its models.
@@ -16,23 +16,15 @@ still allowing each stage to run in the environment that contains its models.
 from __future__ import annotations
 
 import argparse
-import base64
-import csv
 import hashlib
-import html
-import io
 import json
 import os
-import re
 import subprocess
-import sys
 import time
-import unicodedata
-import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
-from text_quality import clean_document, clean_page, load_config
+from text_quality import clean_page, load_config
 from common import (
     CHART_CLASSES,
     EXCLUDED_PICTURE_CLASSES,
@@ -41,27 +33,17 @@ from common import (
     LEGACY_PICTURE_RESULT_SCHEMA_VERSION,
     LEGACY_PICTURE_TASK_SCHEMA_VERSION,
     MAP_CLASSES,
-    MAX_TRAINING_TEXT_CHARACTERS,
     PHOTOGRAPH_CLASSES,
-    PICTURE_ANCHOR_PATTERN,
-    PICTURE_PLACEHOLDER_PATTERN,
     PICTURE_RESULT_SCHEMA_VERSION,
     PICTURE_TASK_SCHEMA_VERSION,
     PIPELINE_VERSION,
-    anchor_line_matches,
     detect_english_french_language,
-    is_path_within,
-    markdown_anchor_text,
-    nonempty_lines,
-    normalize_text,
-    normalized_output_language,
     picture_anchor_identifier,
     preferred_language,
     read_json,
     read_optional_text,
     replace_output_file,
     require_files,
-    strip_markdown_code_fence,
     surrounding_language_text,
     validate_output_tree,
     write_json,
@@ -90,33 +72,8 @@ from vision import (
     validate_granite_task,
     validate_photo_description,
     validate_service_generation,
-    validated_granite_output_folder,
 )
-from legacy_rendering import (
-    DOCUMENT_MARKDOWN_LABELS,
-    FORM_TEXT_LABELS,
-    PDF_FIELD_IS_PASSWORD,
-    build_training_markdown,
-    cache_training_form_blocks,
-    inline_photograph_markdown,
-    normalize_evaluation_markdown,
-    place_chart_results_in_document,
-    place_form_results_in_document,
-    reconcile_chandra_page_blocks,
-    remove_excluded_picture_labels,
-    render_generic_form,
-    replace_markdown_tables_with_html,
-    replace_page_boundary_markdown,
-    training_form_text,
-    training_native_widget_forms,
-)
-from forms import (
-    analyze_form_structure,
-    backfill_legacy_widget_flags,
-    load_structured_forms,
-    prepare_forms_for_finalize,
-    run_form_processing,
-)
+from forms import analyze_form_structure, run_form_processing
 
 
 # ---------------------------------------------------------------------------
@@ -297,15 +254,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     finalize_parser = subparsers.add_parser(
         "finalize",
-        help="Merge all stage outputs into the final result.",
+        help="Assemble all stage outputs into the canonical document.",
     )
     finalize_parser.add_argument("--output-folder", type=Path, required=True)
     finalize_parser.add_argument("--trusted-output-root", type=Path, required=True)
-    finalize_parser.add_argument(
-        "--write-canonical-json",
-        action="store_true",
-        help="Write the Stage 1 canonical document debug artifact.",
-    )
 
     return parser
 
@@ -441,51 +393,6 @@ def docling_pictures_in_reading_order(
     return ordered
 
 
-def anchor_page_picture_markdown(
-    page_markdown: str,
-    pictures: list[dict[str, Any]],
-) -> tuple[str, dict[str, Any]]:
-    """Replace verified page-local placeholders with identity-bearing anchors."""
-
-    matches = list(PICTURE_PLACEHOLDER_PATTERN.finditer(page_markdown))
-    order_verified = all(
-        picture.get("reading_order_index") is not None for picture in pictures
-    )
-    exact = len(matches) == len(pictures) and order_verified
-    status = "exact" if exact else "page_fallback"
-    reason = None
-    if not order_verified and pictures:
-        reason = "docling_reading_order_unavailable"
-    elif len(matches) != len(pictures):
-        reason = "page_placeholder_count_mismatch"
-
-    for picture in pictures:
-        picture["anchor_status"] = status
-        picture["anchor_fallback_reason"] = reason
-
-    if not exact:
-        return page_markdown, {
-            "status": status,
-            "placeholder_count": len(matches),
-            "picture_count": len(pictures),
-            "reason": reason,
-        }
-
-    output: list[str] = []
-    cursor = 0
-    for match, picture in zip(matches, pictures):
-        output.append(page_markdown[cursor:match.start()])
-        output.append(f"<!-- picture-anchor:{picture['anchor_id']} -->")
-        cursor = match.end()
-    output.append(page_markdown[cursor:])
-    return "".join(output), {
-        "status": status,
-        "placeholder_count": len(matches),
-        "picture_count": len(pictures),
-        "reason": reason,
-    }
-
-
 def clipped_box_coverage(
     boxes: list[dict[str, float]], page_width: float, page_height: float
 ) -> float:
@@ -599,20 +506,6 @@ def picture_routing_decision(
         "page_ocr_route": target_page_route,
         "task_type": task_type if eligible else None,
     }
-
-
-def export_docling_page_markdown(
-    document: Any, page_number: int, fallback_text: str
-) -> tuple[str, str]:
-    """Export one structured Docling page without mixing adjacent pages."""
-
-    try:
-        page_markdown = document.export_to_markdown(page_no=page_number)
-    except TypeError:
-        # Older Docling builds lack page-scoped export. This representation is
-        # retained for shadow analysis only and cannot safely drive replacement.
-        return fallback_text, "plain_text_legacy_fallback"
-    return str(page_markdown or ""), "docling_page_markdown"
 
 
 def picture_classification(picture: Any) -> dict[str, Any]:
@@ -878,7 +771,6 @@ def run_docling_extraction(
     assets_folder = output_folder / "assets"
     charts_folder = output_folder / "charts"
     page_text_folder = output_folder / "pages" / "docling-text"
-    page_markdown_folder = output_folder / "pages" / "markdown"
     tesseract_folder = output_folder / "pages" / "tesseract"
     tesseract_page_folder = output_folder / "assets" / "tesseract-pages"
     chandra_page_folder = assets_folder / "chandra-pages"
@@ -889,7 +781,6 @@ def run_docling_extraction(
         assets_folder,
         charts_folder,
         page_text_folder,
-        page_markdown_folder,
         tesseract_folder,
         tesseract_page_folder,
         chandra_page_folder,
@@ -1052,7 +943,6 @@ def run_docling_extraction(
             "anchor_id": picture_anchor_identifier(
                 page_number, page_picture_number
             ),
-            "anchor_status": "pending",
             "docling_self_ref": docling_item_self_ref(picture),
             "reading_order_index": reading_order_index,
             "reading_order_verified": reading_order_verified,
@@ -1096,7 +986,6 @@ def run_docling_extraction(
     pages: list[dict[str, Any]] = []
     routing_decisions: list[dict[str, Any]] = []
     chandra_tasks: list[dict[str, Any]] = []
-    page_markdown_parts: list[str] = []
 
     if page_range is None:
         processed_page_numbers = list(range(1, document.num_pages() + 1))
@@ -1145,21 +1034,6 @@ def run_docling_extraction(
 
         page_text_path = page_text_folder / f"page_{page_number:03d}.txt"
         write_text_secure(page_text_path, text)
-        page_markdown_path = page_markdown_folder / f"page_{page_number:03d}.md"
-        structured_page, page_markdown_method = export_docling_page_markdown(
-            document, page_number, text
-        )
-        structured_page, picture_anchor_metadata = anchor_page_picture_markdown(
-            structured_page,
-            pictures,
-        )
-        page_markdown = (
-            f"<!-- page-boundary:start:{page_number} -->\n"
-            f"{structured_page.strip()}\n"
-            f"<!-- page-boundary:end:{page_number} -->\n"
-        )
-        write_text_secure(page_markdown_path, page_markdown)
-        page_markdown_parts.append(page_markdown)
 
         native_text_path = inspection_page.get("native_text_file")
         native_text = (
@@ -1427,7 +1301,7 @@ def run_docling_extraction(
         )
         if selected_source_text.strip() and pictures:
             # Plain native or Tesseract text has no picture identity. Keep the
-            # structured Docling page so its verified anchors are not lost.
+            # structured Docling page so its pictures stay in reading order.
             source_reconciliation = {
                 "status": "docling_structure_preserved",
                 "method": "picture_anchor_guard",
@@ -1436,39 +1310,8 @@ def run_docling_extraction(
             }
             decision["selected_text_source"] = "docling_structure_preserved"
             page_merge_status = "docling_structure_preserved"
-        elif selected_source_text.strip():
-            temporary_page = {
-                "docling_markdown_file": str(page_markdown_path),
-                "tables": tables,
-                "pictures": pictures,
-                "picture_anchors": picture_anchor_metadata,
-                "routing_provenance": {
-                    "page_width": page_width,
-                    "page_height": page_height,
-                },
-            }
-            selected_text, source_reconciliation = reconcile_chandra_page_blocks(
-                temporary_page,
-                {
-                    "parsed_markdown": selected_source_text,
-                    "layout_blocks": [],
-                },
-            )
-            page_markdown = (
-                f"<!-- page-boundary:start:{page_number} -->\n"
-                f"{selected_text.strip()}\n"
-                f"<!-- page-boundary:end:{page_number} -->\n"
-            )
-            write_text_secure(page_markdown_path, page_markdown)
-            page_markdown_parts[-1] = page_markdown
-            page_merge_status = source_reconciliation["status"]
 
         if decision["submit"]:
-            if page_markdown_method != "docling_page_markdown":
-                raise RuntimeError(
-                    "Enabled Chandra routing requires a Docling version with "
-                    "page-scoped Markdown export"
-                )
             docling_page = document.pages.get(page_number)
             page_image_path = chandra_page_folder / f"page_{page_number:03d}.png"
             page_image = getattr(
@@ -1588,8 +1431,6 @@ def run_docling_extraction(
                     "native_text_characters", 0
                 ),
                 "docling_text_file": str(page_text_path),
-                "docling_markdown_file": str(page_markdown_path),
-                "docling_markdown_method": page_markdown_method,
                 "detected_language": page_language,
                 "widget_count": len(widgets),
                 "widgets": widgets,
@@ -1609,7 +1450,6 @@ def run_docling_extraction(
                 },
                 "tables": tables,
                 "pictures": pictures,
-                "picture_anchors": picture_anchor_metadata,
                 "routes": routes,
                 "chandra_routing": decision,
             }
@@ -1707,10 +1547,6 @@ def run_docling_extraction(
 
     write_json(output_folder / "routing_manifest.json", manifest)
     write_text_secure(
-        output_folder / "document_pages.md",
-        "\n".join(page_markdown_parts).strip() + "\n",
-    )
-    write_text_secure(
         output_folder / "routing_decisions.jsonl",
         "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in routing_decisions),
     )
@@ -1731,18 +1567,6 @@ def run_docling_extraction(
         "".join(
             json.dumps(task, ensure_ascii=False) + "\n"
             for task in picture_tasks
-        ),
-    )
-
-    # Keep the established chart-only task file for older workers and tools.
-    chart_tasks_path = output_folder / "chart_tasks.jsonl"
-
-    write_text_secure(
-        chart_tasks_path,
-        "".join(
-            json.dumps(task, ensure_ascii=False) + "\n"
-            for task in picture_tasks
-            if task["task_type"] == "chart"
         ),
     )
 
@@ -1998,21 +1822,8 @@ def run_checkpointed_docling_extraction(
 
 
 # ---------------------------------------------------------------------------
-# Stage 4: final result assembly
+# Stage 4: canonical document assembly
 # ---------------------------------------------------------------------------
-
-
-def read_chart_data(chart_folder: Path) -> str | None:
-    """Prefer chart_data.csv but support outputs from older test runs."""
-
-    csv_path = chart_folder / "chart_data.csv"
-
-    if csv_path.is_file():
-        return strip_markdown_code_fence(read_optional_text(csv_path))
-
-    return strip_markdown_code_fence(
-        read_optional_text(chart_folder / "chart_data.txt")
-    )
 
 
 def granite_runtime_values(output_folder: Path) -> tuple[float, float]:
@@ -2054,733 +1865,88 @@ def granite_runtime_values(output_folder: Path) -> tuple[float, float]:
     )
 
 
+def completion_summary(
+    document: dict[str, Any],
+    manifest: dict[str, Any],
+    output_folder: Path,
+) -> dict[str, Any]:
+    """Return the minimal run summary that current orchestration still reads.
+
+    Compatibility fields, kept until the work-unit redesign:
+    - pipeline_complete: run_scale_finalize_array.sh -> finalization_queue.py
+    - pages, charts_*/photographs_* counts, granite_*_seconds and
+      known_component_runtime_seconds: summarize_multicluster_experiment.py
+    """
+
+    assembly = document["assembly"]
+    granite_successes = Counter(
+        visual.get("granite_task_type")
+        for visual in document["visuals"]
+        if (visual.get("granite") or {}).get("status") == "success"
+    )
+    granite_load, granite_inference = granite_runtime_values(output_folder)
+    tesseract_runtime = sum(
+        float((page.get("tesseract_quality") or {}).get("runtime_seconds", 0.0) or 0.0)
+        for page in manifest.get("pages", [])
+    )
+    chandra_runtime = sum(
+        float((page.get("chandra") or {}).get("runtime_seconds") or 0.0)
+        for page in document["pages"]
+    )
+    return {
+        "summary_schema_version": "run-summary-3.0",
+        "pipeline_version": PIPELINE_VERSION,
+        "source_pdf": manifest["source_pdf"],
+        "document_id": document["document_id"],
+        "canonical_document_file": "canonical_document.json",
+        "assembly_status": assembly["status"],
+        "pipeline_complete": assembly["complete"],
+        "fatal_errors": assembly["fatal_errors"],
+        "unsatisfied_requirement_count": len(assembly["unsatisfied_requirements"]),
+        "pages": document["page_count"],
+        "charts_detected": manifest.get("chart_task_count", 0),
+        "charts_completed": granite_successes["chart"],
+        "photographs_detected": manifest.get("photograph_task_count", 0),
+        "photographs_completed": granite_successes["photograph"],
+        "granite_model_load_seconds": round(granite_load, 4),
+        "granite_inference_seconds": round(granite_inference, 4),
+        "known_component_runtime_seconds": round(
+            float(manifest.get("inspection_runtime_seconds", 0.0) or 0.0)
+            + float(manifest.get("docling_runtime_seconds", 0.0) or 0.0)
+            + granite_load
+            + granite_inference
+            + tesseract_runtime
+            + chandra_runtime,
+            4,
+        ),
+    }
+
+
 def run_finalize(args: argparse.Namespace) -> None:
-    """Merge routing, forms, tables, and charts into final user-facing files."""
+    """Assemble one run folder into its CanonicalDocument and run summary."""
+
+    from document_assembly import assemble_document, validate_document
 
     output_folder = validate_output_tree(
         args.output_folder, args.trusted_output_root
     )
     manifest_path = output_folder / "routing_manifest.json"
-    require_files(manifest_path, output_folder / "document.md")
+    require_files(manifest_path)
     manifest: dict[str, Any] = read_json(manifest_path)
 
-    chandra_complete = True
-    chandra_successful_pages = 0
-    chandra_failed_pages = 0
-    chandra_merge_partial_pages = 0
-    quality_retry_improved_pages = 0
-    quality_retry_not_improved_pages = 0
-    page_markdown = read_optional_text(output_folder / "document_pages.md") or ""
-
-    for page in manifest.get("pages", []):
-        if "chandra_pending" not in page.get("routes", []):
-            continue
-
-        page_number = int(page["page_number"])
-        result_path = (
-            output_folder / "chandra" / f"page_{page_number:03d}" / "result.json"
-        )
-        result = read_json(result_path) if result_path.is_file() else None
-        succeeded = bool(
-            result
-            and result.get("status") == "success"
-            and result.get("output_quality", "complete") == "complete"
-            and str(result.get("parsed_markdown") or "").strip()
-        )
-
-        if succeeded:
-            discovered_formula_blocks = [
-                block
-                for block in result.get("layout_blocks", [])
-                if str(block.get("label") or "").casefold()
-                in {"equation-block", "equation", "formula"}
-            ]
-            if discovered_formula_blocks:
-                page["page_class"] = "formula_page"
-                page.setdefault("route_reason_codes", []).append(
-                    "chandra_equation_block"
-                )
-                page.setdefault("formula_regions", []).extend({
-                    "bounding_box": block.get("bounding_box"),
-                    "source": "chandra_equation_block",
-                    "label": block.get("label"),
-                } for block in discovered_formula_blocks)
-            reconciled, reconciliation = reconcile_chandra_page_blocks(
-                page, result
-            )
-            quality_config, _ = load_config()
-            original_path = Path(str(page.get("docling_markdown_file") or ""))
-            original_page = (
-                read_optional_text(original_path)
-                if original_path.is_file()
-                else ""
-            ) or ""
-            original_quality = clean_page(
-                original_page,
-                quality_config,
-                page_number=page_number,
-                ocr_confidence=page.get("tesseract_quality") or None,
-            )
-            retry_quality = clean_page(
-                reconciled,
-                quality_config,
-                page_number=page_number,
-            )
-            is_quality_retry = "TEXT_QUALITY_OCR_FAILURE" in page.get(
-                "route_reason_codes", []
-            )
-            retry_improved = not is_quality_retry or (
-                not original_page.strip()
-                or retry_quality.quality_score > original_quality.quality_score
-            )
-            if is_quality_retry:
-                page["quality_retry"] = {
-                    "attempts": 1,
-                    "original_quality_score": original_quality.quality_score,
-                    "retry_quality_score": retry_quality.quality_score,
-                    "improved": retry_improved,
-                    "selected_attempt": 2 if retry_improved else 1,
-                }
-                if retry_improved:
-                    quality_retry_improved_pages += 1
-                else:
-                    quality_retry_not_improved_pages += 1
-            page["block_reconciliation"] = reconciliation
-            page["merge_status"] = reconciliation["status"]
-            if retry_improved:
-                page_markdown, replaced = replace_page_boundary_markdown(
-                    page_markdown,
-                    page_number,
-                    reconciled,
-                )
-            else:
-                replaced = True
-                page["selected_text_source"] = "docling_quality_retained"
-            chandra_successful_pages += 1
-            if reconciliation["status"] == "merge_partial":
-                chandra_merge_partial_pages += 1
-                # Partial geometric matching is uncertainty metadata. The page
-                # remains complete when readable Chandra text was inserted and
-                # authoritative Docling structures were retained.
-            if not replaced:
-                succeeded = False
-                chandra_complete = False
-                chandra_failed_pages += 1
-                chandra_successful_pages -= 1
-                page["merge_status"] = "failed_docling_fallback"
-                page["selected_text_source"] = "docling_fallback"
-            page["routes"] = [
-                (
-                    "chandra_merge_partial"
-                    if succeeded and reconciliation["status"] == "merge_partial"
-                    else "chandra_complete"
-                    if succeeded
-                    else "chandra_failed_docling_fallback"
-                )
-                if route == "chandra_pending"
-                else route
-                for route in page["routes"]
-            ]
-        else:
-            chandra_complete = False
-            chandra_failed_pages += 1
-            page["merge_status"] = "failed_docling_fallback"
-            page["selected_text_source"] = "docling_fallback"
-            page["routes"] = [
-                "chandra_failed_docling_fallback"
-                if route == "chandra_pending"
-                else route
-                for route in page["routes"]
-            ]
-        if result and not succeeded:
-            page["chandra_result"] = {
-                **result,
-                "status": "failed",
-                "fallback": "docling_text_retained",
-            }
-        else:
-            page["chandra_result"] = result or {
-                "status": "missing",
-                "fallback": "docling_text_retained",
-            }
-
-    if manifest.get("chandra_task_count", 0):
-        write_text_secure(output_folder / "document_with_chandra.md", page_markdown)
-
-    completed_charts = 0
-    completed_photographs = 0
-    completed_maps = 0
-
-    for page in manifest["pages"]:
-        picture_outcomes: dict[str, list[str]] = defaultdict(list)
-
-        for picture in page["pictures"]:
-            chart_folder_value = picture.get("granite_output_folder")
-
-            if not chart_folder_value:
-                continue
-
-            granite_folder = validated_granite_output_folder(
-                output_folder,
-                chart_folder_value,
-            )
-            metadata_path = granite_folder / "granite_metadata.json"
-            metadata = read_json(metadata_path) if metadata_path.is_file() else None
-            task_type = str(
-                picture.get("granite_task_type")
-                or (metadata or {}).get("task_type")
-                or "chart"
-            )
-            chart_data = read_chart_data(granite_folder)
-            picture_summary = read_optional_text(
-                granite_folder / "picture_summary.txt"
-            )
-            summary = read_optional_text(
-                granite_folder / "chart_summary.txt"
-            ) if task_type == "chart" else picture_summary
-            granite_success = bool(
-                metadata
-                and metadata.get("status") == "success"
-                and granite_result_is_compatible(metadata, task_type)
-                and (chart_data if task_type == "chart" else summary)
-            )
-            outcome = (
-                "success"
-                if granite_success
-                else "language_mismatch"
-                if metadata and metadata.get("status") == "language_mismatch"
-                else "failed"
-                if metadata and metadata.get("status") == "failed"
-                else "missing"
-            )
-            granite_result = {
-                "status": outcome,
-                "task_type": task_type,
-                "chart_data": chart_data,
-                "chart_summary": summary if task_type == "chart" else None,
-                "picture_summary": (
-                    summary if task_type in {"photograph", "map"} else None
-                ),
-                "output_language": (
-                    metadata.get("output_language")
-                    if metadata
-                    else picture.get("output_language")
-                ),
-                "metadata": metadata,
-                "error": (metadata or {}).get("error"),
-            }
-
-            if granite_success:
-                if task_type == "chart":
-                    completed_charts += 1
-                elif task_type == "photograph":
-                    completed_photographs += 1
-                elif task_type == "map":
-                    completed_maps += 1
-
-            picture_outcomes[task_type].append(outcome)
-            picture["granite_result"] = granite_result
-
-        for task_type, outcomes in picture_outcomes.items():
-            if "failed" in outcomes:
-                page_outcome = "failed"
-            elif "language_mismatch" in outcomes:
-                page_outcome = "language_mismatch"
-            elif "missing" in outcomes:
-                page_outcome = "missing"
-            else:
-                page_outcome = "complete"
-
-            page["routes"] = [
-                f"granite_{task_type}_{page_outcome}"
-                if route == f"granite_{task_type}_pending"
-                else route
-                for route in page["routes"]
-            ]
-
-    asset_manifest: dict[str, Any] = {"assets": []}
-    asset_manifest_path = output_folder / "assets" / "manifest.json"
-    if asset_manifest_path.is_file():
-        asset_manifest = read_json(asset_manifest_path)
-        pages_by_number = {
-            int(page["page_number"]): page for page in manifest["pages"]
-        }
-        for asset in asset_manifest.get("assets", []):
-            page = pages_by_number.get(int(asset.get("page_number", 0) or 0), {})
-            if asset.get("routed_model") == "chandra":
-                result = page.get("chandra_result", {})
-                asset["result_status"] = result.get("status", "missing")
-            elif asset.get("routed_model") == "granite":
-                picture_number = int(asset.get("picture_number", 0) or 0)
-                picture = next(
-                    (
-                        item
-                        for item in page.get("pictures", [])
-                        if int(item.get("page_picture_number", 0) or 0)
-                        == picture_number
-                    ),
-                    {},
-                )
-                asset["result_status"] = picture.get(
-                    "granite_result", {}
-                ).get("status", "missing")
-        write_json(asset_manifest_path, asset_manifest)
-
-    structured_forms = load_structured_forms(output_folder)
-    forms = prepare_forms_for_finalize(
-        structured_forms.get("forms", []),
-        manifest,
-    )
-    structured_forms["forms"] = forms
-    successful_forms = sum(form.get("status") == "success" for form in forms)
-    partial_forms = sum(form.get("status") == "partial" for form in forms)
-    uncertain_forms = sum(
-        form.get("field_completeness") == "unknown" for form in forms
-    )
-    charts_complete = completed_charts == manifest.get("chart_task_count", 0)
-    photographs_complete = completed_photographs == manifest.get(
-        "photograph_task_count", 0
-    )
-    maps_complete = completed_maps == manifest.get("map_task_count", 0)
-    picture_crops_complete = (
-        manifest.get("picture_crop_failure_count", 0) == 0
-    )
-    forms_complete = all(form.get("status") == "success" for form in forms)
-    document_language_info = manifest.get("document_language", {})
-    document_output_language = normalized_output_language(
-        document_language_info.get("language")
-        if isinstance(document_language_info, dict)
-        else document_language_info
-    )
-    document_labels = DOCUMENT_MARKDOWN_LABELS[document_output_language]
-
-    table_files = sorted((output_folder / "tables").glob("*.csv"))
-    # Page-bounded Markdown records the selected source for every page. The
-    # unbounded document.md remains the untouched raw Docling artifact.
-    raw_document_markdown = (
-        page_markdown
-        or read_optional_text(output_folder / "document.md")
-        or ""
-    )
-    rendered_table_markdown, table_rendering = (
-        replace_markdown_tables_with_html(
-            raw_document_markdown,
-            table_files,
-            document_output_language,
-        )
-    )
-    write_text_secure(
-        output_folder / "document_with_html_tables.md", rendered_table_markdown
-    )
-
-    document_result = {
-        **manifest,
-        "result_schema_version": "final-result-2.1",
-        "completed_chart_count": completed_charts,
-        "completed_photograph_count": completed_photographs,
-        "completed_map_count": completed_maps,
-        "structured_forms": structured_forms,
-        "table_rendering": table_rendering,
-        "pipeline_complete": (
-            charts_complete
-            and photographs_complete
-            and maps_complete
-            and picture_crops_complete
-            and forms_complete
-            and chandra_complete
-        ),
-        "chandra_successful_page_count": chandra_successful_pages,
-        "chandra_failed_page_count": chandra_failed_pages,
-        "chandra_merge_partial_page_count": chandra_merge_partial_pages,
-        "pages_retried_for_quality": (
-            quality_retry_improved_pages + quality_retry_not_improved_pages
-        ),
-        "retry_improved_page_count": quality_retry_improved_pages,
-        "retry_failed_to_improve_count": quality_retry_not_improved_pages,
-    }
-
-    rendered_chart_markdown, chart_placement = (
-        place_chart_results_in_document(
-            rendered_table_markdown,
-            document_result,
-            output_folder,
-            document_output_language,
-        )
-    )
-    rendered_chart_markdown, decorative_labels_removed = (
-        remove_excluded_picture_labels(
-            rendered_chart_markdown,
-            document_result,
-        )
-    )
-    chart_placement["decorative_labels_removed"] = decorative_labels_removed
-    document_result["chart_placement"] = chart_placement
-    document_result["picture_placement_status"] = chart_placement[
-        "picture_placement_status"
-    ]
-
-    write_text_secure(
-        output_folder / "document_with_inline_charts.md",
-        rendered_chart_markdown,
-    )
-
-    rendered_document_markdown, form_placement = (
-        place_form_results_in_document(
-            rendered_chart_markdown,
-            forms,
-            manifest,
-            output_folder,
-        )
-    )
-    native_widgets_path = output_folder / "forms" / "native_widgets.json"
-    native_widgets = (
-        read_json(native_widgets_path)
-        if native_widgets_path.is_file()
-        else []
-    )
-    backfill_legacy_widget_flags(forms, native_widgets)
-    document_result["form_placement"] = form_placement
-    if len(rendered_chart_markdown) > MAX_TRAINING_TEXT_CHARACTERS:
-        raise ValueError(
-            "Training source exceeds the supported size limit: "
-            f"{len(rendered_chart_markdown)} characters"
-        )
-
-    all_native_widget_forms = [
-        form
-        for form in forms
-        if form.get("method") == "pymupdf_native_widgets"
-    ]
-    native_widget_forms = training_native_widget_forms(forms)
-    training_form_blocks = cache_training_form_blocks(
-        native_widget_forms,
-        len(rendered_chart_markdown),
-    )
-    def training_form_block(form: dict[str, Any]) -> str:
-        return training_form_blocks[id(form)]
-
-    training_document_markdown, training_form_placement = (
-        place_form_results_in_document(
-            rendered_chart_markdown,
-            native_widget_forms,
-            manifest,
-            output_folder,
-            block_builder=training_form_block,
-        )
-    )
-    training_markdown, training_text_metadata = build_training_markdown(
-        training_document_markdown,
-        native_widget_forms,
-        page_confidences={
-            int(page["page_number"]): dict(page.get("tesseract_quality") or {})
-            for page in manifest.get("pages", [])
-            if page.get("tesseract_quality")
-        },
-    )
-    training_text_metadata["action_buttons_discarded"] = sum(
-        training_form_text(form)[1] for form in all_native_widget_forms
-    )
-    training_text_metadata["form_placement"] = training_form_placement
-    training_text_metadata["docling_form_blocks_omitted_as_duplicates"] = (
-        sum(
-            form.get("method") != "pymupdf_native_widgets"
-            for form in forms
-        )
-    )
-    document_result["training_text"] = training_text_metadata
-    write_json(output_folder / "document_result.json", document_result)
-
-    write_text_secure(
-        output_folder / "document_with_inline_forms.md",
-        rendered_document_markdown,
-    )
-    write_text_secure(output_folder / "training_text.md", training_markdown)
-    write_text_secure(
-        output_folder / "evaluation_text.md",
-        normalize_evaluation_markdown(rendered_document_markdown),
-    )
-
-    markdown_parts = [
-        f"# {document_labels['final_title']}",
-        "",
-        f"**{document_labels['source']}:** `{manifest['source_pdf']}`",
-        "",
-        f"## {document_labels['extracted_document']}",
-        "",
-        rendered_document_markdown,
-    ]
-    combined_markdown = "\n".join(markdown_parts).strip() + "\n"
-    write_text_secure(
-        output_folder / "combined_result.md",
-        combined_markdown,
-    )
-    from markdown_jsonl import markdown_to_jsonl
-    write_text_secure(
-        output_folder / "combined_result.jsonl",
-        markdown_to_jsonl(
-            combined_markdown,
-            {
-                "source_pdf": manifest["source_pdf"],
-                "page_count": manifest["page_count"],
-            },
-        ),
-    )
-
-    form_fields_extracted = sum(
-        len(form.get("fields", {})) for form in forms
-    )
-    readable_form_pages = sum(bool(form.get("readable_text")) for form in forms)
-    granite_load, granite_inference = granite_runtime_values(output_folder)
-    inspection_runtime = float(
-        manifest.get("inspection_runtime_seconds", 0.0) or 0.0
-    )
-    docling_runtime = float(
-        manifest.get("docling_runtime_seconds", 0.0) or 0.0
-    )
-    tesseract_probe_runtime = sum(
-        float(page.get("tesseract_quality", {}).get("runtime_seconds", 0.0) or 0.0)
-        for page in manifest.get("pages", [])
-    )
-    chandra_runtime = sum(
-        float((page.get("chandra_result") or {}).get("runtime_seconds", 0.0) or 0.0)
-        for page in manifest.get("pages", [])
-    )
-    source_counts = Counter(
-        str(page.get("selected_text_source") or "unknown")
-        for page in manifest.get("pages", [])
-    )
-    chandra_reason_counts = Counter(
-        reason
-        for page in manifest.get("pages", [])
-        if page.get("chandra_routing", {}).get("selected")
-        for reason in page.get("route_reason_codes", [])
-    )
-    merge_counts = Counter(
-        str(page.get("merge_status") or "unknown")
-        for page in manifest.get("pages", [])
-    )
-    formula_pages = [
-        page for page in manifest.get("pages", [])
-        if page.get("page_class") == "formula_page"
-    ]
-    summary_language_counts = Counter()
-    for page in manifest.get("pages", []):
-        for picture in page.get("pictures", []):
-            metadata = (picture.get("granite_result") or {}).get("metadata") or {}
-            summary_language_counts[str(metadata.get("published_language") or "none")] += 1
-
-    summary = {
-        "pipeline_version": PIPELINE_VERSION,
-        "source_pdf": manifest["source_pdf"],
-        "document_language": manifest.get("document_language", {}),
-        "pages": manifest["page_count"],
-        "tables": manifest["table_count"],
-        "table_display_format": table_rendering["display_format"],
-        "table_html_replacements": table_rendering[
-            "html_tables_replaced_in_document"
-        ],
-        "table_html_fallbacks": table_rendering[
-            "html_tables_appended_as_fallback"
-        ],
-        "pictures": manifest["picture_count"],
-        "charts_detected": manifest["chart_task_count"],
-        "charts_completed": completed_charts,
-        "photographs_detected": manifest.get("photograph_task_count", 0),
-        "photographs_completed": completed_photographs,
-        "maps_detected": manifest.get("map_task_count", 0),
-        "maps_completed": completed_maps,
-        "informative_pictures_queued": manifest.get(
-            "informative_picture_task_count",
-            manifest.get("chart_task_count", 0),
-        ),
-        "picture_crop_failures": manifest.get(
-            "picture_crop_failure_count", 0
-        ),
-        "charts_inserted_inline": chart_placement[
-            "charts_inserted_inline"
-        ],
-        "chart_inline_fallbacks": chart_placement[
-            "charts_appended_as_fallback"
-        ],
-        "photographs_inserted_inline": chart_placement[
-            "photographs_inserted_inline"
-        ],
-        "photograph_inline_fallbacks": chart_placement[
-            "photographs_appended_as_fallback"
-        ],
-        "maps_inserted_inline": chart_placement["maps_inserted_inline"],
-        "map_inline_fallbacks": chart_placement["maps_appended_as_fallback"],
-        "picture_placement_status": chart_placement[
-            "picture_placement_status"
-        ],
-        "picture_page_fallbacks": chart_placement[
-            "page_fallbacks_inserted"
-        ],
-        "picture_document_fallbacks": chart_placement[
-            "document_fallbacks_inserted"
-        ],
-        "image_placeholders_found": chart_placement[
-            "image_placeholders_found"
-        ],
-        "form_pages_structured": len(forms),
-        "form_pages_successful": successful_forms,
-        "form_pages_partial": partial_forms,
-        "form_pages_field_completeness_unknown": uncertain_forms,
-        "form_fields_extracted": form_fields_extracted,
-        "readable_form_pages": readable_form_pages,
-        "forms_inserted_inline": form_placement[
-            "forms_inserted_inline"
-        ],
-        "forms_positioned_by_source_anchor": form_placement[
-            "forms_positioned_by_source_anchor"
-        ],
-        "form_page_fallbacks": form_placement[
-            "forms_positioned_by_page_fallback"
-        ],
-        "form_document_fallbacks": form_placement[
-            "forms_appended_as_document_fallback"
-        ],
-        "form_output_language_counts": dict(
-            Counter(
-                normalized_output_language(form.get("output_language"))
-                for form in forms
-            )
-        ),
-        "native_widgets": manifest["widget_count"],
-        "training_text_file": training_text_metadata["output_file"],
-        "training_form_blocks_simplified": training_text_metadata[
-            "form_blocks_simplified"
-        ],
-        "training_action_buttons_discarded": training_text_metadata[
-            "action_buttons_discarded"
-        ],
-        "training_image_placeholders_discarded": training_text_metadata[
-            "unresolved_image_placeholders_discarded"
-        ],
-        "training_lines_processed": training_text_metadata["line_count"],
-        "training_lines_removed": training_text_metadata["removed_line_count"],
-        "training_characters_removed": training_text_metadata["removed_char_count"],
-        "training_quality_score": training_text_metadata["quality_score"],
-        "training_quality_flags": training_text_metadata["flags"],
-        "documents_with_quality_warnings": int(
-            bool(training_text_metadata["flags"])
-        ),
-        "pages_retried_for_quality": document_result[
-            "pages_retried_for_quality"
-        ],
-        "retry_improved_page_count": document_result[
-            "retry_improved_page_count"
-        ],
-        "retry_failed_to_improve_count": document_result[
-            "retry_failed_to_improve_count"
-        ],
-        "document_is_scanned_candidate": manifest[
-            "document_is_scanned_candidate"
-        ],
-        "inspection_runtime_seconds": round(inspection_runtime, 4),
-        "docling_runtime_seconds": round(docling_runtime, 4),
-        "granite_model_load_seconds": round(granite_load, 4),
-        "granite_inference_seconds": round(granite_inference, 4),
-        "known_component_runtime_seconds": round(
-            inspection_runtime
-            + docling_runtime
-            + granite_load
-            + granite_inference
-            + tesseract_probe_runtime
-            + chandra_runtime,
-            4,
-        ),
-        "pipeline_complete": document_result["pipeline_complete"],
-        "chandra_routing_mode": manifest.get("chandra_routing_mode", "off"),
-        "chandra_pages_selected": manifest.get("chandra_selected_page_count", 0),
-        "chandra_tasks": manifest.get("chandra_task_count", 0),
-        "chandra_pages_completed": chandra_successful_pages,
-        "chandra_pages_failed": chandra_failed_pages,
-        "chandra_merge_partial_pages": chandra_merge_partial_pages,
-        "selected_text_source_counts": dict(source_counts),
-        "chandra_reason_counts": dict(chandra_reason_counts),
-        "routing_confusion_category_counts": {"unlabeled": manifest["page_count"]},
-        "formula_outcomes": {
-            "detected_pages": len(formula_pages),
-            "selected_pages": sum(
-                page.get("chandra_routing", {}).get("selected", False)
-                for page in formula_pages
-            ),
-            "submitted_pages": sum(
-                page.get("chandra_routing", {}).get("submit", False)
-                for page in formula_pages
-            ),
-            "equations_retained": sum(
-                len((page.get("chandra_result") or {}).get("equations") or [])
-                for page in formula_pages
-            ),
-        },
-        "summary_language_counts": dict(summary_language_counts),
-        "block_merge_outcome_counts": dict(merge_counts),
-        "tesseract_probe_runtime_seconds": round(
-            tesseract_probe_runtime, 4
-        ),
-        "chandra_runtime_seconds": round(chandra_runtime, 4),
-    }
-    source_pdf_copy = manifest.get("source_pdf_copy")
-    if source_pdf_copy == "source.pdf" and (
-        output_folder / source_pdf_copy
-    ).is_file():
-        summary["source_pdf_copy"] = source_pdf_copy
-    # Build the canonical layer after its inputs are final, but before the
-    # successful run summary is published. Debug output failures are fatal only
-    # when the caller explicitly requested the canonical JSON artifact.
-    from canonical_document import build_canonical_document
-
-    checkpoint_summary_path = output_folder / "page_checkpoint_summary.json"
-    checkpoint_summary = (
-        read_json(checkpoint_summary_path)
-        if checkpoint_summary_path.is_file()
-        else None
-    )
-    docling_document_path = output_folder / "document.json"
-    docling_document = (
-        read_json(docling_document_path)
-        if docling_document_path.is_file()
-        else {}
-    )
-    copied_source_pdf = output_folder / "source.pdf"
-    original_source_pdf = Path(str(manifest["source_pdf"])).expanduser()
-    source_pdf = (
-        copied_source_pdf if copied_source_pdf.is_file() else original_source_pdf
-    )
-    write_canonical_json = getattr(args, "write_canonical_json", False)
-    try:
-        canonical_document = build_canonical_document(
-            source_pdf=source_pdf,
-            source_occurrence_path=str(manifest["source_pdf"]),
-            training_text=training_markdown,
-            docling_document=docling_document,
-            document_result=document_result,
-            forms=forms,
-            asset_manifest=asset_manifest,
-            native_widgets=native_widgets,
-            checkpoint_summary=checkpoint_summary,
-        )
-        if write_canonical_json:
-            write_json(
-                output_folder / "canonical_document.json",
-                canonical_document,
-            )
-    except Exception as error:
-        if write_canonical_json:
-            raise
-        print(
-            "Warning: CanonicalDocument construction failed; legacy "
-            f"finalization will continue: {type(error).__name__}: {error}",
-            file=sys.stderr,
-        )
-
+    document = assemble_document(output_folder)
+    validate_document(document)
+    write_json(output_folder / "canonical_document.json", document)
+    summary = completion_summary(document, manifest, output_folder)
     write_json(output_folder / "run_summary.json", summary)
 
-    print("Final pipeline output created.")
     print(json.dumps(summary, indent=2))
     print(f"Output folder: {output_folder}")
+    if document["assembly"]["status"] == "failed":
+        raise RuntimeError(
+            "Document assembly failed: "
+            + ", ".join(document["assembly"]["fatal_errors"])
+        )
 
 
 # ---------------------------------------------------------------------------

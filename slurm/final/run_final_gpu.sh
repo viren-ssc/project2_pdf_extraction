@@ -39,10 +39,6 @@ case "$OUTPUT_FOLDER" in
 esac
 
 TASKS_FILE="$OUTPUT_FOLDER/picture_tasks.jsonl"
-
-if [[ ! -f "$TASKS_FILE" ]]; then
-    TASKS_FILE="$OUTPUT_FOLDER/chart_tasks.jsonl"
-fi
 PIPELINE_SCRIPT="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline.py"
 GRANITE_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-granite-v100/bin/python"
 

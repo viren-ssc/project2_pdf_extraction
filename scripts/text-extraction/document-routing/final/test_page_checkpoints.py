@@ -49,17 +49,9 @@ def page_extractor(fail_page: int | None = None):
     def extract(output: Path, page_number: int) -> None:
         if page_number == fail_page:
             raise RuntimeError(f"injected failure on page {page_number}")
-        for folder in (
-            output / "assets", output / "tables", output / "pages" / "markdown"
-        ):
+        for folder in (output / "assets", output / "tables"):
             folder.mkdir(parents=True, exist_ok=True)
-        markdown = (
-            f"<!-- page-boundary:start:{page_number} -->\n"
-            f"Page {page_number}\n"
-            f"<!-- page-boundary:end:{page_number} -->\n"
-        )
-        (output / "document_pages.md").write_text(markdown, encoding="utf-8")
-        (output / "document.md").write_text(markdown, encoding="utf-8")
+        (output / "document.md").write_text(f"Page {page_number}\n", encoding="utf-8")
         write_json(output / "document.json", {
             "schema_name": "DoclingDocument",
             "version": "1.10.0",
@@ -86,13 +78,10 @@ def page_extractor(fail_page: int | None = None):
                 str(page_number): {"page_no": page_number},
             },
         })
-        page_markdown = output / "pages" / "markdown" / f"page_{page_number:03d}.md"
-        page_markdown.write_text(markdown, encoding="utf-8")
         table = output / "tables" / f"page_{page_number:03d}_table_01.csv"
         table.write_text("value\n1\n", encoding="utf-8")
         page = {
             "page_number": page_number,
-            "docling_markdown_file": str(page_markdown),
             "tables": [{"csv_file": str(table)}],
             "pictures": [],
         }
@@ -128,7 +117,6 @@ def page_extractor(fail_page: int | None = None):
         )
         (output / "chandra_tasks.jsonl").write_text("", encoding="utf-8")
         (output / "picture_tasks.jsonl").write_text("", encoding="utf-8")
-        (output / "chart_tasks.jsonl").write_text("", encoding="utf-8")
         write_json(output / "assets" / "manifest.json", {
             "schema_version": "asset-manifest-1.0", "assets": []
         })
@@ -167,13 +155,13 @@ class PageCheckpointTests(unittest.TestCase):
             store, _source = self.make_store(root)
             first, _ = store.commit_page(1, page_extractor())
             second, _ = store.commit_page(2, page_extractor())
-            first_mtime = (first / "document_pages.md").stat().st_mtime_ns
+            first_mtime = (first / "document.md").stat().st_mtime_ns
             with self.assertRaisesRegex(RuntimeError, "page 3"):
                 store.commit_page(3, page_extractor(fail_page=3))
             self.assertIsNotNone(store.reusable_generation(1))
             self.assertIsNotNone(store.reusable_generation(2))
             self.assertEqual(
-                (first / "document_pages.md").stat().st_mtime_ns,
+                (first / "document.md").stat().st_mtime_ns,
                 first_mtime,
             )
             third, _ = store.commit_page(3, page_extractor())
@@ -186,7 +174,7 @@ class PageCheckpointTests(unittest.TestCase):
         with test_directory() as root:
             store, source = self.make_store(root)
             generation, _ = store.commit_page(1, page_extractor())
-            (generation / "document_pages.md").write_text("corrupt", encoding="utf-8")
+            (generation / "document.md").write_text("corrupt", encoding="utf-8")
             self.assertIsNone(store.reusable_generation(1))
             changed = PageCheckpointStore(
                 root / "checkpoints", source, 3, {"pipeline": "changed"}
@@ -213,8 +201,10 @@ class PageCheckpointTests(unittest.TestCase):
                 [item["page_number"] for item in manifest["pages"]],
                 [1, 2, 3],
             )
-            markdown = (output / "document_pages.md").read_text(encoding="utf-8")
+            markdown = (output / "document.md").read_text(encoding="utf-8")
             self.assertLess(markdown.index("Page 1"), markdown.index("Page 3"))
+            self.assertFalse((output / "document_pages.md").exists())
+            self.assertFalse((output / "chart_tasks.jsonl").exists())
             self.assertEqual(len(list((output / "tables").glob("*.csv"))), 3)
             self.assertEqual(manifest["page_checkpointing"]["pages_reused"], 2)
             document = json.loads(
@@ -382,8 +372,11 @@ class DoclingPageRangeTests(unittest.TestCase):
             self.assertEqual(manifest["source_page_numbers"], [7])
             self.assertEqual(manifest["pages"][0]["page_number"], 7)
             self.assertTrue(
-                (output / "pages" / "markdown" / "page_007.md").is_file()
+                (output / "pages" / "docling-text" / "page_007.txt").is_file()
             )
+            self.assertFalse((output / "pages" / "markdown").exists())
+            self.assertFalse((output / "document_pages.md").exists())
+            self.assertFalse((output / "chart_tasks.jsonl").exists())
 
     def test_checkpoint_pages_publish_before_document_merge(self) -> None:
         with test_directory() as root:

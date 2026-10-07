@@ -697,9 +697,6 @@ class GpuTaskQueue:
         task_file = run_folder / "picture_tasks.jsonl"
 
         if not task_file.is_file():
-            task_file = run_folder / "chart_tasks.jsonl"
-
-        if not task_file.is_file():
             raise FileNotFoundError(f"Picture task file is missing: {run_folder}")
 
         if task_file.stat().st_size > MAX_TASK_FILE_BYTES:
@@ -722,12 +719,6 @@ class GpuTaskQueue:
 
             try:
                 raw_task = json.loads(line)
-
-                if task_file.name == "chart_tasks.jsonl":
-                    raw_task = pipeline.normalize_legacy_granite_task(
-                        raw_task, run_folder
-                    )
-
                 task = pipeline.validate_granite_task(
                     raw_task, {run_folder}
                 )

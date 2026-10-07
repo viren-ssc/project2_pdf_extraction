@@ -1,4 +1,4 @@
-"""Form detection, structuring, and finalize-time form preparation."""
+"""Form detection, structuring, and readable flattened-form text."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from typing import Any
 
 from common import (
     nonempty_lines,
+    normalize_text,
     normalized_output_language,
     read_json,
     require_files,
     write_json,
     write_text_secure,
 )
-from legacy_rendering import FORM_TEXT_LABELS, render_generic_form
 
 
 # Form detection should not depend on a fixed list of field names. Real WARC
@@ -36,6 +36,28 @@ EMPTY_FIELD_PATTERN = re.compile(
 FILL_LINE_PATTERN = re.compile(
     r"(?:_{3,}|\.{5,}|-{5,})"
 )
+
+# Unknown language stays explicit with bilingual labels.
+FORM_TEXT_LABELS = {
+    "en": {
+        "interactive_title": "Interactive PDF form",
+        "flattened_title": "Possible flattened form",
+        "not_extracted": "[Not extracted]",
+        "unnamed_field": "Field",
+    },
+    "fr": {
+        "interactive_title": "Formulaire PDF interactif",
+        "flattened_title": "Formulaire aplati possible",
+        "not_extracted": "[Non extrait]",
+        "unnamed_field": "Champ",
+    },
+    "unknown": {
+        "interactive_title": "Interactive PDF form / Formulaire PDF interactif",
+        "flattened_title": "Possible flattened form / Formulaire aplati possible",
+        "not_extracted": "[Not extracted / Non extrait]",
+        "unnamed_field": "Field / Champ",
+    },
+}
 
 
 # ---------------------------------------------------------------------------
@@ -326,6 +348,71 @@ def generic_form_candidates(text: str) -> list[dict[str, Any]]:
     return candidates
 
 
+def readable_fallback_field_label(
+    field_name: str,
+    field: dict[str, Any],
+    language: str,
+    index: int,
+) -> str:
+    """Choose a readable source label without exposing internal key names."""
+
+    for key in ("field_label", "matched_label"):
+        label = str(field.get(key) or "").strip()
+
+        if label:
+            return label
+
+    field_labels = field.get("labels", [])
+
+    if field_labels:
+        return str(field_labels[0])
+
+    if field_name.startswith(("unnamed_widget_", "field_")):
+        return f"{FORM_TEXT_LABELS[language]['unnamed_field']} {index}"
+
+    return field_name.replace("_", " ").title()
+
+
+def render_generic_form(
+    fields: dict[str, dict[str, Any]],
+    method: str,
+    language: str,
+) -> str:
+    """Create readable widget or flattened-form text in the PDF language."""
+
+    language = normalized_output_language(language)
+    labels = FORM_TEXT_LABELS[language]
+    title = (
+        labels["interactive_title"]
+        if method == "pymupdf_native_widgets"
+        else labels["flattened_title"]
+    )
+    lines = [title, ""]
+
+    for index, (field_name, field) in enumerate(fields.items(), start=1):
+        label = readable_fallback_field_label(
+            field_name,
+            field,
+            language,
+            index,
+        )
+        value = field.get("value")
+        field_type = normalize_text(field.get("field_type"))
+
+        if "checkbox" in field_type or "radio" in field_type:
+            marker = "[x]" if value is True else "[ ]" if value is False else "[?]"
+            lines.append(f"{marker} {label}")
+        else:
+            rendered_value = (
+                str(value)
+                if value is not None
+                else labels["not_extracted"]
+            )
+            lines.append(f"{label}: {rendered_value}")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def structure_native_widgets(
     widgets: list[dict[str, Any]],
 ) -> dict[str, Any]:
@@ -518,138 +605,3 @@ def run_form_processing(
             f"Page {form['page_number']}: "
             f"{form['method']} ({form['status']})"
         )
-
-
-# ---------------------------------------------------------------------------
-# Finalize-time form preparation
-# ---------------------------------------------------------------------------
-
-
-def load_structured_forms(output_folder: Path) -> dict[str, Any]:
-    path = output_folder / "forms" / "structured_forms.json"
-
-    if path.is_file():
-        return read_json(path)
-
-    return {
-        "form_page_count": 0,
-        "forms": [],
-    }
-
-
-def prepare_forms_for_finalize(
-    forms: list[dict[str, Any]],
-    manifest: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """Backfill language metadata and localized readable text for old runs."""
-
-    document_language_info = manifest.get("document_language", {})
-    document_language = normalized_output_language(
-        document_language_info.get("language")
-        if isinstance(document_language_info, dict)
-        else document_language_info
-    )
-    page_languages = {
-        int(page.get("page_number", 0) or 0): normalized_output_language(
-            (page.get("detected_language") or {}).get("language")
-            if isinstance(page.get("detected_language"), dict)
-            else page.get("detected_language")
-        )
-        for page in manifest.get("pages", [])
-    }
-    prepared: list[dict[str, Any]] = []
-
-    for original in forms:
-        form = dict(original)
-        page_number = int(form.get("page_number", 0) or 0)
-        language = str(form.get("output_language") or "").lower()
-
-        if language not in {"en", "fr"}:
-            language = page_languages.get(page_number, document_language)
-            form["output_language"] = language
-            form["language_source"] = "finalize_backfill"
-
-        method = str(form.get("method") or "")
-
-        if method == "docling_generic_form_parser":
-            # Older final-1.8 runs used "partial" to mean that exhaustive
-            # field coverage was unknowable without a template. Treat those
-            # records as successful extraction while preserving uncertainty.
-            if form.get("status") == "partial":
-                form["status"] = "success"
-
-            form.setdefault("field_completeness", "unknown")
-            form.setdefault("schema_applied", False)
-
-        if method in {
-            "pymupdf_native_widgets",
-            "docling_generic_form_parser",
-        }:
-            form["readable_text"] = render_generic_form(
-                fields=form.get("fields", {}),
-                method=method,
-                language=language,
-            ).rstrip("\n")
-        else:
-            readable = str(form.get("readable_text") or "")
-            expected = FORM_TEXT_LABELS[language]["not_extracted"]
-            other_language = "fr" if language == "en" else "en"
-            readable = readable.replace(
-                FORM_TEXT_LABELS[other_language]["not_extracted"],
-                expected,
-            )
-            form["readable_text"] = readable
-
-        prepared.append(form)
-
-    return prepared
-
-
-def backfill_legacy_widget_flags(
-    forms: list[dict[str, Any]],
-    widgets: list[dict[str, Any]],
-) -> None:
-    """Restore PDF field flags missing from older structured form outputs."""
-
-    widget_flags: dict[tuple[int, str], int] = {}
-    widget_flags_by_bbox: dict[tuple[int, tuple[float, ...]], int] = {}
-    unnamed_counts: dict[int, int] = defaultdict(int)
-
-    for widget in widgets:
-        page_number = int(widget.get("page_number", 0) or 0)
-        field_name = str(widget.get("field_name") or "").strip()
-        flags = int(widget.get("field_flags", 0) or 0)
-
-        if not field_name:
-            unnamed_counts[page_number] += 1
-            field_name = f"unnamed_widget_{unnamed_counts[page_number]}"
-
-        widget_flags[(page_number, field_name)] = flags
-        bbox = tuple(float(value) for value in widget.get("bbox", []) or [])
-
-        if len(bbox) == 4:
-            widget_flags_by_bbox[(page_number, bbox)] = flags
-
-    for form in forms:
-        if form.get("method") != "pymupdf_native_widgets":
-            continue
-
-        page_number = int(form.get("page_number", 0) or 0)
-
-        for field_name, field in form.get("fields", {}).items():
-            if "field_flags" in field:
-                continue
-
-            stable_name = str(field.get("field_name") or field_name).strip()
-            flags = widget_flags.get((page_number, stable_name))
-
-            if flags is None:
-                bbox = tuple(
-                    float(value) for value in field.get("bbox", []) or []
-                )
-
-                if len(bbox) == 4:
-                    flags = widget_flags_by_bbox.get((page_number, bbox))
-
-            if flags is not None:
-                field["field_flags"] = flags

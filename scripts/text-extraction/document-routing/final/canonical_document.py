@@ -1,4 +1,4 @@
-"""Build the Stage 1 canonical document representation from final artifacts."""
+"""Canonical table and form records, their serializers, and Docling indexing."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from typing import Any
 from page_checkpoints import sha256_file
 
 
-SCHEMA_VERSION = "canonical-document-1.0"
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 PDF_FIELD_IS_PASSWORD = 1 << 13
 TABLE_QUALITY_SCHEMA_VERSION = "table-quality-1.0"
@@ -100,16 +99,56 @@ def _table_value_label(
     return " / ".join(labels) or f"Column {column_start + 1}"
 
 
+def table_row_lines(cells: list[dict[str, Any]]) -> list[str]:
+    """Serialize every non-empty cell once as one pipe-separated line per row.
+
+    A spanning cell appears at its first row and column. Empty positions
+    between values stay as empty slots so values keep their column alignment.
+    """
+
+    rows: dict[int, list[tuple[int, int, str]]] = {}
+    for cell in cells:
+        if not isinstance(cell, dict):
+            continue
+        text = _table_cell_text(cell)
+        if not text:
+            continue
+        column_start = max(int(cell.get("column_start", 0) or 0), 0)
+        column_end = max(
+            int(cell.get("column_end", column_start + 1) or 0),
+            column_start + 1,
+        )
+        rows.setdefault(int(cell.get("row_start", 0) or 0), []).append(
+            (column_start, column_end, text)
+        )
+    lines = []
+    for row in sorted(rows):
+        slots: list[str] = []
+        next_column = 0
+        for column_start, column_end, text in sorted(rows[row]):
+            slots.extend([""] * max(column_start - next_column, 0))
+            slots.append(text)
+            next_column = max(next_column, column_end)
+        lines.append(" | ".join(slots))
+    return lines
+
+
 def serialize_canonical_table(table: dict[str, Any]) -> str:
     """Serialize a canonical table as deterministic header-value text.
 
     Empty value cells are omitted. Their positions still remain authoritative,
     so later non-empty cells keep their own column labels and never shift.
+    Tables without any column header are serialized as compact rows instead
+    of inventing positional column names for every value.
     """
 
     cells = [
         cell for cell in (table.get("cells") or []) if isinstance(cell, dict)
     ]
+    if not any(
+        cell.get("is_column_header") and _table_cell_text(cell) for cell in cells
+    ):
+        return "\n".join(["Table", "", *table_row_lines(cells)]).rstrip()
     cells.sort(key=lambda cell: (
         int(cell.get("row_start", 0) or 0),
         int(cell.get("column_start", 0) or 0),
@@ -587,7 +626,7 @@ def resolve_document_id(
     )
 
 
-def _page_number(item: dict[str, Any]) -> int | None:
+def docling_page_number(item: dict[str, Any]) -> int | None:
     provenance = item.get("prov") or []
     if not provenance:
         return None
@@ -595,7 +634,7 @@ def _page_number(item: dict[str, Any]) -> int | None:
     return int(value) if value is not None else None
 
 
-def _reference_value(value: Any) -> str | None:
+def docling_reference(value: Any) -> str | None:
     if isinstance(value, dict):
         reference = value.get("$ref")
         return str(reference) if reference else None
@@ -604,7 +643,7 @@ def _reference_value(value: Any) -> str | None:
     return None
 
 
-def _document_index(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def docling_document_index(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Index serialized Docling collections by their JSON references."""
 
     indexed: dict[str, dict[str, Any]] = {}
@@ -629,7 +668,7 @@ def _document_index(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return indexed
 
 
-def _build_tables(
+def build_tables(
     document: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Normalize useful Docling table fields into the canonical schema."""
@@ -726,7 +765,7 @@ def _build_tables(
                 "system": "docling",
                 "self_ref": self_ref,
             },
-            "page_number": _page_number(source),
+            "page_number": docling_page_number(source),
             "bounding_boxes": boxes,
             "row_count": integer(data.get("num_rows")),
             "column_count": integer(data.get("num_cols")),
@@ -736,132 +775,6 @@ def _build_tables(
         table["training_text"] = serialize_canonical_table(table)
         tables.append(table)
     return tables, identifiers
-
-
-def _build_assets(
-    asset_manifest: dict[str, Any],
-    document_result: dict[str, Any],
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Build semantic crop records and map Docling pictures to asset IDs."""
-
-    pictures: dict[tuple[int, int], dict[str, Any]] = {}
-    for page in document_result.get("pages") or []:
-        page_number = int(page.get("page_number", 0) or 0)
-        for picture in page.get("pictures") or []:
-            number = int(picture.get("page_picture_number", 0) or 0)
-            pictures[(page_number, number)] = picture
-
-    source_assets = []
-    for asset in asset_manifest.get("assets") or []:
-        if not isinstance(asset, dict):
-            continue
-        if asset.get("routed_model") == "chandra":
-            continue
-        if asset.get("classification") == "page_render":
-            continue
-        if asset.get("picture_number") is None:
-            continue
-        source_assets.append(asset)
-    source_assets.sort(key=lambda item: (
-        int(item.get("page_number", 0) or 0),
-        int(item.get("picture_number", 0) or 0),
-        str(item.get("relative_path") or ""),
-    ))
-
-    assets: list[dict[str, Any]] = []
-    picture_references: dict[str, str] = {}
-    for index, source in enumerate(source_assets, start=1):
-        asset_id = f"semantic_asset_{index:04d}"
-        page_number = int(source.get("page_number", 0) or 0)
-        picture_number = int(source.get("picture_number", 0) or 0)
-        picture = pictures.get((page_number, picture_number), {})
-        record = copy.deepcopy(source)
-        record["asset_id"] = asset_id
-        record["page_number"] = page_number
-        record["picture_number"] = picture_number
-        for key in (
-            "docling_self_ref",
-            "granite_task_type",
-            "granite_result",
-            "anchor_id",
-            "anchor_status",
-        ):
-            if key in picture:
-                record[key] = copy.deepcopy(picture[key])
-        assets.append(record)
-        self_ref = picture.get("docling_self_ref")
-        if self_ref:
-            picture_references[str(self_ref)] = asset_id
-    return assets, picture_references
-
-
-def _build_elements(
-    document: dict[str, Any],
-    table_references: dict[str, str],
-    picture_references: dict[str, str],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    indexed = _document_index(document)
-    elements: list[dict[str, Any]] = []
-    warnings: list[dict[str, Any]] = []
-    active_groups: set[str] = set()
-
-    def visit(value: Any) -> None:
-        reference = _reference_value(value)
-        if reference is None:
-            warnings.append({
-                "code": "invalid_docling_child",
-                "reference": copy.deepcopy(value),
-            })
-            return
-        item = indexed.get(reference)
-        if item is None:
-            warnings.append({
-                "code": "unresolved_docling_reference",
-                "reference": reference,
-            })
-            return
-        if reference.startswith("#/groups/"):
-            if reference in active_groups:
-                warnings.append({
-                    "code": "cyclic_docling_group_reference",
-                    "reference": reference,
-                })
-                return
-            active_groups.add(reference)
-            for child in item.get("children") or []:
-                visit(child)
-            active_groups.remove(reference)
-            return
-
-        element: dict[str, Any] = {
-            "element_id": f"element_{len(elements) + 1:04d}",
-            "order": len(elements) + 1,
-            "docling_self_ref": str(item.get("self_ref") or reference),
-            "type": (
-                item.get("type")
-                or reference.split("/")[1].removesuffix("s")
-            ),
-            "label": item.get("label"),
-            "page_number": _page_number(item),
-            "provenance": copy.deepcopy(item.get("prov") or []),
-        }
-        if "text" in item:
-            element["text"] = item.get("text")
-        if reference in table_references:
-            element["table_id"] = table_references[reference]
-        if reference.startswith("#/tables/") and reference not in table_references:
-            warnings.append({
-                "code": "unresolved_table_reference",
-                "reference": reference,
-            })
-        if reference in picture_references:
-            element["semantic_asset_id"] = picture_references[reference]
-        elements.append(element)
-
-    body = document.get("body") or {}
-    for child in body.get("children") or []:
-        visit(child)
-    return elements, warnings
 
 
 def build_canonical_forms(
@@ -1116,6 +1029,10 @@ def _canonical_native_field(
             selected_label = ""
         value = selected_label or (options[0] if selected and options else None)
 
+    # Durable canonical records never carry password field contents.
+    if int(field.get("field_flags", 0) or 0) & PDF_FIELD_IS_PASSWORD:
+        value = raw_value = None
+
     canonical = {
         "field_id": f"field_{field_number:04d}",
         "name": field_name or None,
@@ -1142,116 +1059,3 @@ def _canonical_native_field(
     if field.get("button_states") is not None:
         canonical["button_states"] = copy.deepcopy(field.get("button_states"))
     return canonical
-
-
-def _build_routing(document_result: dict[str, Any]) -> list[dict[str, Any]]:
-    routing: list[dict[str, Any]] = []
-    for page in document_result.get("pages") or []:
-        decision = page.get("chandra_routing") or {}
-        result = page.get("chandra_result") or {}
-        pictures = []
-        for picture in page.get("pictures") or []:
-            granite = picture.get("granite_result") or {}
-            pictures.append({
-                "picture_number": picture.get("page_picture_number"),
-                "classification": copy.deepcopy(picture.get("classification")),
-                "task_type": picture.get("granite_task_type"),
-                "routing_status": granite.get("status") or (
-                    "crop_failed" if picture.get("image_error") else "not_routed"
-                ),
-            })
-        routing.append({
-            "page_number": int(page.get("page_number", 0) or 0),
-            "routes": copy.deepcopy(page.get("routes") or []),
-            "selected_text_source": page.get("selected_text_source"),
-            "reason_codes": copy.deepcopy(page.get("route_reason_codes") or []),
-            "chandra": {
-                "selected": decision.get("selected"),
-                "submitted": decision.get("submit"),
-                "priority": decision.get("priority"),
-                "reasons": copy.deepcopy(decision.get("reasons") or []),
-                "result_status": result.get("status"),
-                "output_quality": result.get("output_quality"),
-                "error": result.get("error"),
-                "merge_status": page.get("merge_status"),
-            },
-            "retries": copy.deepcopy(page.get("quality_retry")),
-            "pictures": pictures,
-        })
-    return routing
-
-
-def build_canonical_document(
-    *,
-    source_pdf: Path,
-    source_occurrence_path: str,
-    training_text: str,
-    docling_document: dict[str, Any],
-    document_result: dict[str, Any],
-    forms: list[dict[str, Any]],
-    asset_manifest: dict[str, Any],
-    native_widgets: list[dict[str, Any]],
-    checkpoint_summary: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Combine finalized artifacts without changing or normalizing content."""
-
-    tables, table_references = _build_tables(docling_document)
-    assets, picture_references = _build_assets(asset_manifest, document_result)
-    elements, reference_warnings = _build_elements(
-        docling_document, table_references, picture_references
-    )
-    warnings = list(reference_warnings)
-    if not docling_document:
-        warnings.append({"code": "missing_docling_document"})
-    for page in document_result.get("pages") or []:
-        if (page.get("chandra_result") or {}).get("status") in {"failed", "missing"}:
-            warnings.append({
-                "code": "chandra_result_unavailable",
-                "page_number": page.get("page_number"),
-            })
-        for picture in page.get("pictures") or []:
-            status = (picture.get("granite_result") or {}).get("status")
-            if picture.get("image_error"):
-                warnings.append({
-                    "code": "semantic_asset_crop_failed",
-                    "page_number": page.get("page_number"),
-                    "picture_number": picture.get("page_picture_number"),
-                    "error": picture.get("image_error"),
-                })
-            if status in {"failed", "missing", "language_mismatch"}:
-                warnings.append({
-                    "code": "granite_result_unavailable",
-                    "page_number": page.get("page_number"),
-                    "picture_number": picture.get("page_picture_number"),
-                    "status": status,
-                })
-    for form in forms:
-        if form.get("status") != "success":
-            warnings.append({
-                "code": "form_result_incomplete",
-                "page_number": form.get("page_number"),
-                "status": form.get("status"),
-            })
-
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "document_id": resolve_document_id(source_pdf, checkpoint_summary),
-        "processing_profile_sha256": (
-            (checkpoint_summary or {}).get("configuration_sha256")
-        ),
-        "page_count": int(document_result.get("page_count", 0) or 0),
-        "training_text": training_text,
-        "elements": elements,
-        "tables": tables,
-        "forms": build_canonical_forms(forms, native_widgets),
-        "semantic_assets": assets,
-        "routing": _build_routing(document_result),
-        "quality": {
-            "pipeline_complete": bool(document_result.get("pipeline_complete")),
-            "training_text_flags": copy.deepcopy(
-                (document_result.get("training_text") or {}).get("flags") or []
-            ),
-            "warnings": warnings,
-        },
-        "source_occurrences": [{"path": source_occurrence_path}],
-    }

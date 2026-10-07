@@ -77,6 +77,110 @@ class ChandraParsingTests(unittest.TestCase):
         self.assertNotIn("matched_chandra_block", table["provenance"])
 
 
+def chandra_block(number: int, label: str, box: list[float], text: str = "") -> dict:
+    return {
+        "block_number": number, "label": label, "bounding_box": box,
+        "heading_level": None, "text": text, "equations": [], "alt_texts": [],
+    }
+
+
+def docling_visual(box: list[float], visual_id: str = "visual_001_01") -> dict:
+    return {
+        "page_number": 1, "kind": "visual", "label": "picture",
+        "visual_id": visual_id, "bounding_box": box,
+        "provenance": {"system": "docling"},
+    }
+
+
+class ChandraReconciliationTests(unittest.TestCase):
+    def test_picture_replaces_matching_block_between_chandra_text(self) -> None:
+        blocks = [
+            chandra_block(1, "Text", [0.1, 0.0, 0.9, 0.15], "Introductory text."),
+            chandra_block(2, "Picture", [0.1, 0.2, 0.9, 0.6]),
+            chandra_block(3, "Text", [0.1, 0.7, 0.9, 0.9], "Chandra prose remains."),
+        ]
+        elements, metadata, _, _ = ASSEMBLY.chandra_page_elements(
+            blocks, 1, [], [docling_visual([0.1, 0.2, 0.9, 0.6])]
+        )
+        self.assertEqual(
+            [(element["kind"], element.get("text") or element.get("visual_id")) for element in elements],
+            [("text", "Introductory text."), ("visual", "visual_001_01"),
+             ("text", "Chandra prose remains.")],
+        )
+        self.assertEqual((metadata["status"], metadata["matched_count"]), ("merged", 1))
+
+    def test_docling_bottom_left_box_is_normalized_to_top_left(self) -> None:
+        box = {"l": 10, "t": 80, "r": 90, "b": 40, "coord_origin": "BOTTOMLEFT"}
+        self.assertEqual(ASSEMBLY.normalized_box(box, 100, 100), [0.1, 0.2, 0.9, 0.6])
+
+    def test_zero_overlap_is_partial_and_keeps_picture(self) -> None:
+        elements, metadata, _, _ = ASSEMBLY.chandra_page_elements(
+            [chandra_block(1, "Picture", [0.8, 0.8, 1.0, 1.0])],
+            1, [], [docling_visual([0.0, 0.0, 0.2, 0.2])],
+        )
+        self.assertEqual(metadata["status"], "merge_partial")
+        self.assertIn("authoritative_block_unmatched", metadata["partial_reasons"])
+        self.assertEqual(elements[-1]["visual_id"], "visual_001_01")
+
+    def test_chandra_block_is_not_reused(self) -> None:
+        elements, metadata, _, _ = ASSEMBLY.chandra_page_elements(
+            [chandra_block(1, "Picture", [0.1, 0.2, 0.9, 0.6])],
+            1, [],
+            [docling_visual([0.1, 0.2, 0.9, 0.6], "visual_001_01"),
+             docling_visual([0.1, 0.2, 0.9, 0.6], "visual_001_02")],
+        )
+        self.assertEqual(metadata["matched_count"], 1)
+        self.assertEqual(metadata["status"], "merge_partial")
+        self.assertEqual(
+            [element["visual_id"] for element in elements],
+            ["visual_001_01", "visual_001_02"],
+        )
+
+
+class TesseractTableTextTests(unittest.TestCase):
+    TSV = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "1\t1\t0\t0\t0\t0\t0\t0\t1000\t1000\t-1\t\n"
+        "5\t1\t1\t1\t1\t1\t100\t50\t100\t20\t95\tIntro\n"
+        "5\t1\t2\t1\t1\t1\t100\t300\t100\t20\t95\tCell\n"
+        "5\t1\t3\t1\t1\t1\t100\t800\t100\t20\t95\tOutro\n"
+    )
+
+    def page(self, root: Path) -> dict:
+        (root / "pages").mkdir(exist_ok=True)
+        (root / "pages" / "page_001.tsv").write_text(self.TSV, encoding="utf-8")
+        return {
+            "tesseract_probe": {"render": {"width": 1000, "height": 1000}},
+            "tesseract_quality": {"raw_tsv_file": str(root / "pages" / "page_001.tsv")},
+        }
+
+    def test_words_inside_table_box_are_removed_from_page_text(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            text = ASSEMBLY.parse_tesseract_tsv(self.TSV)["text"]
+            table = {"kind": "table", "bounding_box": [0.05, 0.25, 0.5, 0.4]}
+            filtered, record = ASSEMBLY.tesseract_text_without_tables(
+                root, self.page(root), text, [table], 0
+            )
+            self.assertEqual(filtered, "Intro\n\nOutro")
+            self.assertEqual(record["status"], "applied")
+            self.assertEqual(record["words_removed"], 1)
+
+    def test_removal_requires_exact_tsv_reproduction(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            table = {"kind": "table", "bounding_box": [0.05, 0.25, 0.5, 0.4]}
+            text, record = ASSEMBLY.tesseract_text_without_tables(
+                root, self.page(root), "Edited text", [table], 0
+            )
+            self.assertEqual(text, "Edited text")
+            self.assertEqual(record["reason"], "tsv_does_not_reproduce_selected_text")
+            _, rotated = ASSEMBLY.tesseract_text_without_tables(
+                root, self.page(root), "Edited text", [table], 90
+            )
+            self.assertEqual(rotated["reason"], "rotated_page")
+
+
 class TrainingSerializationTests(unittest.TestCase):
     def test_reliable_form_drops_viewer_buttons_and_redacts_passwords(self) -> None:
         form = {
@@ -115,7 +219,7 @@ class TrainingSerializationTests(unittest.TestCase):
         }
         text, method = TRAINING.table_training_text(table)
         self.assertEqual(method, "lossless_row_grid")
-        self.assertEqual(text, "Table\n\nRow 1: A\nRow 2: 1 | hidden")
+        self.assertEqual(text, "Table\n\nA\n1 | hidden")
 
 
 class AssemblyIntegrationTests(unittest.TestCase):

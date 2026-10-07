@@ -22,13 +22,6 @@ PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.1"
 PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.1"
 LEGACY_PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.0"
 LEGACY_PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.0"
-PICTURE_PLACEHOLDER_PATTERN = re.compile(
-    r"<!--\s*image\s*-->", re.IGNORECASE
-)
-PICTURE_ANCHOR_PATTERN = re.compile(
-    r"<!--\s*picture-anchor:(?P<identifier>page_\d+_picture_\d+)\s*-->",
-    re.IGNORECASE,
-)
 
 # Docling's picture classifier uses these labels for chart-like pictures.
 CHART_CLASSES = {
@@ -206,7 +199,7 @@ def is_path_within(path: Path, parent: Path) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Text normalization and Markdown anchors
+# Text normalization
 # ---------------------------------------------------------------------------
 
 
@@ -241,12 +234,6 @@ def normalize_text(value: Any) -> str:
     return " ".join(text.split())
 
 
-def compact_text(value: Any) -> str:
-    """Create a punctuation-free string for tolerant form-label matching."""
-
-    return re.sub(r"[^a-z0-9]+", "", normalize_text(value))
-
-
 def nonempty_lines(text: str) -> list[str]:
     """Split text into visible non-empty lines."""
 
@@ -261,48 +248,9 @@ def normalized_output_language(value: Any) -> str:
 
 
 def picture_anchor_identifier(page_number: int, picture_number: int) -> str:
-    """Return the stable internal Markdown anchor for one Docling picture."""
+    """Return the stable identifier of one Docling picture."""
 
     return f"page_{page_number:03d}_picture_{picture_number:02d}"
-
-
-def markdown_anchor_text(value: str) -> str:
-    """Normalize Markdown or HTML text for tolerant source-position matching."""
-
-    without_html = re.sub(r"<[^>]+>", " ", str(value or ""))
-    without_markdown = re.sub(
-        r"^[\s#>*+\-\d.)]+",
-        "",
-        without_html,
-    )
-    without_markdown = (
-        without_markdown
-        .replace("**", "")
-        .replace("__", "")
-        .replace("`", "")
-    )
-    return compact_text(without_markdown)
-
-
-def anchor_line_matches(line: str, candidate: str) -> bool:
-    """Return whether a Markdown line represents a candidate source label."""
-
-    normalized_line = markdown_anchor_text(line)
-    normalized_candidate = markdown_anchor_text(candidate)
-
-    if not normalized_line or not normalized_candidate:
-        return False
-
-    if normalized_line == normalized_candidate:
-        return True
-
-    if len(normalized_candidate) < 6:
-        return False
-
-    return (
-        normalized_candidate in normalized_line
-        or normalized_line in normalized_candidate
-    )
 
 
 # ---------------------------------------------------------------------------

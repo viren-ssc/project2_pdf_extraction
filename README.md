@@ -103,14 +103,14 @@ Each active run is written to `outputs/final/<run-name>/`. Important files are:
 - `routing_manifest.json`: per-page routes, languages, tables, pictures, and queued informative images.
 - `routing_decisions.jsonl`: one auditable selective Chandra decision per page.
 - `chandra_tasks.jsonl`: submitted Chandra page tasks; automatic and manually forced selections remain empty in shadow mode and are published only in enabled mode.
-- `tables/*.csv`: authoritative table data; `tables/*.html` is the display representation.
+- `tables/*.csv`: Docling table exports; canonical cells live in `canonical_document.json`.
 - `forms/`: structured fields and readable form reconstructions.
 - `charts/`: Granite data, summaries, and metadata for charts, photographs, and maps.
 - `picture_tasks.jsonl`: typed chart, photograph, and map tasks for Granite.
-- `combined_result.md`: user-facing document with inline tables, forms, charts, and photograph summaries.
-- `training_text.md`: downstream-cleaned Markdown for LLM training preparation.
-- `document_result.json`: complete machine-readable merged result.
-- `run_summary.json`: counts, runtimes, placement statistics, and `pipeline_complete`.
+- `canonical_document.json`: authoritative finalized document with ordered
+  elements, tables, forms, visuals, provenance, completion status, and
+  `training_text`.
+- `run_summary.json`: minimal completion summary with `pipeline_complete`.
 
 `pipeline_complete: true` means required stages produced their expected artifacts; it is not a guarantee that every extracted value is correct.
 

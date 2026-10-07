@@ -15,11 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from canonical_document import (
-    _build_tables,
-    _document_index,
-    _page_number,
-    _reference_value,
     build_canonical_forms,
+    build_tables,
+    docling_document_index,
+    docling_page_number,
+    docling_reference,
     resolve_document_id,
 )
 from canonical_training import (
@@ -36,6 +36,7 @@ from common import (
     strip_markdown_code_fence,
 )
 from vision import granite_result_is_compatible, validated_granite_output_folder
+from ocr_routing import parse_tesseract_tsv
 
 
 SCHEMA_VERSION = "canonical-document-2.0"
@@ -160,7 +161,9 @@ def load_run_inputs(output_folder: Path) -> dict[str, Any]:
 
 
 def page_size(inputs: dict[str, Any], page_number: int) -> tuple[float, float]:
-    size = ((inputs["docling"].get("pages") or {}).get(str(page_number)) or {}).get("size") or {}
+    pages = inputs["docling"].get("pages")
+    # Chandra failure-fallback runs store a page list, not Docling page sizes.
+    size = ((pages if isinstance(pages, dict) else {}).get(str(page_number)) or {}).get("size") or {}
     width = float(size.get("width") or 0.0)
     height = float(size.get("height") or 0.0)
     if width <= 0 or height <= 0:
@@ -183,14 +186,14 @@ def docling_elements(
     """Return Docling body items in reading order, grouped by page."""
 
     document = inputs["docling"]
-    indexed = _document_index(document)
+    indexed = docling_document_index(document)
     by_page: dict[int, list[dict[str, Any]]] = {}
     active_groups: set[str] = set()
     last_page = 1
 
     def add(item: dict[str, Any], reference: str) -> None:
         nonlocal last_page
-        page_number = _page_number(item) or last_page
+        page_number = docling_page_number(item) or last_page
         last_page = page_number
         width, height = page_size(inputs, page_number)
         provenance = item.get("prov") or []
@@ -231,7 +234,7 @@ def docling_elements(
         by_page.setdefault(page_number, []).append(element)
 
     def visit(value: Any) -> None:
-        reference = _reference_value(value)
+        reference = docling_reference(value)
         item = indexed.get(reference or "")
         if item is None:
             return
@@ -272,6 +275,60 @@ def source_text_elements(
             },
         })
     return elements
+
+
+def tesseract_text_without_tables(
+    output_folder: Path,
+    page: dict[str, Any],
+    text: str,
+    tables: list[dict[str, Any]],
+    rotation: int,
+) -> tuple[str, dict[str, Any]]:
+    """Drop Tesseract words whose box center lies inside a Docling table box.
+
+    The table text is retained by the canonical table. Removal is applied only
+    when the saved TSV reproduces the selected page text exactly.
+    """
+
+    boxes = [table["bounding_box"] for table in tables if table.get("bounding_box")]
+    render = (page.get("tesseract_probe") or {}).get("render") or {}
+    width = float(render.get("width") or 0)
+    height = float(render.get("height") or 0)
+    tsv_path = resolve_run_path(
+        output_folder, (page.get("tesseract_quality") or {}).get("raw_tsv_file")
+    )
+    reason = (
+        "table_missing_bbox" if not boxes
+        else "rotated_page" if rotation % 360
+        else "tesseract_word_geometry_unavailable" if not tsv_path or width <= 0 or height <= 0
+        else None
+    )
+    if reason is None:
+        tsv = read_optional_text(tsv_path) or ""
+        if parse_tesseract_tsv(tsv)["text"].strip() != text.strip():
+            reason = "tsv_does_not_reproduce_selected_text"
+    if reason is not None:
+        return text, {"status": "not_applied", "reason": reason}
+
+    lines = tsv.splitlines()
+    column = {name: index for index, name in enumerate(lines[0].split("\t"))}
+    kept = lines[:1]
+    removed = 0
+    for line in lines[1:]:
+        fields = line.split("\t")
+        if fields[column["level"]] == "5" and fields[column["text"]].strip():
+            x = (float(fields[column["left"]]) + float(fields[column["width"]]) / 2) / width
+            y = (float(fields[column["top"]]) + float(fields[column["height"]]) / 2) / height
+            if any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for box in boxes):
+                removed += 1
+                continue
+        kept.append(line)
+    return parse_tesseract_tsv("\n".join(kept) + "\n")["text"], {
+        "status": "applied",
+        "method": "tesseract_word_center_in_table_bbox",
+        "words_removed": removed,
+        "tables_without_bbox": len(tables) - len(boxes),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -553,6 +610,24 @@ def chandra_page_elements(
 # ---------------------------------------------------------------------------
 
 
+def docling_picture_reference(
+    recorded: Any, page_indices: list[int], *, page_local: bool
+) -> str | None:
+    """Return the merged Docling reference of a manifest picture.
+
+    Page-checkpointed runs merge one-page Docling exports, so their manifest
+    references are page-local and are rebased onto that page's pictures.
+    """
+
+    match = re.fullmatch(r"#/pictures/(\d+)", str(recorded or ""))
+    if not match:
+        return None
+    index = int(match.group(1))
+    if page_local:
+        index = page_indices[0] + index if page_indices else -1
+    return f"#/pictures/{index}" if index in page_indices else None
+
+
 def granite_visual(
     output_folder: Path, page_number: int, picture: dict[str, Any]
 ) -> dict[str, Any]:
@@ -570,6 +645,7 @@ def granite_visual(
         "classification": classification.get("top_class"),
         "classification_confidence": classification.get("top_confidence"),
         "excluded": bool(classification.get("is_excluded") or top_class in EXCLUDED_PICTURE_CLASSES),
+        "informative_candidate": bool(classification.get("granite_task_type")),
         "image_file": picture.get("image_file"),
         "crop_error": picture.get("image_error"),
         "granite_task_type": task_type,
@@ -684,18 +760,28 @@ def assemble_document(
     manifest = inputs["manifest"]
     docling = inputs["docling"]
 
-    tables, table_ids = _build_tables(docling)
+    tables, table_ids = build_tables(docling)
     tables_by_id = {table["table_id"]: table for table in tables}
 
     visuals: dict[str, dict[str, Any]] = {}
     visual_ids: dict[str, str] = {}
     pages = sorted(manifest.get("pages", []), key=lambda page: int(page["page_number"]))
+    picture_indices_by_page: dict[int, list[int]] = {}
+    for index, item in enumerate(docling.get("pictures") or []):
+        if isinstance(item, dict):
+            picture_indices_by_page.setdefault(docling_page_number(item) or 1, []).append(index)
     for page in pages:
+        page_number = int(page["page_number"])
         for picture in page.get("pictures", []):
-            visual = granite_visual(output_folder, int(page["page_number"]), picture)
+            visual = granite_visual(output_folder, page_number, picture)
             visuals[visual["visual_id"]] = visual
-            if picture.get("docling_self_ref"):
-                visual_ids[str(picture["docling_self_ref"])] = visual["visual_id"]
+            reference = docling_picture_reference(
+                picture.get("docling_self_ref"),
+                picture_indices_by_page.get(page_number, []),
+                page_local="page_checkpointing" in manifest,
+            )
+            if reference:
+                visual_ids[reference] = visual["visual_id"]
 
     docling_by_page = docling_elements(inputs, table_ids, visual_ids)
     canonical_forms = build_canonical_forms(
@@ -729,6 +815,7 @@ def assemble_document(
             chandra: dict[str, Any] = {
                 "routed": True,
                 "result_status": (result or {}).get("status", "missing"),
+                "runtime_seconds": (result or {}).get("runtime_seconds"),
                 "output_quality": (result or {}).get("output_quality"),
                 "error": (result or {}).get("error"),
                 "accepted": accepted,
@@ -799,12 +886,26 @@ def assemble_document(
             text = read_optional_text(source_path) if source_path else ""
             if (text or "").strip():
                 final_source = extraction_source
+                page_tables = [element for element in docling_page if element["kind"] == "table"]
+                if page_tables and extraction_source == "tesseract":
+                    text, record["table_text_removal"] = tesseract_text_without_tables(
+                        output_folder,
+                        page,
+                        text,
+                        page_tables,
+                        int(inputs["inspection_pages"].get(page_number, {}).get("rotation") or 0),
+                    )
+                elif page_tables:
+                    record["table_text_removal"] = {
+                        "status": "not_applied",
+                        "reason": "native_text_has_no_word_geometry",
+                    }
                 elements = source_text_elements(
                     text,
                     page_number,
                     "pymupdf" if extraction_source == "native" else "tesseract",
                     str(source_path.relative_to(output_folder)) if source_path and source_path.is_relative_to(output_folder) else None,
-                ) + [element for element in docling_page if element["kind"] == "table"]
+                ) + page_tables
         else:
             final_source = "none" if extraction_source == "none" else "docling"
 
@@ -886,9 +987,9 @@ def assemble_document(
     )
 
     for visual in visuals.values():
-        if visual.get("source") != "docling" or not visual.get("granite_task_type"):
+        if visual.get("source") != "docling":
             continue
-        if visual.get("crop_error") or not visual.get("image_file"):
+        if visual.get("informative_candidate") and not visual.get("image_file"):
             requirements.append({
                 "requirement": "informative_picture_crop",
                 "page_number": visual["page_number"],
@@ -897,7 +998,7 @@ def assemble_document(
                 "status": "crop_failed",
                 "detail": visual.get("crop_error"),
             })
-        if (visual.get("granite") or {}).get("status") != "not_routed":
+        if visual.get("granite_task_type") and (visual.get("granite") or {}).get("status") != "not_routed":
             requirements.append({
                 "requirement": "granite_result",
                 "page_number": visual["page_number"],
@@ -951,3 +1052,36 @@ def assemble_document(
         "training_text": training_text,
         "training_text_metadata": training_metadata,
     }
+
+
+def validate_document(document: dict[str, Any]) -> None:
+    """Raise when an assembled document violates canonical structural invariants."""
+
+    errors = []
+    if document.get("schema_version") != SCHEMA_VERSION:
+        errors.append(f"schema_version={document.get('schema_version')!r}")
+    assembly = document.get("assembly") or {}
+    if assembly.get("status") not in {"complete", "incomplete", "failed"}:
+        errors.append(f"assembly status={assembly.get('status')!r}")
+    if bool(assembly.get("complete")) != (assembly.get("status") == "complete"):
+        errors.append("assembly complete flag disagrees with status")
+    elements = document.get("elements") or []
+    if [element.get("order") for element in elements] != list(range(1, len(elements) + 1)):
+        errors.append("element order is not contiguous")
+    if len({element.get("element_id") for element in elements}) != len(elements):
+        errors.append("duplicate element_id")
+    known = {
+        "table_id": {table["table_id"] for table in document.get("tables") or []},
+        "form_id": {form["form_id"] for form in document.get("forms") or []},
+        "visual_id": {visual["visual_id"] for visual in document.get("visuals") or []},
+    }
+    for element in elements:
+        for key, identifiers in known.items():
+            if key in element and element[key] not in identifiers:
+                errors.append(f"{element.get('element_id')} has unresolved {key}={element[key]!r}")
+        if "included" not in (element.get("training") or {}):
+            errors.append(f"{element.get('element_id')} has no training decision")
+    if len(document.get("training_text") or "") > MAX_TRAINING_TEXT_CHARACTERS:
+        errors.append("training_text exceeds the size limit")
+    if errors:
+        raise ValueError("Invalid CanonicalDocument: " + "; ".join(errors[:20]))

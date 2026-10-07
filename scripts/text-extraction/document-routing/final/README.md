@@ -24,8 +24,7 @@ language. Unknown language is never silently converted to English.
 
 Use `evaluate_ocr_routing.py` with page labels matching
 `data/evaluation/ocr_page_labels.example.jsonl` to produce JSON and CSV routing
-reports. Use `markdown_jsonl.py` for an exact JSONL round trip of final Markdown,
-including LaTeX backslashes, accents, and page-boundary comments.
+reports.
 
 ## 1. Project overview
 
@@ -724,7 +723,7 @@ missing geography.
 Logos and icons are excluded.
 
 It is not run on every page. When `picture_tasks.jsonl` is empty, the GPU job
-exits immediately. `chart_tasks.jsonl` remains for older chart-only workers.
+exits immediately.
 
 A larger multimodal model such as Qwen could be tested later for especially
 uncertain pages, but it was not added to the production path.
@@ -823,7 +822,7 @@ Runs in `canai-docling` and uses Docling/Tesseract to:
 - Export tables to CSV
 - Detect and crop pictures
 - Classify informative picture candidates
-- Generate typed `picture_tasks.jsonl` and chart-only `chart_tasks.jsonl`
+- Generate typed `picture_tasks.jsonl`
 - Detect generic form candidates
 - Preserve unknown field completeness separately from extraction status
 
@@ -839,12 +838,9 @@ Runs in `canai-granite-v100` and:
 
 Runs in `canai-docling` and:
 
-- Merges all stage outputs
-- Writes `document_result.json`
-- Writes `combined_result.md`
-- Writes `training_text.md`
-- Writes `run_summary.json`
-- Reports completion, routing, and runtime information
+- Assembles all stage outputs with `document_assembly.py`
+- Writes `canonical_document.json` (training text from `canonical_training.py`)
+- Writes the minimal compatibility `run_summary.json`
 
 ### 14.5 Decision
 
@@ -1106,11 +1102,9 @@ VLM table correction
 The final pipeline now:
 
 1. Keeps every `tables/*.csv` file unchanged.
-2. Generates a matching `tables/*.html` file.
-3. Replaces Docling pipe tables with CSV-derived HTML in document order.
-4. Writes `document_with_html_tables.md`.
-5. Uses that corrected document in `combined_result.md`.
-6. Keeps the original `document.md` for debugging.
+2. Builds canonical table records from the Docling table cells.
+3. Serializes tables into training text without Markdown or HTML.
+4. Keeps the original `document.md` for debugging.
 
 ---
 
@@ -1243,7 +1237,7 @@ Memory: 7 GB
 Runs on the GPU target selected by the submitter, V100 on GPSC5 by default or
 A100 on GPSC7 when `GPU_TARGET=a100`. It:
 
-1. Checks `picture_tasks.jsonl`, with a fallback to `chart_tasks.jsonl`.
+1. Checks `picture_tasks.jsonl`.
 2. Exits immediately when no informative pictures exist.
 3. Runs `charts` using `canai-granite-v100` for charts, photographs, and maps.
 
@@ -1321,18 +1315,11 @@ For one document in a grouped scale run:
 ├── pymupdf_inspection.json
 ├── document.md
 ├── document.json
-├── document_pages.md
-├── document_with_html_tables.md
-├── document_with_inline_charts.md
-├── document_with_inline_forms.md
-├── training_text.md
 ├── routing_manifest.json
 ├── routing_decisions.jsonl
 ├── chandra_tasks.jsonl
-├── chart_tasks.jsonl
 ├── picture_tasks.jsonl
-├── document_result.json
-├── combined_result.md
+├── canonical_document.json
 ├── run_summary.json
 ├── granite_runtime_<task-file-stem>.json
 ├── pages/
@@ -1344,8 +1331,8 @@ For one document in a grouped scale run:
 
 The `assets/` folder contains retained Docling crops. Explicitly classified
 logos and icons are recorded in the routing manifest but are not persisted as
-assets. Their matched `<!-- image -->` placeholders are removed during
-finalization. Unknown and unsupported pictures are retained conservatively.
+assets and never contribute training text. Unknown and unsupported pictures
+are retained conservatively.
 The SLURM CPU wrapper copies the input to `source.pdf` for provenance. Direct
 stage invocations record `source_pdf_copy` only when that file exists.
 Use a fresh output folder for each extraction run so assets from an older
@@ -1366,65 +1353,23 @@ Native text signals, scan candidates, page information, and widget counts.
 
 ### `document.md`
 
-Original Docling Markdown. It is preserved for comparison and debugging. Its
-pipe tables may render incorrectly in some Markdown viewers.
+Original Docling Markdown (merged page exports in checkpointed runs). It is
+kept for CPU-output validation and language-detection fallback only; no
+final output is derived from it.
 
-### `document_with_html_tables.md`
+### `canonical_document.json`
 
-The Docling document with pipe-style tables replaced by HTML tables generated
-from the canonical CSV files. This file is useful when reviewing the corrected
-Docling document by itself.
-
-### `document_pages.md`
-
-Page-scoped Docling Markdown joined with explicit page-boundary comments. It is
-the safe replacement surface for enabled Chandra results. The original
-`document.md` remains unchanged for comparison.
-
-### `document_with_inline_charts.md` and `document_with_inline_forms.md`
-
-Progressive deterministic renderings used during finalization. The first adds
-successful picture-task chart data and photograph descriptions to the HTML-table
-document. The second also places structured forms and is the document body used
-by `combined_result.md`. New extractions give every Docling picture a stable,
-page-scoped anchor based on Docling reading order. Granite results replace only
-the anchor with the same picture identifier, so a missing crop, failed result,
-logo, or unsupported picture cannot shift later summaries. If an exact inline
-anchor cannot be verified, the summary is retained in an explicit fallback
-section at the end of its source page.
-
-### `combined_result.md`
-
-The primary readable final result. It begins with
-`document_with_html_tables.md` and also includes routed form, chart, and
-photograph results.
-
-### `training_text.md`
-
-The downstream-cleaned Markdown intended for LLM training preparation. It
-starts from the document after HTML tables and picture results have
-been placed. It inserts a simplified semantic block only for authoritative
-PyMuPDF widget forms with usable fields. Generic Docling form blocks are not
-inserted again because their source text already remains in the document. It
-preserves HTML tables, chart data and summaries, normal document content, and
-useful widget values and states. It removes internal placement comments,
-unresolved image placeholders, structured debug data, password values, and
-known mechanical controls such as Submit, Reset, and Print.
-
-Picture placement quality is reported separately as `picture_placement_status`
-in `document_result.json` and `run_summary.json`. `exact` means every successful
-vision summary used its identity-bearing inline anchor. `partial` means at least
-one successful summary used the source-page fallback.
-
-This cleanup is a deterministic in-memory text pass. It does not run another
-model or parse the PDF again. Raw `document.md`, `document.json`, widget data,
-and intermediate rendered Markdown remain available for evaluation and audit.
-Repeated headers and footers are not removed automatically because flattened
-Docling Markdown does not provide reliable page boundaries for that decision.
-Password widget values are always redacted. Extracted Markdown and HTML remain
-untrusted source data and must not be rendered with unrestricted active HTML or
-unsafe URL handling. Finalization rejects training text above 100 million
-characters instead of silently truncating document content.
+The authoritative finalized document (`canonical-document-2.0`), written by
+`pipeline.py finalize` through `document_assembly.py`. It contains page records
+with text-source selection and Chandra acceptance, ordered elements with
+provenance and per-element training decisions, canonical tables with quality
+ratings, canonical forms (native widgets reliable, flattened forms marked
+`structure_reliable=false`, password values never stored), visuals with
+validated Granite or Chandra descriptions, the assembly status with every
+unsatisfied requirement, and `training_text` serialized by
+`canonical_training.py`. Training text above 100 million characters makes the
+assembly `failed` instead of being truncated. This per-document JSON is
+transitional until documents are written directly to Parquet.
 
 ### `document.json`
 
@@ -1450,35 +1395,28 @@ Trusted page-image tasks published only when a Chandra decision has
 `submit=true`, which requires enabled mode. Shadow mode records decisions but
 does not publish automatic or manually forced page tasks.
 
-### `chart_tasks.jsonl`
-
-One queued picture task per chart crop, retaining its historical filename for
-compatibility.
-
 ### `picture_tasks.jsonl`
 
 The active typed picture queue. The persistent Granite worker produces canonical
 chart CSV, factual chart summaries, and grounded photograph descriptions.
 Logos and icons are recorded in the routing manifest but are not queued.
 
-### `document_result.json`
-
-The detailed merged machine-readable result, including forms, chart completion,
-table-rendering metadata, and pipeline completion status.
-
 ### `run_summary.json`
 
-A compact summary for pilot analysis. It includes source name, pages, table and
-chart counts, processing status, and table HTML replacement counts.
+A minimal completion summary kept for current orchestration until the
+work-unit redesign. `pipeline_complete` is read by
+`slurm/scale-experiment/run_scale_finalize_array.sh` and passed to
+`finalization_queue.py`; `pages`, the chart and photograph counts, the Granite
+runtimes, and `known_component_runtime_seconds` are read by
+`summarize_multicluster_experiment.py`. `pipeline_complete` is true only when
+the canonical assembly status is `complete`. An `incomplete` document exits 0
+with `pipeline_complete=false`; a `failed` assembly writes both files and then
+exits non-zero.
 
 ### `tables/*.csv`
 
-Canonical structured table data. These files should be treated as the source of
-truth for extracted table cells.
-
-### `tables/*.html`
-
-Human-readable display tables generated deterministically from the CSV files.
+Docling table exports. The canonical table cells in
+`canonical_document.json` are authoritative.
 
 ### `forms/native_widgets.json`
 
@@ -1579,7 +1517,7 @@ After completion:
 ```bash
 OUTPUT_ROOT="/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs"
 cat "$OUTPUT_ROOT/warc_test_344fcb320826_liberal_2009/run_summary.json"
-code "$OUTPUT_ROOT/warc_test_344fcb320826_liberal_2009/combined_result.md"
+code "$OUTPUT_ROOT/warc_test_344fcb320826_liberal_2009/canonical_document.json"
 ```
 
 ---
@@ -1816,20 +1754,16 @@ RUN_FOLDER="$OUTPUT_ROOT/<existing-run-name>"
 This regenerates:
 
 ```text
-tables/*.html
-document_with_html_tables.md
-training_text.md
-document_result.json
-combined_result.md
+canonical_document.json
 run_summary.json
 ```
 
 It preserves the original extraction files, including `document.md` and the
-canonical CSV tables.
+Docling CSV tables.
 
 ---
 
-## 27. Validate regenerated HTML table outputs
+## 27. Validate regenerated canonical tables
 
 ```bash
 python - <<'PY'
@@ -1842,39 +1776,29 @@ output_root = Path(os.environ.get(
     "/gpfs/fs7/ssc/ssc_dsai/.cache/project2-final-outputs",
 ))
 for folder in sorted(output_root.glob("warc_pilot_*")):
-    summary_path = folder / "run_summary.json"
-    result_path = folder / "document_result.json"
-    rendered_path = folder / "document_with_html_tables.md"
-
-    if not all(path.is_file() for path in (
-        summary_path,
-        result_path,
-        rendered_path,
-    )):
+    path = folder / "canonical_document.json"
+    if not path.is_file():
         continue
-
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    result = json.loads(result_path.read_text(encoding="utf-8"))
-    rendering = result.get("table_rendering", {})
-
+    document = json.loads(path.read_text(encoding="utf-8"))
+    flattened = " ".join(document["training_text"].split())
+    lost = [
+        cell["text"]
+        for table in document["tables"]
+        for cell in table["cells"]
+        if " ".join(cell["text"].split())
+        and " ".join(cell["text"].split()) not in flattened
+    ]
     print(
         folder.name,
-        "tables=", summary.get("tables", 0),
-        "replaced=", rendering.get(
-            "html_tables_replaced_in_document", 0
-        ),
-        "fallback=", rendering.get(
-            "html_tables_appended_as_fallback", 0
-        ),
-        "unmatched=", rendering.get(
-            "unmatched_markdown_table_blocks", 0
-        ),
+        "tables=", len(document["tables"]),
+        "status=", document["assembly"]["status"],
+        "cells_missing_from_training_text=", len(lost),
     )
 PY
 ```
 
 For the Liberal 2009 test, the expected table count was 18. A clean result
-should have all 18 replaced and no fallback tables.
+has no cells missing from the training text.
 
 ---
 

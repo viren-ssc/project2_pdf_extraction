@@ -12,7 +12,7 @@ import copy
 import re
 from typing import Any
 
-from canonical_document import serialize_canonical_form
+from canonical_document import serialize_canonical_form, table_row_lines
 from common import MAX_TRAINING_TEXT_CHARACTERS
 from text_quality import TextQualityConfig, load_config, normalize_text, score_line
 
@@ -134,20 +134,7 @@ def _serialize_primary_visual(visual: dict[str, Any]) -> str:
 def table_grid_text(table: dict[str, Any]) -> str:
     """Serialize every non-empty canonical cell once, row by row."""
 
-    rows: dict[int, list[tuple[int, str]]] = {}
-    for cell in table.get("cells") or []:
-        if not isinstance(cell, dict):
-            continue
-        text = _one_line(cell.get("text"))
-        if text:
-            rows.setdefault(int(cell.get("row_start", 0) or 0), []).append(
-                (int(cell.get("column_start", 0) or 0), text)
-            )
-    lines = ["Table", ""]
-    for number, row in enumerate(sorted(rows), start=1):
-        cells = [text for _, text in sorted(rows[row])]
-        lines.append(f"Row {number}: {' | '.join(cells)}")
-    return "\n".join(lines).rstrip()
+    return "\n".join(["Table", "", *table_row_lines(table.get("cells") or [])]).rstrip()
 
 
 def table_training_text(table: dict[str, Any]) -> tuple[str, str]:

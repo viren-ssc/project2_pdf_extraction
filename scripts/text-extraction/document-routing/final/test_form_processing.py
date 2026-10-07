@@ -68,27 +68,6 @@ class FormProcessingTests(unittest.TestCase):
                 updated_manifest["pages"][0]["routes"],
             )
 
-    def test_legacy_generic_partial_is_upgraded_without_losing_uncertainty(
-        self,
-    ) -> None:
-        """Older generic results no longer make finalization incomplete."""
-
-        prepared = PIPELINE.prepare_forms_for_finalize(
-            [{
-                "page_number": 1,
-                "status": "partial",
-                "method": "docling_generic_form_parser",
-                "fields": {},
-            }],
-            {
-                "document_language": {"language": "en"},
-                "pages": [{"page_number": 1}],
-            },
-        )[0]
-        self.assertEqual(prepared["status"], "success")
-        self.assertEqual(prepared["field_completeness"], "unknown")
-        self.assertFalse(prepared["schema_applied"])
-
     def test_extract_cli_has_no_form_schema_argument(self) -> None:
         """The active CLI does not expose template-driven extraction."""
 

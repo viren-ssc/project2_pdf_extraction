@@ -118,12 +118,15 @@ class CanonicalTableSerializationTests(unittest.TestCase):
         self.assertIn("Value [column 3]: 20", result)
         self.assertIn("Column 4: 30", result)
 
-    def test_missing_headers_use_neutral_column_names(self) -> None:
-        value = table(1, 2, [cell("Alpha", 0, 0), cell("Beta", 0, 1)])
+    def test_missing_headers_use_compact_rows_without_synthetic_labels(self) -> None:
+        value = table(2, 3, [
+            cell("Alpha", 0, 0), cell("Beta", 0, 1),
+            cell("Gamma", 1, 0), cell("Delta", 1, 2),
+        ])
 
         self.assertEqual(
             serialize_canonical_table(value),
-            "Table\n\nRow 1:\nColumn 1: Alpha\nColumn 2: Beta",
+            "Table\n\nAlpha | Beta\nGamma |  | Delta",
         )
 
     def test_row_sections_and_row_headers_are_preserved(self) -> None:

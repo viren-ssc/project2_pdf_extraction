@@ -37,8 +37,8 @@ bash slurm/final/submit_final_pipeline.sh \
 The submitter prints the CPU, Granite, and finalization job IDs and, when
 Chandra routing is enabled, the additional Chandra job ID. It also prints an
 exact `sacct` command for timing.
-A successful final run contains `source.pdf`, `combined_result.md`,
-`document_result.json`, and `run_summary.json` with `pipeline_complete` set to
+A successful final run contains `source.pdf`, `canonical_document.json`, and
+`run_summary.json` with `pipeline_complete` set to
 true.
 
 ## GPSC7 A100 environment test

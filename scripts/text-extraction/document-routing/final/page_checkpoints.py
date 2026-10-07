@@ -264,7 +264,7 @@ class PageCheckpointStore:
         required = (
             temporary / "routing_manifest.json",
             temporary / "document.json",
-            temporary / "document_pages.md",
+            temporary / "document.md",
             temporary / "picture_tasks.jsonl",
             temporary / "chandra_tasks.jsonl",
         )
@@ -576,7 +576,7 @@ def merge_page_generations(
         manifests.append(manifest)
         pages.extend(manifest.get("pages", []))
         markdown.append(
-            (generation / "document_pages.md").read_text(encoding="utf-8").strip()
+            (generation / "document.md").read_text(encoding="utf-8").strip()
         )
         routing.extend(rewrite_paths(
             jsonl_objects(generation / "routing_decisions.jsonl"),
@@ -652,8 +652,7 @@ def merge_page_generations(
         },
     }
     write_json_atomic(output_folder / "routing_manifest.json", merged_manifest)
-    merged_markdown = "\n".join(markdown).strip() + "\n"
-    write_text_atomic(output_folder / "document_pages.md", merged_markdown)
+    merged_markdown = "\n\n".join(markdown).strip() + "\n"
     write_text_atomic(output_folder / "document.md", merged_markdown)
     write_json_atomic(
         output_folder / "document.json",
@@ -664,10 +663,6 @@ def merge_page_generations(
     write_jsonl(output_folder / "routing_decisions.jsonl", routing)
     write_jsonl(output_folder / "chandra_tasks.jsonl", chandra_tasks)
     write_jsonl(output_folder / "picture_tasks.jsonl", picture_tasks)
-    write_jsonl(
-        output_folder / "chart_tasks.jsonl",
-        [item for item in picture_tasks if item.get("task_type") == "chart"],
-    )
     write_json_atomic(output_folder / "assets" / "manifest.json", {
         "schema_version": "asset-manifest-1.0",
         "assets": assets,

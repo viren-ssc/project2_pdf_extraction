@@ -225,7 +225,6 @@ def prepare_fallback(pdf_path: Path, run_folder: Path, document_id: str) -> dict
         "assets": asset_records,
     })
     (run_folder / "document.md").write_text(placeholder_markdown, encoding="utf-8")
-    (run_folder / "document_pages.md").write_text(placeholder_markdown, encoding="utf-8")
     (run_folder / "picture_tasks.jsonl").write_text("", encoding="utf-8")
     (run_folder / "chandra_tasks.jsonl").write_text(
         "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in tasks),
