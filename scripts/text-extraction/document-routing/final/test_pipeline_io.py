@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 
 PIPELINE_PATH = Path(__file__).with_name("pipeline.py")
+sys.path.insert(0, str(PIPELINE_PATH.parent))
+import common as COMMON  # noqa: E402
+import vision as VISION  # noqa: E402
+
 SPEC = importlib.util.spec_from_file_location("final_pipeline", PIPELINE_PATH)
 
 if SPEC is None or SPEC.loader is None:
@@ -23,8 +28,8 @@ class PipelineIoTests(unittest.TestCase):
     def test_secure_text_write_replaces_regular_file(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_folder:
             target = Path(temporary_folder) / "result.txt"
-            PIPELINE.write_text_secure(target, "first")
-            PIPELINE.write_text_secure(target, "second")
+            COMMON.write_text_secure(target, "first")
+            COMMON.write_text_secure(target, "second")
 
             self.assertEqual(target.read_text(encoding="utf-8"), "second")
             if os.name != "nt":
@@ -39,7 +44,7 @@ class PipelineIoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_folder:
             target = Path(temporary_folder) / "picture.png"
             image = Image.new("RGB", (2, 2), "white")
-            PIPELINE.replace_output_file(target, image.save)
+            COMMON.replace_output_file(target, image.save)
 
             with Image.open(target) as saved:
                 self.assertEqual(saved.format, "PNG")
@@ -54,7 +59,7 @@ class PipelineIoTests(unittest.TestCase):
             (root / "result.txt").symlink_to(outside)
 
             with self.assertRaises(ValueError):
-                PIPELINE.validate_output_tree(root, Path(temporary_folder))
+                COMMON.validate_output_tree(root, Path(temporary_folder))
 
     @unittest.skipIf(os.name == "nt", "Path aliases require POSIX symlinks")
     def test_validate_output_tree_accepts_trusted_root_alias(self) -> None:
@@ -68,7 +73,7 @@ class PipelineIoTests(unittest.TestCase):
             run.mkdir()
 
             self.assertEqual(
-                PIPELINE.validate_output_tree(run, alias_root),
+                COMMON.validate_output_tree(run, alias_root),
                 run.resolve(),
             )
 
@@ -107,17 +112,6 @@ class PipelineIoTests(unittest.TestCase):
         self.assertEqual(chart["granite_task_type"], "chart")
         self.assertEqual(flow_chart["granite_task_type"], "chart")
 
-    def test_manifest_map_rejects_legacy_photograph_result(self) -> None:
-        metadata = {
-            "schema_version": "picture-result-2.0",
-            "status": "success",
-            "task_type": "photograph",
-            "output_language": "en",
-            "prompt_versions": ["granite-photograph-2"],
-        }
-
-        self.assertFalse(PIPELINE.granite_result_is_compatible(metadata, "map"))
-
     def test_granite_task_rejects_cross_run_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_folder:
             root = Path(temporary_folder)
@@ -140,50 +134,7 @@ class PipelineIoTests(unittest.TestCase):
             }
 
             with self.assertRaises(ValueError):
-                PIPELINE.validate_granite_task(task)
-
-    def test_task_failure_does_not_stop_later_picture(self) -> None:
-        tasks = [{"picture_number": 1}, {"picture_number": 2}]
-
-        def process(task: dict[str, int]) -> str:
-            if task["picture_number"] == 1:
-                raise ValueError("corrupt picture")
-
-            return "success"
-
-        results = list(PIPELINE.isolated_task_results(tasks, process))
-
-        self.assertIsInstance(results[0][2], ValueError)
-        self.assertEqual(results[1][1], "success")
-        self.assertIsNone(results[1][2])
-
-    def test_missing_picture_is_validated_then_isolated(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_folder:
-            run = Path(temporary_folder) / "run"
-            (run / "assets").mkdir(parents=True)
-            (run / "charts").mkdir()
-            missing = run / "assets" / "missing.png"
-            task = {
-                "schema_version": PIPELINE.PICTURE_TASK_SCHEMA_VERSION,
-                "task_type": "photograph",
-                "source_run_folder": str(run),
-                "page_number": 1,
-                "picture_number": 1,
-                "classification": "photograph",
-                "image": str(missing),
-                "output_folder": str(run / "charts" / "photo"),
-                "expected_output_language": "unknown",
-                "language_detection": {"language": "unknown"},
-            }
-            validated = PIPELINE.validate_granite_task(task, {run.resolve()})
-            results = list(
-                PIPELINE.isolated_task_results(
-                    [validated],
-                    lambda item: PIPELINE.require_files(Path(item["image"])),
-                )
-            )
-
-            self.assertIsInstance(results[0][2], FileNotFoundError)
+                VISION.validate_granite_task(task)
 
     def test_generated_picture_task_matches_gpu_schema(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_folder:
@@ -209,22 +160,12 @@ class PipelineIoTests(unittest.TestCase):
                 },
             }
 
-            validated = PIPELINE.validate_granite_task(
+            validated = VISION.validate_granite_task(
                 generated_task, {run.resolve()}
             )
 
             self.assertEqual(validated["expected_output_language"], "fr")
             self.assertIsInstance(validated["language_detection"], dict)
-
-    def test_legacy_chart_task_receives_safe_defaults(self) -> None:
-        run = Path("run").resolve()
-        legacy = {"page_number": 1}
-
-        normalized = PIPELINE.normalize_legacy_granite_task(legacy, run)
-
-        self.assertEqual(normalized["task_type"], "chart")
-        self.assertEqual(normalized["source_run_folder"], str(run))
-        self.assertEqual(normalized["expected_output_language"], "unknown")
 
     def test_unavailable_informative_crop_is_a_failure(self) -> None:
         picture = {

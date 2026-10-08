@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -20,19 +21,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Iterator
 from urllib.parse import unquote, urlparse
 
-from prepare_pdf_inputs import (
-    DEFAULT_MAX_COMPRESSION_RATIO,
-    DEFAULT_MAX_MEMBER_BYTES,
-    DEFAULT_MAX_MEMBERS,
-    DEFAULT_MAX_TOTAL_BYTES,
-    PDF_HEADER,
-    ZIP_HEADERS,
-    compression_ratio,
-    member_is_link,
-    member_is_regular,
-    safe_member_name,
-)
-
+PDF_HEADER = b"%PDF-"
+ZIP_HEADERS = {b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"}
+DEFAULT_MAX_MEMBER_BYTES = 512 * 1024 * 1024
+DEFAULT_MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+DEFAULT_MAX_MEMBERS = 1000
+DEFAULT_MAX_COMPRESSION_RATIO = 100.0
 SNIFF_BYTES = 1024
 CHUNK_BYTES = 1024 * 1024
 ARCHIVE_SUFFIXES = (".warc.gz", ".warc", ".arc.gz", ".arc")
@@ -48,6 +42,39 @@ class SourceLimits:
 
 class SourceError(RuntimeError):
     """An archive or record could not be read."""
+
+
+def safe_member_name(name: str) -> bool:
+    """Reject absolute, parent-relative, drive-prefixed, and empty paths."""
+
+    normalized = name.replace("\\", "/")
+    member = PurePosixPath(normalized)
+    return bool(
+        normalized
+        and not normalized.startswith("/")
+        and not member.is_absolute()
+        and ".." not in member.parts
+        and not (member.parts and ":" in member.parts[0])
+    )
+
+
+def member_is_link(member: zipfile.ZipInfo) -> bool:
+    return stat.S_ISLNK(member.external_attr >> 16)
+
+
+def member_is_regular(member: zipfile.ZipInfo) -> bool:
+    """Accept regular files and members without a Unix file type."""
+
+    mode = member.external_attr >> 16
+    return stat.S_IFMT(mode) == 0 or stat.S_ISREG(mode)
+
+
+def compression_ratio(member: zipfile.ZipInfo) -> float:
+    if member.file_size == 0:
+        return 0.0
+    if member.compress_size == 0:
+        return float("inf")
+    return member.file_size / member.compress_size
 
 
 def open_read_only(path: Path) -> BinaryIO:

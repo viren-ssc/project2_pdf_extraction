@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import base64
 import io
 import json
@@ -716,39 +715,3 @@ def write_result(task: dict[str, Any], result: dict[str, Any]) -> None:
         json.dumps(result.get("equations") or [], ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Process Chandra OCR task files.")
-    parser.add_argument("--tasks-jsonl", type=Path, required=True)
-    parser.add_argument("--trusted-run", type=Path, required=True)
-    parser.add_argument("--endpoint", required=True)
-    parser.add_argument("--model-id", required=True)
-    return parser
-
-
-def main() -> None:
-    args = build_parser().parse_args()
-    trusted_run = args.trusted_run.expanduser().resolve(strict=True)
-    for line_number, line in enumerate(
-        args.tasks_jsonl.read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        if not line.strip():
-            continue
-        try:
-            task = validate_chandra_task(json.loads(line), {trusted_run})
-            result = process_task(
-                task,
-                {trusted_run},
-                endpoint=args.endpoint,
-                model_id=args.model_id,
-            )
-            write_result(task, result)
-        except Exception as error:
-            raise RuntimeError(
-                f"Chandra task failed at line {line_number}: {error}"
-            ) from error
-
-
-if __name__ == "__main__":
-    main()

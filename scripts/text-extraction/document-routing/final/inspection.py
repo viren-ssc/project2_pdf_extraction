@@ -1,10 +1,10 @@
-"""Stage 1: inspect native PDF text and interactive form widgets with PyMuPDF."""
+"""Inspect native PDF text and interactive form widgets with PyMuPDF."""
 
 from __future__ import annotations
 
-import argparse
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 from common import (
@@ -76,7 +76,12 @@ def compact_character_count(text: str) -> int:
     return len(re.sub(r"\s+", "", text))
 
 
-def run_inspection(args: argparse.Namespace) -> None:
+def run_inspection(
+    pdf: Path,
+    output_folder: Path,
+    trusted_output_root: Path,
+    native_text_threshold: int = 20,
+) -> None:
     """Inspect native PDF signals before the heavier Docling stage."""
 
     # PyMuPDF changed its import name over time. Supporting both names keeps
@@ -87,27 +92,9 @@ def run_inspection(args: argparse.Namespace) -> None:
         import fitz as pymupdf
     from ocr_routing import corrupt_text_layer_features, math_span_evidence
 
-    pdf_path = args.pdf.expanduser().resolve()
-    output_folder = validate_output_tree(
-        args.output_folder, args.trusted_output_root
-    )
+    pdf_path = pdf.expanduser().resolve()
+    output_folder = validate_output_tree(output_folder, trusted_output_root)
     require_files(pdf_path)
-
-    checkpoint_configuration = {
-        "pipeline_version": PIPELINE_VERSION,
-        "native_text_threshold": args.native_text_threshold,
-    }
-    if args.page_checkpoint_root is not None:
-        from page_checkpoints import restore_inspection_checkpoint
-
-        if restore_inspection_checkpoint(
-            args.page_checkpoint_root,
-            pdf_path,
-            output_folder,
-            checkpoint_configuration,
-        ):
-            print("Reused valid PyMuPDF inspection checkpoint.")
-            return
 
     native_text_folder = output_folder / "pages" / "native-text"
     forms_folder = output_folder / "forms"
@@ -178,7 +165,7 @@ def run_inspection(args: argparse.Namespace) -> None:
                     "formula_evidence": formula_evidence,
                     "widget_count": len(widgets),
                     "is_scanned_candidate": (
-                        native_characters < args.native_text_threshold
+                        native_characters < native_text_threshold
                     ),
                 }
             )
@@ -196,7 +183,7 @@ def run_inspection(args: argparse.Namespace) -> None:
         "pipeline_version": PIPELINE_VERSION,
         "source_pdf": str(pdf_path),
         "page_count": len(pages),
-        "native_text_threshold": args.native_text_threshold,
+        "native_text_threshold": native_text_threshold,
         "document_is_scanned_candidate": document_is_scanned,
         "inspection_runtime_seconds": round(inspection_runtime, 4),
         "total_widgets": len(all_widgets),
@@ -208,15 +195,6 @@ def run_inspection(args: argparse.Namespace) -> None:
 
     write_json(output_folder / "pymupdf_inspection.json", result)
     write_json(forms_folder / "native_widgets.json", all_widgets)
-    if args.page_checkpoint_root is not None:
-        from page_checkpoints import commit_inspection_checkpoint
-
-        commit_inspection_checkpoint(
-            args.page_checkpoint_root,
-            pdf_path,
-            output_folder,
-            checkpoint_configuration,
-        )
 
     print("PyMuPDF inspection completed.")
     print(f"Pages: {len(pages)}")

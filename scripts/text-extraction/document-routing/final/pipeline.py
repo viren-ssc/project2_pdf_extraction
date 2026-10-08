@@ -1,27 +1,18 @@
-"""
-Final PDF extraction pipeline for Project 2.
+"""Docling extraction and model-routing for one document run folder.
 
-The project uses three different Python environments, so this file is run in
-separate stages instead of importing every library at the same time:
-
-1. inspect  -> PyMuPDF checks native text and interactive form widgets.
-2. extract  -> Docling extracts text, tables, picture crops, and form content.
-3. charts   -> Granite Vision processes charts and informative photographs.
-4. finalize -> Results are assembled into one CanonicalDocument and a summary.
-
-Keeping the stages in one file makes the complete flow easier to follow while
-still allowing each stage to run in the environment that contains its models.
+``run_docling_extraction`` writes the run folder (pages, tables, picture crops,
+routing manifest, and Chandra/Granite task lists) that the work-unit CPU stage
+produces and ``document_assembly`` later reads.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
 import subprocess
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 from text_quality import clean_page, load_config
@@ -30,11 +21,8 @@ from common import (
     EXCLUDED_PICTURE_CLASSES,
     GRANITE_MODEL_ID,
     GRANITE_PROMPT_VERSION,
-    LEGACY_PICTURE_RESULT_SCHEMA_VERSION,
-    LEGACY_PICTURE_TASK_SCHEMA_VERSION,
     MAP_CLASSES,
     PHOTOGRAPH_CLASSES,
-    PICTURE_RESULT_SCHEMA_VERSION,
     PICTURE_TASK_SCHEMA_VERSION,
     PIPELINE_VERSION,
     detect_english_french_language,
@@ -45,35 +33,10 @@ from common import (
     replace_output_file,
     require_files,
     surrounding_language_text,
-    validate_output_tree,
     write_json,
     write_text_secure,
 )
-from inspection import run_inspection
-from vision import (
-    RetryableVisionOutputError,
-    chart_prompts,
-    granite_result_is_compatible,
-    isolated_task_results,
-    load_granite_model,
-    map_prompt,
-    normalize_chart_csv,
-    normalize_granite_photo_description,
-    normalize_legacy_granite_task,
-    photograph_prompt,
-    process_granite_endpoint_task,
-    process_granite_picture_task,
-    refusal_detected,
-    response_language_validation,
-    run_charts,
-    run_granite_service,
-    validate_chart_csv,
-    validate_cuda_architecture,
-    validate_granite_task,
-    validate_photo_description,
-    validate_service_generation,
-)
-from forms import analyze_form_structure, run_form_processing
+from forms import analyze_form_structure
 
 
 # ---------------------------------------------------------------------------
@@ -116,150 +79,6 @@ def apply_final_task_languages(
             int(task["page_number"]), document_language
         )
         task["expected_language"] = language_info["language"]
-
-
-# ---------------------------------------------------------------------------
-# Command-line interface
-# ---------------------------------------------------------------------------
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Run one stage of the final PDF extraction pipeline."
-    )
-
-    subparsers = parser.add_subparsers(dest="stage", required=True)
-
-    inspect_parser = subparsers.add_parser(
-        "inspect",
-        help="Inspect native text and form widgets with PyMuPDF.",
-    )
-    inspect_parser.add_argument("--pdf", type=Path, required=True)
-    inspect_parser.add_argument("--output-folder", type=Path, required=True)
-    inspect_parser.add_argument("--trusted-output-root", type=Path, required=True)
-    inspect_parser.add_argument(
-        "--native-text-threshold",
-        type=int,
-        default=20,
-        help="Pages below this non-space character count are scan candidates.",
-    )
-    inspect_parser.add_argument(
-        "--page-checkpoint-root",
-        type=Path,
-        help="Durable root used to reuse a valid PyMuPDF inspection.",
-    )
-
-    extract_parser = subparsers.add_parser(
-        "extract",
-        help="Extract text, tables, pictures, and forms with Docling.",
-    )
-    extract_parser.add_argument("--pdf", type=Path, required=True)
-    extract_parser.add_argument("--output-folder", type=Path, required=True)
-    extract_parser.add_argument("--trusted-output-root", type=Path, required=True)
-    extract_parser.add_argument("--inspection-json", type=Path, required=True)
-    extract_parser.add_argument(
-        "--languages",
-        nargs="+",
-        default=["eng", "fra"],
-        help="Tesseract language codes used by Docling OCR.",
-    )
-    extract_parser.add_argument(
-        "--chandra-routing-mode",
-        choices=("off", "shadow", "enabled"),
-        default="enabled",
-        help="Calculate selective Chandra routing or also publish its tasks.",
-    )
-    extract_parser.add_argument(
-        "--force-chandra-pages",
-        type=int,
-        nargs="*",
-        default=[],
-        help="Explicit test override. Production routing remains policy based.",
-    )
-    extract_parser.add_argument(
-        "--handwriting-pages",
-        type=int,
-        nargs="*",
-        default=[],
-        help="Human-annotated handwriting pages that always require Chandra.",
-    )
-    extract_parser.add_argument(
-        "--routing-policy",
-        type=Path,
-        help=(
-            "Versioned OCR routing policy JSON. The bundled production policy is "
-            "used when this option is omitted."
-        ),
-    )
-    extract_parser.add_argument(
-        "--page-checkpoint-root",
-        type=Path,
-        help="Durable root for one-page extraction checkpoints.",
-    )
-    extract_parser.add_argument(
-        "--page-checkpoint-schema-version",
-        default="page-checkpoint-1.1",
-    )
-    extract_parser.add_argument(
-        "--gpu-queue-root",
-        type=Path,
-        help="Shared GPU queue receiving committed page tasks immediately.",
-    )
-    extract_parser.add_argument("--document-index", type=int)
-    extract_parser.add_argument("--run-folder-list", type=Path)
-    extract_parser.add_argument("--producer-cluster")
-    extract_parser.add_argument("--producer-job-id")
-    extract_parser.add_argument("--producer-worker-id")
-    extract_parser.add_argument(
-        "--docling-timeout-seconds", type=int, default=600,
-        choices=(600, 1200, 2400),
-        help="Bound Docling conversion for the three scale retry profiles.",
-    )
-
-    chart_parser = subparsers.add_parser(
-        "charts",
-        help="Process queued chart and photograph crops with Granite Vision.",
-    )
-    chart_parser.add_argument("--tasks-jsonl", type=Path, required=True)
-    chart_parser.add_argument("--trusted-output-root", type=Path, required=True)
-    chart_parser.add_argument(
-        "--allowed-run-list",
-        type=Path,
-        help="Exact trusted run folders for a scale-experiment task shard.",
-    )
-    chart_parser.add_argument(
-        "--model-id",
-        default=GRANITE_MODEL_ID,
-    )
-    chart_parser.add_argument(
-        "--output-language",
-        choices=("auto", "en", "fr"),
-        default="auto",
-        help=(
-            "Language for picture outputs, summaries, and Markdown labels. "
-            "The default detects English or French from the saved page text."
-        ),
-    )
-
-    service_parser = subparsers.add_parser(
-        "granite-service",
-        help="Process picture tasks through a persistent vLLM endpoint.",
-    )
-    service_parser.add_argument("--tasks-jsonl", type=Path, required=True)
-    service_parser.add_argument(
-        "--trusted-output-root", type=Path, required=True
-    )
-    service_parser.add_argument("--endpoint", required=True)
-    service_parser.add_argument("--model-id", default=GRANITE_MODEL_ID)
-
-    finalize_parser = subparsers.add_parser(
-        "finalize",
-        help="Assemble all stage outputs into the canonical document.",
-    )
-    finalize_parser.add_argument("--output-folder", type=Path, required=True)
-    finalize_parser.add_argument("--trusted-output-root", type=Path, required=True)
-
-    return parser
 
 
 # ---------------------------------------------------------------------------
@@ -744,14 +563,11 @@ def run_docling_extraction(
     handwriting_pages: set[int] | None = None,
     routing_policy_path: Path | None = None,
     docling_timeout_seconds: int = 600,
-    page_range: tuple[int, int] | None = None,
     converter: Any | None = None,
 ) -> None:
     """Run Docling, save extracted assets, and create the routing manifest."""
 
-    # These imports are intentionally inside this function. The inspect and
-    # chart environments do not contain Docling, but they can still import the
-    # same pipeline.py file and run their own stages.
+    # Kept local so this module stays importable without the Docling stack.
     from ocr_routing import (
         CHANDRA_TASK_SCHEMA_VERSION,
         classify_page,
@@ -798,10 +614,7 @@ def run_docling_extraction(
     )
 
     start_time = time.perf_counter()
-    conversion_arguments: dict[str, Any] = {}
-    if page_range is not None:
-        conversion_arguments["page_range"] = page_range
-    conversion_result = converter.convert(pdf_path, **conversion_arguments)
+    conversion_result = converter.convert(pdf_path)
     document = conversion_result.document
     docling_runtime = time.perf_counter() - start_time
 
@@ -987,18 +800,7 @@ def run_docling_extraction(
     routing_decisions: list[dict[str, Any]] = []
     chandra_tasks: list[dict[str, Any]] = []
 
-    if page_range is None:
-        processed_page_numbers = list(range(1, document.num_pages() + 1))
-    else:
-        processed_page_numbers = [page_range[0]]
-        if page_range[0] != page_range[1]:
-            raise ValueError("Checkpoint extraction accepts one-page ranges only")
-        available_pages = {int(value) for value in document.pages}
-        if page_range[0] not in available_pages:
-            raise RuntimeError(
-                "Docling did not preserve the requested source page number: "
-                f"requested={page_range[0]} available={sorted(available_pages)}"
-            )
+    processed_page_numbers = list(range(1, document.num_pages() + 1))
 
     for page_number in processed_page_numbers:
         inspection_page = inspection_pages.get(page_number, {})
@@ -1581,395 +1383,3 @@ def run_docling_extraction(
     print(f"Chandra routing mode: {chandra_routing_mode}")
     print(f"Chandra pages selected: {sum(item['selected'] for item in routing_decisions)}")
     print(f"Chandra tasks queued: {len(chandra_tasks)}")
-
-
-def run_extraction(args: argparse.Namespace) -> None:
-    """Run Docling first, then structure any detected forms."""
-
-    pdf_path = args.pdf.expanduser().resolve()
-    output_folder = validate_output_tree(
-        args.output_folder, args.trusted_output_root
-    )
-    inspection_path = args.inspection_json.expanduser().resolve()
-
-    if args.page_checkpoint_root is None:
-        run_docling_extraction(
-            pdf_path=pdf_path,
-            output_folder=output_folder,
-            inspection_path=inspection_path,
-            languages=args.languages,
-            chandra_routing_mode=args.chandra_routing_mode,
-            force_chandra_pages=set(args.force_chandra_pages),
-            handwriting_pages=set(args.handwriting_pages),
-            routing_policy_path=args.routing_policy,
-            docling_timeout_seconds=args.docling_timeout_seconds,
-        )
-    else:
-        run_checkpointed_docling_extraction(
-            args=args,
-            pdf_path=pdf_path,
-            output_folder=output_folder,
-            inspection_path=inspection_path,
-        )
-    run_form_processing(output_folder=output_folder)
-    if args.gpu_queue_root is not None:
-        from gpu_task_queue import GpuTaskQueue
-
-        GpuTaskQueue.open(args.gpu_queue_root).close_producer(
-            args.document_index,
-            int(read_json(inspection_path)["page_count"]),
-        )
-
-    print(f"Output folder: {output_folder}")
-
-
-def run_checkpointed_docling_extraction(
-    args: argparse.Namespace,
-    pdf_path: Path,
-    output_folder: Path,
-    inspection_path: Path,
-) -> None:
-    """Reuse valid pages and commit new one-page Docling generations."""
-
-    from importlib.metadata import PackageNotFoundError, version
-
-    from page_checkpoints import (
-        PageCheckpointStore,
-        copy_page_artifacts,
-        jsonl_objects,
-        merge_page_generations,
-        read_object,
-        rewrite_paths,
-    )
-
-    queue_arguments = (
-        args.gpu_queue_root,
-        args.document_index,
-        args.run_folder_list,
-        args.producer_cluster,
-        args.producer_job_id,
-        args.producer_worker_id,
-    )
-    if any(value is not None for value in queue_arguments) and not all(
-        value is not None for value in queue_arguments
-    ):
-        raise ValueError(
-            "Streaming GPU publication requires queue root, document index, "
-            "run-folder list, cluster, job ID, and worker ID"
-        )
-    gpu_queue = None
-    producer = None
-    if args.gpu_queue_root is not None:
-        from gpu_task_queue import GpuTaskQueue
-
-        gpu_queue = GpuTaskQueue.open(args.gpu_queue_root)
-        producer = {
-            "cluster": args.producer_cluster,
-            "slurm_job_id": args.producer_job_id,
-            "worker_id": args.producer_worker_id,
-        }
-
-    inspection = read_json(inspection_path)
-    page_count = int(inspection.get("page_count", 0))
-    if page_count < 1:
-        raise ValueError("Inspection does not contain a positive page count")
-    try:
-        docling_version = version("docling")
-    except PackageNotFoundError:
-        docling_version = "unknown"
-    routing_policy_sha256 = None
-    if args.routing_policy is not None:
-        routing_policy_sha256 = hashlib.sha256(
-            args.routing_policy.expanduser().resolve(strict=True).read_bytes()
-        ).hexdigest()
-    configuration = {
-        "pipeline_version": PIPELINE_VERSION,
-        "docling_version": docling_version,
-        "languages": list(args.languages),
-        "images_scale": 2.0,
-        "chandra_routing_mode": args.chandra_routing_mode,
-        "force_chandra_pages": sorted(set(args.force_chandra_pages)),
-        "handwriting_pages": sorted(set(args.handwriting_pages)),
-        "routing_policy_sha256": routing_policy_sha256,
-        "granite_prompt_version": GRANITE_PROMPT_VERSION,
-        "chandra_prompt_version": "chandra-packaged-ocr-layout-1",
-        "project_commit": os.environ.get("PROJECT_COMMIT", "unknown"),
-    }
-    store = PageCheckpointStore(
-        root=args.page_checkpoint_root,
-        source_pdf=pdf_path,
-        page_count=page_count,
-        configuration=configuration,
-        schema_version=args.page_checkpoint_schema_version,
-    )
-    page_generations: list[tuple[Path, dict[str, Any]]] = []
-    reused_pages = 0
-    converter = None
-    for page_number in range(1, page_count + 1):
-        reusable = store.reusable_generation(page_number)
-        if reusable is not None:
-            generation, record = reusable
-            page_generations.append((generation, {**record, "reused": True}))
-            reused_pages += 1
-        else:
-            def extract_page(page_output: Path, selected_page: int) -> None:
-                nonlocal converter
-                if converter is None:
-                    converter = create_docling_converter(
-                        args.languages,
-                        bool(inspection.get("document_is_scanned_candidate")),
-                        args.docling_timeout_seconds,
-                    )
-                run_docling_extraction(
-                    pdf_path=pdf_path,
-                    output_folder=page_output,
-                    inspection_path=inspection_path,
-                    languages=args.languages,
-                    chandra_routing_mode=args.chandra_routing_mode,
-                    force_chandra_pages=set(args.force_chandra_pages),
-                    handwriting_pages=set(args.handwriting_pages),
-                    routing_policy_path=args.routing_policy,
-                    docling_timeout_seconds=args.docling_timeout_seconds,
-                    page_range=(selected_page, selected_page),
-                    converter=converter,
-                )
-
-            generation, record = store.commit_page(
-                page_number,
-                extract_page,
-            )
-            page_generations.append((generation, {**record, "reused": False}))
-
-        if gpu_queue is not None:
-            copy_page_artifacts(generation, output_folder)
-            page_tasks = [
-                *jsonl_objects(generation / "picture_tasks.jsonl"),
-                *jsonl_objects(generation / "chandra_tasks.jsonl"),
-            ]
-            page_tasks = rewrite_paths(page_tasks, generation, output_folder)
-            page_manifest = rewrite_paths(
-                read_object(generation / "routing_manifest.json"),
-                generation,
-                output_folder,
-            )
-            picture_provenance = {
-                (
-                    int(page["page_number"]),
-                    int(picture.get("page_picture_number", 0)),
-                ): picture
-                for page in page_manifest.get("pages", [])
-                for picture in page.get("pictures", [])
-            }
-            gpu_queue.publish_page(
-                args.document_index,
-                output_folder,
-                args.run_folder_list,
-                page_number,
-                page_tasks,
-                str(pdf_path),
-                store.configuration.source_sha256,
-                producer,
-                picture_provenance,
-            )
-
-    merged_manifest = merge_page_generations(
-        output_folder,
-        page_generations,
-        pdf_path,
-        inspection,
-    )
-    reliable_document_parts: list[str] = []
-    for page in merged_manifest.get("pages", []):
-        source = page.get("selected_text_source")
-        if source == "native":
-            page_number = int(page["page_number"])
-            source_path = next(
-                (
-                    item.get("native_text_file")
-                    for item in inspection.get("pages", [])
-                    if int(item.get("page_number", 0)) == page_number
-                ),
-                None,
-            )
-        elif source == "tesseract":
-            source_path = page.get("tesseract_quality", {}).get("raw_text_file")
-        else:
-            source_path = page.get("docling_text_file")
-        source_text = (
-            read_optional_text(Path(str(source_path))) if source_path else ""
-        ) or ""
-        if source_text.strip():
-            reliable_document_parts.append(source_text)
-    aggregate_detection = detect_english_french_language(
-        surrounding_language_text("\n".join(reliable_document_parts))
-    )
-    document_language = preferred_language(
-        aggregate_detection, aggregate_detection
-    )
-    document_language["source"] = "selected_page_text_aggregate"
-    merged_manifest["document_language"] = document_language
-    write_json(output_folder / "routing_manifest.json", merged_manifest)
-    write_json(output_folder / "page_checkpoint_summary.json", {
-        "schema_version": args.page_checkpoint_schema_version,
-        "checkpoint_root": str(store.root),
-        "source_sha256": store.configuration.source_sha256,
-        "configuration_sha256": store.configuration.configuration_sha256,
-        "page_count": page_count,
-        "pages_reused": reused_pages,
-        "pages_reprocessed": page_count - reused_pages,
-        "avoided_page_fraction": round(reused_pages / page_count, 6),
-    })
-
-
-# ---------------------------------------------------------------------------
-# Stage 4: canonical document assembly
-# ---------------------------------------------------------------------------
-
-
-def granite_runtime_values(output_folder: Path) -> tuple[float, float]:
-    """Return model-load time once and the sum of chart inference times."""
-
-    runtime_path = output_folder / "granite_runtime.json"
-
-    if runtime_path.is_file():
-        runtime = read_json(runtime_path)
-        return (
-            float(runtime.get("model_load_seconds", 0.0) or 0.0),
-            float(runtime.get("total_inference_seconds", 0.0) or 0.0),
-        )
-
-    # Compatibility fallback for runs created before granite_runtime.json.
-    load_times: list[float] = []
-    allocated_load_times: list[float] = []
-    inference_times: list[float] = []
-
-    for metadata_path in output_folder.rglob("granite_metadata.json"):
-        metadata = read_json(metadata_path)
-        load_times.append(float(metadata.get("model_load_seconds", 0.0) or 0.0))
-        allocated_load_times.append(
-            float(
-                metadata.get("model_load_allocation_seconds", 0.0) or 0.0
-            )
-        )
-        inference_times.append(
-            float(metadata.get("inference_seconds", 0.0) or 0.0)
-        )
-
-    return (
-        (
-            sum(allocated_load_times)
-            if any(allocated_load_times)
-            else max(load_times, default=0.0)
-        ),
-        sum(inference_times),
-    )
-
-
-def completion_summary(
-    document: dict[str, Any],
-    manifest: dict[str, Any],
-    output_folder: Path,
-) -> dict[str, Any]:
-    """Return the minimal run summary that current orchestration still reads.
-
-    Compatibility fields, kept until the work-unit redesign:
-    - pipeline_complete: run_scale_finalize_array.sh -> finalization_queue.py
-    - pages, charts_*/photographs_* counts, granite_*_seconds and
-      known_component_runtime_seconds: summarize_multicluster_experiment.py
-    """
-
-    assembly = document["assembly"]
-    granite_successes = Counter(
-        visual.get("granite_task_type")
-        for visual in document["visuals"]
-        if (visual.get("granite") or {}).get("status") == "success"
-    )
-    granite_load, granite_inference = granite_runtime_values(output_folder)
-    tesseract_runtime = sum(
-        float((page.get("tesseract_quality") or {}).get("runtime_seconds", 0.0) or 0.0)
-        for page in manifest.get("pages", [])
-    )
-    chandra_runtime = sum(
-        float((page.get("chandra") or {}).get("runtime_seconds") or 0.0)
-        for page in document["pages"]
-    )
-    return {
-        "summary_schema_version": "run-summary-3.0",
-        "pipeline_version": PIPELINE_VERSION,
-        "source_pdf": manifest["source_pdf"],
-        "document_id": document["document_id"],
-        "canonical_document_file": "canonical_document.json",
-        "assembly_status": assembly["status"],
-        "pipeline_complete": assembly["complete"],
-        "fatal_errors": assembly["fatal_errors"],
-        "unsatisfied_requirement_count": len(assembly["unsatisfied_requirements"]),
-        "pages": document["page_count"],
-        "charts_detected": manifest.get("chart_task_count", 0),
-        "charts_completed": granite_successes["chart"],
-        "photographs_detected": manifest.get("photograph_task_count", 0),
-        "photographs_completed": granite_successes["photograph"],
-        "granite_model_load_seconds": round(granite_load, 4),
-        "granite_inference_seconds": round(granite_inference, 4),
-        "known_component_runtime_seconds": round(
-            float(manifest.get("inspection_runtime_seconds", 0.0) or 0.0)
-            + float(manifest.get("docling_runtime_seconds", 0.0) or 0.0)
-            + granite_load
-            + granite_inference
-            + tesseract_runtime
-            + chandra_runtime,
-            4,
-        ),
-    }
-
-
-def run_finalize(args: argparse.Namespace) -> None:
-    """Assemble one run folder into its CanonicalDocument and run summary."""
-
-    from document_assembly import assemble_document, validate_document
-
-    output_folder = validate_output_tree(
-        args.output_folder, args.trusted_output_root
-    )
-    manifest_path = output_folder / "routing_manifest.json"
-    require_files(manifest_path)
-    manifest: dict[str, Any] = read_json(manifest_path)
-
-    document = assemble_document(output_folder)
-    validate_document(document)
-    write_json(output_folder / "canonical_document.json", document)
-    summary = completion_summary(document, manifest, output_folder)
-    write_json(output_folder / "run_summary.json", summary)
-
-    print(json.dumps(summary, indent=2))
-    print(f"Output folder: {output_folder}")
-    if document["assembly"]["status"] == "failed":
-        raise RuntimeError(
-            "Document assembly failed: "
-            + ", ".join(document["assembly"]["fatal_errors"])
-        )
-
-
-# ---------------------------------------------------------------------------
-# Program entry point
-# ---------------------------------------------------------------------------
-
-
-def main() -> None:
-    args = build_parser().parse_args()
-
-    if args.stage == "inspect":
-        run_inspection(args)
-    elif args.stage == "extract":
-        run_extraction(args)
-    elif args.stage == "charts":
-        run_charts(args)
-    elif args.stage == "granite-service":
-        run_granite_service(args)
-    elif args.stage == "finalize":
-        run_finalize(args)
-    else:
-        raise ValueError(f"Unknown stage: {args.stage}")
-
-
-if __name__ == "__main__":
-    main()

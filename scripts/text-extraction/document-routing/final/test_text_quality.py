@@ -66,19 +66,6 @@ class TextQualityTests(unittest.TestCase):
         )
         self.assertEqual(result.text, "Government of Canada")
 
-    def test_document_preserves_page_markers_and_reports_failed_page(self) -> None:
-        source = (
-            "<!-- page-boundary:start:1 -->\nUseful text.\n"
-            "<!-- page-boundary:end:1 -->\n"
-            "<!-- page-boundary:start:2 -->\n@@@@@@@@@@@@@@@@@@@@\n"
-            "<!-- page-boundary:end:2 -->"
-        )
-        result = QUALITY.clean_document(source)
-        self.assertIn("page-boundary:start:1", result.text)
-        self.assertIn("Useful text.", result.text)
-        self.assertNotIn("@@@@@@@@", result.text)
-        self.assertEqual(result.page_failures, [2])
-
     def test_clean_retry_scores_higher_than_catastrophic_original(self) -> None:
         original = QUALITY.clean_page(
             "@@@@@@@@@@@@@@@@@@@@\n||||||||||||||||||||\n"

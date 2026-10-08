@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 import sys
 import unittest
@@ -16,6 +15,7 @@ SCRIPT_FOLDER = Path(__file__).resolve().parent
 if str(SCRIPT_FOLDER) not in sys.path:
     sys.path.insert(0, str(SCRIPT_FOLDER))
 
+import common as COMMON  # noqa: E402
 import ocr_routing as ROUTING  # noqa: E402
 import pipeline as PIPELINE  # noqa: E402
 import vision as VISION  # noqa: E402
@@ -110,24 +110,6 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertFalse(not_deployable["submit"])
         self.assertIn("shadow_policy_not_deployable", not_deployable["reasons"])
 
-    def test_active_defaults_enable_production_routing(self) -> None:
-        policy = ROUTING.load_routing_policy()
-        self.assertEqual(policy["deployment_status"], "production")
-        self.assertEqual(
-            policy["policy_version"],
-            "ocr-routing-policy-2.0-conservative-enabled",
-        )
-
-        parser = PIPELINE.build_parser()
-        args = parser.parse_args([
-            "extract",
-            "--pdf", "source.pdf",
-            "--output-folder", "output",
-            "--trusted-output-root", ".",
-            "--inspection-json", "inspection.json",
-        ])
-        self.assertEqual(args.chandra_routing_mode, "enabled")
-
     def test_catastrophic_quality_failure_uses_existing_retry_route(self) -> None:
         decision = ROUTING.route_page(
             ROUTING.compute_quality_features("xqqzz 11lll //// @@@"),
@@ -201,9 +183,9 @@ class OcrRoutingTests(unittest.TestCase):
                 ROUTING.validate_chandra_task(task, {run})
 
     def test_granite_prompts_preserve_tags_and_token_limits(self) -> None:
-        csv_prompt, summary_prompt = PIPELINE.chart_prompts("en")
-        photograph = PIPELINE.photograph_prompt("fr")
-        map_summary = PIPELINE.map_prompt("en")
+        csv_prompt, summary_prompt = VISION.chart_prompts("en")
+        photograph = VISION.photograph_prompt("fr")
+        map_summary = VISION.map_prompt("en")
         self.assertEqual(csv_prompt["user"], "<chart2csv>")
         self.assertEqual(csv_prompt["max_tokens"], 1024)
         self.assertEqual(summary_prompt["max_tokens"], 384)
@@ -457,17 +439,17 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertIn("raster_dominated_native_text_layer", reasons)
 
     def test_unknown_language_does_not_default_to_english(self) -> None:
-        resolved = PIPELINE.preferred_language(
-            PIPELINE.detect_english_french_language("123"),
-            PIPELINE.detect_english_french_language("456"),
+        resolved = COMMON.preferred_language(
+            COMMON.detect_english_french_language("123"),
+            COMMON.detect_english_french_language("456"),
         )
         self.assertEqual(resolved["language"], "unknown")
 
     def test_tied_and_weak_document_language_remain_unknown(self) -> None:
-        tied = PIPELINE.detect_english_french_language("the et")
+        tied = COMMON.detect_english_french_language("the et")
         self.assertEqual(tied["language"], "unknown")
-        resolved = PIPELINE.preferred_language(
-            PIPELINE.detect_english_french_language("123"),
+        resolved = COMMON.preferred_language(
+            COMMON.detect_english_french_language("123"),
             {
                 "language": "en",
                 "confidence": 0.0,
@@ -479,21 +461,21 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertEqual(resolved["language"], "unknown")
 
     def test_confident_language_mismatch_is_not_publishable(self) -> None:
-        validation = PIPELINE.response_language_validation(
+        validation = VISION.response_language_validation(
             "The chart shows the total amount for the year.", "fr"
         )
-        short = PIPELINE.response_language_validation("12 %", "fr")
+        short = VISION.response_language_validation("12 %", "fr")
         self.assertTrue(validation["confident_mismatch"])
         self.assertFalse(validation["publishable"])
         self.assertTrue(short["publishable"])
 
     def test_picture_summary_validation_rejects_refusal_and_repetition(self) -> None:
         with self.assertRaisesRegex(ValueError, "refusal"):
-            PIPELINE.validate_photo_description(
+            VISION.validate_photo_description(
                 "I cannot analyze this chart because no image was provided."
             )
         with self.assertRaisesRegex(ValueError, "pathological repetition"):
-            PIPELINE.validate_photo_description("Repeated line\n" * 8)
+            VISION.validate_photo_description("Repeated line\n" * 8)
 
     def test_endpoint_chart_retries_language_and_localizes_generic_headers(self) -> None:
         with test_directory() as run:
@@ -531,7 +513,7 @@ class OcrRoutingTests(unittest.TestCase):
                 "granite_service_request_record",
                 side_effect=request,
             ):
-                metadata = PIPELINE.process_granite_endpoint_task(
+                metadata = VISION.process_granite_endpoint_task(
                     task,
                     run / "picture_tasks.jsonl",
                     "auto",
@@ -555,8 +537,8 @@ class OcrRoutingTests(unittest.TestCase):
             self.assertTrue((output / "raw_summary_attempt_2.txt").is_file())
 
     def test_truncated_service_generation_is_retryable(self) -> None:
-        with self.assertRaises(PIPELINE.RetryableVisionOutputError) as raised:
-            PIPELINE.validate_service_generation(
+        with self.assertRaises(VISION.RetryableVisionOutputError) as raised:
+            VISION.validate_service_generation(
                 "partial response",
                 {"finish_reason": "length"},
             )
@@ -564,7 +546,7 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertTrue(raised.exception.retryable)
 
     def test_readable_truncated_generation_can_be_retained(self) -> None:
-        PIPELINE.validate_service_generation(
+        VISION.validate_service_generation(
             "The photograph shows a government building.",
             {"finish_reason": "length"},
             allow_truncated=True,
@@ -602,7 +584,7 @@ class OcrRoutingTests(unittest.TestCase):
                 "granite_service_request_record",
                 side_effect=request,
             ):
-                metadata = PIPELINE.process_granite_endpoint_task(
+                metadata = VISION.process_granite_endpoint_task(
                     task,
                     run / "picture_tasks.jsonl",
                     "auto",
@@ -660,7 +642,7 @@ class OcrRoutingTests(unittest.TestCase):
                 "granite_service_request_record",
                 side_effect=request,
             ):
-                metadata = PIPELINE.process_granite_endpoint_task(
+                metadata = VISION.process_granite_endpoint_task(
                     task,
                     run / "picture_tasks.jsonl",
                     "auto",
@@ -717,7 +699,7 @@ class OcrRoutingTests(unittest.TestCase):
                     "prompt_version": "granite-map-1",
                 }),
             ):
-                metadata = PIPELINE.process_granite_endpoint_task(
+                metadata = VISION.process_granite_endpoint_task(
                     task,
                     run / "picture_tasks.jsonl",
                     "auto",
@@ -741,7 +723,7 @@ class OcrRoutingTests(unittest.TestCase):
             image = run / "assets" / "map.png"
             image.write_bytes(b"png")
             task = {
-                "schema_version": PIPELINE.PICTURE_TASK_SCHEMA_VERSION,
+                "schema_version": COMMON.PICTURE_TASK_SCHEMA_VERSION,
                 "task_type": "map",
                 "source_run_folder": str(run),
                 "page_number": 1,
@@ -753,114 +735,60 @@ class OcrRoutingTests(unittest.TestCase):
                 "language_detection": {"language": "en"},
             }
 
-            validated = PIPELINE.validate_granite_task(task, {run})
+            validated = VISION.validate_granite_task(task, {run})
             self.assertEqual(validated["task_type"], "map")
-            task["schema_version"] = PIPELINE.LEGACY_PICTURE_TASK_SCHEMA_VERSION
-            with self.assertRaisesRegex(ValueError, "picture-task-2.1"):
-                PIPELINE.validate_granite_task(task, {run})
-
-    def test_local_map_processing_records_actual_prompt(self) -> None:
-        with test_directory() as run:
-            (run / "assets").mkdir()
-            (run / "charts").mkdir()
-            image_path = run / "assets" / "map.png"
-            image_path.write_bytes(b"png")
-            task = {
-                "task_type": "map",
-                "source_run_folder": str(run),
-                "page_number": 1,
-                "picture_number": 1,
-                "classification": "map",
-                "image": str(image_path),
-                "output_folder": str(run / "charts" / "map"),
-                "expected_output_language": "en",
-                "language_detection": {"language": "en"},
-            }
-            source_image = mock.MagicMock()
-            source_image.format = "PNG"
-            source_image.size = (100, 100)
-            source_image.convert.return_value = object()
-            image_context = mock.MagicMock()
-            image_context.__enter__.return_value = source_image
-            image_module = mock.Mock()
-            image_module.open.return_value = image_context
-            torch_module = mock.Mock()
-            torch_module.cuda.get_device_name.return_value = "test-gpu"
-
-            with mock.patch.object(
-                VISION,
-                "run_granite_task",
-                return_value="The map shows Ottawa beside the Ottawa River.",
-            ):
-                metadata = PIPELINE.process_granite_picture_task(
-                    task,
-                    run / "picture_tasks.jsonl",
-                    "auto",
-                    task["language_detection"],
-                    object(),
-                    object(),
-                    torch_module,
-                    image_module,
-                    "granite",
-                    "/models/granite",
-                    0.0,
-                )
-
-            self.assertEqual(
-                metadata["prompts"]["map"]["prompt_version"],
-                "granite-map-1",
-            )
-            self.assertEqual(metadata["prompt_versions"], ["granite-map-1"])
-            self.assertNotIn("photograph", metadata["prompts"])
+            task["schema_version"] = "picture-task-2.0"
+            with self.assertRaisesRegex(ValueError, "Unsupported Granite picture task schema"):
+                VISION.validate_granite_task(task, {run})
 
     def test_map_result_requires_current_schema_and_prompt(self) -> None:
         legacy_chart = {
-            "schema_version": PIPELINE.LEGACY_PICTURE_RESULT_SCHEMA_VERSION,
+            "schema_version": "picture-result-2.0",
             "task_type": "chart",
         }
         legacy_map = {
-            "schema_version": PIPELINE.LEGACY_PICTURE_RESULT_SCHEMA_VERSION,
+            "schema_version": "picture-result-2.0",
             "task_type": "map",
             "prompt_versions": ["granite-map-1"],
         }
         current_map = {
-            "schema_version": PIPELINE.PICTURE_RESULT_SCHEMA_VERSION,
+            "schema_version": COMMON.PICTURE_RESULT_SCHEMA_VERSION,
             "task_type": "map",
             "prompt_versions": ["granite-map-1"],
         }
 
-        self.assertTrue(
-            PIPELINE.granite_result_is_compatible(legacy_chart, "chart")
+        self.assertFalse(
+            VISION.granite_result_is_compatible(legacy_chart, "chart")
         )
         self.assertFalse(
-            PIPELINE.granite_result_is_compatible(legacy_map, "map")
+            VISION.granite_result_is_compatible(legacy_map, "map")
         )
         self.assertTrue(
-            PIPELINE.granite_result_is_compatible(current_map, "map")
+            VISION.granite_result_is_compatible(current_map, "map")
         )
         current_map["prompt_versions"] = ["granite-photograph-2"]
         self.assertFalse(
-            PIPELINE.granite_result_is_compatible(current_map, "map")
+            VISION.granite_result_is_compatible(current_map, "map")
         )
         current_map.pop("task_type")
         self.assertFalse(
-            PIPELINE.granite_result_is_compatible(current_map, "map")
+            VISION.granite_result_is_compatible(current_map, "map")
         )
         current_chart = {
-            "schema_version": PIPELINE.PICTURE_RESULT_SCHEMA_VERSION,
+            "schema_version": COMMON.PICTURE_RESULT_SCHEMA_VERSION,
             "task_type": "chart",
             "prompt_versions": ["granite-photograph-2"],
         }
         current_photograph = {
-            "schema_version": PIPELINE.PICTURE_RESULT_SCHEMA_VERSION,
+            "schema_version": COMMON.PICTURE_RESULT_SCHEMA_VERSION,
             "task_type": "photograph",
             "prompt_versions": ["granite-map-1"],
         }
         self.assertFalse(
-            PIPELINE.granite_result_is_compatible(current_chart, "chart")
+            VISION.granite_result_is_compatible(current_chart, "chart")
         )
         self.assertFalse(
-            PIPELINE.granite_result_is_compatible(
+            VISION.granite_result_is_compatible(
                 current_photograph, "photograph"
             )
         )
@@ -897,7 +825,7 @@ class OcrRoutingTests(unittest.TestCase):
                     {"finish_reason": "stop", "prompt_version": "test"},
                 ),
             ):
-                metadata = PIPELINE.process_granite_endpoint_task(
+                metadata = VISION.process_granite_endpoint_task(
                     task,
                     run / "picture_tasks.jsonl",
                     "auto",
@@ -949,7 +877,7 @@ class OcrRoutingTests(unittest.TestCase):
             with mock.patch.object(
                 VISION, "granite_service_request_record", side_effect=request
             ), self.assertRaises(OSError) as raised:
-                PIPELINE.process_granite_endpoint_task(
+                VISION.process_granite_endpoint_task(
                     task,
                     run / "picture_tasks.jsonl",
                     "auto",
@@ -1001,7 +929,7 @@ class OcrRoutingTests(unittest.TestCase):
                 "validate_photo_description",
                 side_effect=[None, ValueError("invalid retry description")],
             ), self.assertRaises(ValueError) as raised:
-                PIPELINE.process_granite_endpoint_task(
+                VISION.process_granite_endpoint_task(
                     task,
                     run / "picture_tasks.jsonl",
                     "auto",
@@ -1036,119 +964,10 @@ class OcrRoutingTests(unittest.TestCase):
         self.assertEqual(picture_tasks[0]["expected_output_language"], "fr")
         self.assertEqual(picture_tasks[0]["language_detection"], french)
 
-    def test_enabled_submission_waits_for_chandra_job(self) -> None:
-        repository_root = SCRIPT_FOLDER.parents[3]
-        submit_script = (
-            repository_root / "slurm" / "final" / "submit_final_pipeline.sh"
-        ).read_text(encoding="utf-8")
-        cpu_script = (
-            repository_root / "slurm" / "final" / "run_final_cpu.sh"
-        ).read_text(encoding="utf-8")
-        self.assertIn('GPU_TARGET="${GPU_TARGET:-a100}"', submit_script)
-        self.assertIn(
-            'CHANDRA_ROUTING_MODE="${CHANDRA_ROUTING_MODE:-enabled}"',
-            submit_script,
-        )
-        self.assertIn(
-            '--chandra-routing-mode "${CHANDRA_ROUTING_MODE:-enabled}"',
-            cpu_script,
-        )
-        self.assertIn("CHANDRA_MODEL_ENDPOINT", submit_script)
-        self.assertIn('FINAL_DEPENDENCY="afterok:$GPU_JOB:$CHANDRA_JOB"', submit_script)
-        self.assertIn("run_model_queue_worker.sh", submit_script)
 
-    def test_single_pdf_submitter_uses_valid_cpu_and_gpu_accounts(self) -> None:
-        repository_root = SCRIPT_FOLDER.parents[3]
-        submit_script = (
-            repository_root / "slurm" / "final" / "submit_final_pipeline.sh"
-        ).read_text(encoding="utf-8")
-        self.assertIn('CPU_PARTITION="standard"', submit_script)
-        self.assertIn('CPU_ACCOUNT="ssc_dsai"', submit_script)
-        self.assertEqual(submit_script.count('--partition="$CPU_PARTITION"'), 3)
-        self.assertEqual(submit_script.count('--account="$CPU_ACCOUNT"'), 3)
-        self.assertEqual(submit_script.count('--partition="$GPU_PARTITION"'), 1)
-        self.assertEqual(submit_script.count('--account="$GPU_ACCOUNT"'), 1)
 
-    def test_model_workers_bypass_http_proxies(self) -> None:
-        repository_root = SCRIPT_FOLDER.parents[3]
-        worker_script = (
-            repository_root / "slurm" / "final" / "run_model_queue_worker.sh"
-        ).read_text(encoding="utf-8")
-        self.assertIn("MODEL_HOST", worker_script)
-        self.assertIn("unset HTTP_PROXY HTTPS_PROXY ALL_PROXY", worker_script)
 
-    def test_cpu_resource_overrides_are_scoped_to_cpu_arrays(self) -> None:
-        repository_root = SCRIPT_FOLDER.parents[3]
-        submit_script = (
-            repository_root
-            / "slurm"
-            / "scale-experiment"
-            / "submit_multicluster_experiment.sh"
-        ).read_text(encoding="utf-8")
-        self.assertIn('CPU_CPUS_PER_TASK="${CPU_CPUS_PER_TASK:-1}"', submit_script)
-        self.assertIn('CPU_MEMORY="${CPU_MEMORY:-7G}"', submit_script)
-        self.assertIn('CPU_WALLTIME="${CPU_WALLTIME:-01:00:00}"', submit_script)
-        self.assertIn('--time="$CPU_WALLTIME"', submit_script)
-        self.assertIn(
-            "CPU_MEMORY must equal the first CPU_MEMORY_TIERS value",
-            submit_script,
-        )
-        self.assertIn(
-            "Every CPU_MEMORY_TIERS value must use whole gigabytes",
-            submit_script,
-        )
-        self.assertNotIn("[KMGT]$", submit_script)
-        self.assertEqual(submit_script.count('--cpus-per-task="$CPU_CPUS_PER_TASK"'), 1)
-        self.assertEqual(submit_script.count('--mem="$CPU_MEMORY"'), 1)
 
-    def test_scale_storage_defaults_group_document_outputs(self) -> None:
-        """Scale runs use GPFS defaults and one output folder per experiment."""
-
-        repository_root = SCRIPT_FOLDER.parents[3]
-        submit_script = (
-            repository_root
-            / "slurm"
-            / "scale-experiment"
-            / "submit_multicluster_experiment.sh"
-        ).read_text(encoding="utf-8")
-        cpu_script = (
-            repository_root / "slurm" / "final" / "run_final_cpu.sh"
-        ).read_text(encoding="utf-8")
-        gpu_script = (
-            repository_root / "slurm" / "final" / "run_final_gpu.sh"
-        ).read_text(encoding="utf-8")
-        finalize_script = (
-            repository_root / "slurm" / "final" / "run_final_finalize.sh"
-        ).read_text(encoding="utf-8")
-        single_submitter = (
-            repository_root / "slurm" / "final" / "submit_final_pipeline.sh"
-        ).read_text(encoding="utf-8")
-
-        self.assertIn(
-            "project2-warc-pdfs-20k/pdfs", submit_script
-        )
-        self.assertIn(
-            "project2-final-outputs", submit_script
-        )
-        self.assertIn(
-            'RUN_OUTPUT_ROOT="$(realpath -m -- "$PROJECT2_OUTPUT_ROOT/$RUN_GROUP")"',
-            submit_script,
-        )
-        self.assertIn('run_folder="$RUN_OUTPUT_ROOT/$run_name"', submit_script)
-        for stage_script in (cpu_script, gpu_script, finalize_script):
-            self.assertIn("PROJECT2_OUTPUT_ROOT", stage_script)
-            self.assertIn('${RUN_GROUP:+$RUN_GROUP/}$RUN_NAME', stage_script)
-        self.assertIn("PROJECT2_STORAGE_ROOT", single_submitter)
-        self.assertGreaterEqual(single_submitter.count("RUN_GROUP="), 3)
-        self.assertIn(
-            "Experiment state and document outputs must use disjoint directory trees.",
-            submit_script,
-        )
-        self.assertIn("resource_configuration.json", submit_script)
-        self.assertIn(
-            'chmod 0400 "$EXPERIMENT_ROOT/resource_configuration.json"',
-            submit_script,
-        )
 
 
 if __name__ == "__main__":

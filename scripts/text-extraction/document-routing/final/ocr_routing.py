@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import difflib
-import hashlib
 import io
 import json
 import math
@@ -613,21 +612,6 @@ def tesseract_acceptance(
     }
 
 
-def tesseract_quality_gate(
-    tesseract: dict[str, Any],
-    features: dict[str, Any],
-    policy: dict[str, Any],
-    *,
-    nonblank: bool,
-) -> tuple[bool, list[str]]:
-    """Apply the Tesseract gate while retaining its legacy tuple interface."""
-
-    acceptance = tesseract_acceptance(
-        tesseract, features, policy, nonblank=nonblank
-    )
-    return bool(acceptance["accepted"]), list(acceptance["failed_checks"])
-
-
 def compute_complexity_score(
     features: dict[str, Any], policy: dict[str, Any]
 ) -> dict[str, Any]:
@@ -920,10 +904,3 @@ def validate_chandra_task(task: Any, trusted_run_roots: set[Path]) -> dict[str, 
     return dict(task)
 
 
-def stable_page_task_id(task: dict[str, Any]) -> str:
-    identity = {
-        key: task[key]
-        for key in ("source_run_folder", "page_number", "image", "prompt_version")
-    }
-    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()[:24]
-    return f"chandra-p{int(task['page_number']):04d}-{digest}"

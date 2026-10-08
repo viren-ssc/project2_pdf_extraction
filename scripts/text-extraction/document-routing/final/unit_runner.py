@@ -74,10 +74,7 @@ def _materialize_and_inspect(unit: WorkUnit, document: dict[str, Any], protected
     source = document["sources"][0]
     is_archive = source["archive"].endswith((".warc.gz", ".warc", ".arc.gz", ".arc"))
     (materialize if is_archive else materialize_file)(source, folder / "source.pdf")
-    run_inspection(argparse.Namespace(
-        pdf=folder / "source.pdf", output_folder=folder, trusted_output_root=unit.scratch,
-        native_text_threshold=20, page_checkpoint_root=None,
-    ))
+    run_inspection(folder / "source.pdf", folder, unit.scratch)
 
 
 def _classify_cpu_error(error: BaseException, stage: str) -> str:
@@ -270,18 +267,19 @@ def _run_chandra_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
 
 
 def _run_granite_task(item: dict[str, Any], endpoint: str, model_id: str) -> dict[str, Any]:
-    import pipeline
+    from common import detect_english_french_language, read_optional_text, write_json as write_run_json
+    from vision import process_granite_endpoint_task, validate_granite_task
 
-    task = pipeline.validate_granite_task(item["task"], {Path(item["task"]["source_run_folder"]).resolve()})
+    task = validate_granite_task(item["task"], {Path(item["task"]["source_run_folder"]).resolve()})
     run_folder = Path(task["source_run_folder"])
     output = Path(task["output_folder"])
-    detection = pipeline.detect_english_french_language(pipeline.read_optional_text(run_folder / "document.md") or "")
+    detection = detect_english_french_language(read_optional_text(run_folder / "document.md") or "")
     metadata: dict[str, Any] = {}
     for attempt in range(1, DEFAULT_MAX_ATTEMPTS + 1):
         temporary = output.with_name(f".{output.name}.attempt")
         shutil.rmtree(temporary, ignore_errors=True)
         try:
-            metadata = pipeline.process_granite_endpoint_task(
+            metadata = process_granite_endpoint_task(
                 {**task, "output_folder": str(temporary)}, run_folder / "picture_tasks.jsonl",
                 "auto", detection, endpoint, model_id, temporary, request_id_prefix=f"{item['key']}:{attempt}",
             )
@@ -290,7 +288,7 @@ def _run_granite_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
         if metadata.get("status") == "success" or attempt == DEFAULT_MAX_ATTEMPTS:
             break
     temporary.mkdir(parents=True, exist_ok=True)
-    pipeline.write_json(temporary / "granite_metadata.json", metadata)
+    write_run_json(temporary / "granite_metadata.json", metadata)
     shutil.rmtree(output, ignore_errors=True)
     os.rename(temporary, output)
     return {"status": metadata.get("status"), "error": metadata.get("error")}

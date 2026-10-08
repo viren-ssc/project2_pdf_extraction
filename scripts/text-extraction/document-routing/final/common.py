@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -20,8 +21,6 @@ GRANITE_MODEL_ID = "ibm-granite/granite-vision-4.1-4b"
 GRANITE_PROMPT_VERSION = "granite-grounded-1.0"
 PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.1"
 PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.1"
-LEGACY_PICTURE_TASK_SCHEMA_VERSION = "picture-task-2.0"
-LEGACY_PICTURE_RESULT_SCHEMA_VERSION = "picture-result-2.0"
 
 # Docling's picture classifier uses these labels for chart-like pictures.
 CHART_CLASSES = {
@@ -59,6 +58,14 @@ FRENCH_ACCENT_CHARACTERS = set("àâäçéèêëîïôöùûüÿœ")
 # ---------------------------------------------------------------------------
 # File input, secure output, and path validation
 # ---------------------------------------------------------------------------
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def read_json(path: Path) -> Any:

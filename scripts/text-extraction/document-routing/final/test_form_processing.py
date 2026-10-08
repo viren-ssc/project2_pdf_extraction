@@ -7,7 +7,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 
 SCRIPT_FOLDER = Path(__file__).resolve().parent
@@ -15,7 +14,7 @@ SCRIPT_FOLDER = Path(__file__).resolve().parent
 if str(SCRIPT_FOLDER) not in sys.path:
     sys.path.insert(0, str(SCRIPT_FOLDER))
 
-import pipeline as PIPELINE  # noqa: E402
+from forms import run_form_processing  # noqa: E402
 
 
 class FormProcessingTests(unittest.TestCase):
@@ -51,7 +50,7 @@ class FormProcessingTests(unittest.TestCase):
                 json.dumps(manifest), encoding="utf-8"
             )
 
-            PIPELINE.run_form_processing(output)
+            run_form_processing(output)
 
             result = json.loads(
                 (forms / "structured_forms.json").read_text(encoding="utf-8")
@@ -67,28 +66,6 @@ class FormProcessingTests(unittest.TestCase):
                 "docling_generic_form_extracted",
                 updated_manifest["pages"][0]["routes"],
             )
-
-    def test_extract_cli_has_no_form_schema_argument(self) -> None:
-        """The active CLI does not expose template-driven extraction."""
-
-        parser = PIPELINE.build_parser()
-
-        with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as raised:
-            parser.parse_args([
-                "extract",
-                "--pdf",
-                "input.pdf",
-                "--output-folder",
-                "output",
-                "--trusted-output-root",
-                "output",
-                "--inspection-json",
-                "inspection.json",
-                "--form-schema",
-                "schema.json",
-            ])
-
-        self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == "__main__":

@@ -156,14 +156,11 @@ def load_run_inputs(output_folder: Path) -> dict[str, Any]:
         ),
         "native_widgets": optional_json("forms/native_widgets.json", []),
         "asset_manifest": optional_json("assets/manifest.json", {"assets": []}),
-        "checkpoint_summary": optional_json("page_checkpoint_summary.json", None),
     }
 
 
 def page_size(inputs: dict[str, Any], page_number: int) -> tuple[float, float]:
-    pages = inputs["docling"].get("pages")
-    # Chandra failure-fallback runs store a page list, not Docling page sizes.
-    size = ((pages if isinstance(pages, dict) else {}).get(str(page_number)) or {}).get("size") or {}
+    size = (inputs["docling"].get("pages", {}).get(str(page_number)) or {}).get("size") or {}
     width = float(size.get("width") or 0.0)
     height = float(size.get("height") or 0.0)
     if width <= 0 or height <= 0:
@@ -614,21 +611,13 @@ def chandra_page_elements(
 # ---------------------------------------------------------------------------
 
 
-def docling_picture_reference(
-    recorded: Any, page_indices: list[int], *, page_local: bool
-) -> str | None:
-    """Return the merged Docling reference of a manifest picture.
-
-    Page-checkpointed runs merge one-page Docling exports, so their manifest
-    references are page-local and are rebased onto that page's pictures.
-    """
+def docling_picture_reference(recorded: Any, page_indices: list[int]) -> str | None:
+    """Return the Docling reference of a manifest picture on its page."""
 
     match = re.fullmatch(r"#/pictures/(\d+)", str(recorded or ""))
     if not match:
         return None
     index = int(match.group(1))
-    if page_local:
-        index = page_indices[0] + index if page_indices else -1
     return f"#/pictures/{index}" if index in page_indices else None
 
 
@@ -782,7 +771,6 @@ def assemble_document(
             reference = docling_picture_reference(
                 picture.get("docling_self_ref"),
                 picture_indices_by_page.get(page_number, []),
-                page_local="page_checkpointing" in manifest,
             )
             if reference:
                 visual_ids[reference] = visual["visual_id"]
@@ -1032,10 +1020,10 @@ def assemble_document(
         "document_id": resolve_document_id(
             output_folder / "source.pdf"
             if (output_folder / "source.pdf").is_file()
-            else Path(str(manifest["source_pdf"])).expanduser(),
-            inputs["checkpoint_summary"],
+            else Path(str(manifest["source_pdf"])).expanduser()
         ),
-        "processing_profile_sha256": (inputs["checkpoint_summary"] or {}).get("configuration_sha256"),
+        # Was the page-checkpoint configuration digest; kept for row-schema stability.
+        "processing_profile_sha256": None,
         "page_count": int(manifest.get("page_count", len(pages)) or 0),
         "document_language": copy.deepcopy(manifest.get("document_language")),
         "source_occurrences": [{"path": source_occurrence_path or str(manifest["source_pdf"])}],

@@ -7,10 +7,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from page_checkpoints import sha256_file
+from common import sha256_file
 
 
-SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 PDF_FIELD_IS_PASSWORD = 1 << 13
 TABLE_QUALITY_SCHEMA_VERSION = "table-quality-1.0"
 
@@ -605,24 +604,13 @@ def serialize_canonical_form(form: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip()
 
 
-def resolve_document_id(
-    source_pdf: Path,
-    checkpoint_summary: dict[str, Any] | None,
-) -> str:
-    """Return the trusted checkpoint source digest or hash exact PDF bytes."""
+def resolve_document_id(source_pdf: Path) -> str:
+    """Return the SHA-256 of the exact source PDF bytes."""
 
-    trusted_checkpoint_source_sha256 = str(
-        (checkpoint_summary or {}).get("source_sha256") or ""
-    )
-    # The checkpoint pipeline calculated this digest from the source PDF. The
-    # canonical layer trusts that artifact and does not hash the PDF again.
-    if SHA256_PATTERN.fullmatch(trusted_checkpoint_source_sha256):
-        return trusted_checkpoint_source_sha256
     if source_pdf.is_file():
         return sha256_file(source_pdf)
     raise FileNotFoundError(
-        "Canonical document identity requires source.pdf, the original source "
-        "PDF, or a valid page_checkpoint_summary.json source_sha256"
+        "Canonical document identity requires source.pdf or the original source PDF"
     )
 
 

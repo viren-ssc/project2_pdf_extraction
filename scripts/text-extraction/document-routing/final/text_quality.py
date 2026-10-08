@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import statistics
 import unicodedata
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -250,50 +249,3 @@ def clean_page(
         page_failures,
     )
 
-
-def clean_document(
-    text: str,
-    config: TextQualityConfig | None = None,
-    *,
-    page_confidences: dict[int, dict[str, Any]] | None = None,
-) -> TextQualityResult:
-    """Clean page-bounded Markdown while retaining compact document metadata."""
-
-    config = config or TextQualityConfig()
-    confidences = page_confidences or {}
-    parts: list[str] = []
-    totals = TextQualityResult("", 1.0, 0, 0, 0)
-    current_page = 0
-    buffer: list[str] = []
-
-    def flush() -> None:
-        if not buffer:
-            return
-        result = clean_page("\n".join(buffer), config, page_number=current_page, ocr_confidence=confidences.get(current_page))
-        parts.append(result.text)
-        totals.line_count += result.line_count
-        totals.removed_line_count += result.removed_line_count
-        totals.removed_char_count += result.removed_char_count
-        totals.flags.extend(result.flags)
-        totals.page_failures.extend(result.page_failures)
-        buffer.clear()
-
-    for line in normalize_text(text).splitlines():
-        start = PAGE_START_PATTERN.fullmatch(line.strip())
-        end = PAGE_END_PATTERN.fullmatch(line.strip())
-        if start:
-            flush()
-            current_page = int(start.group(1))
-            parts.append(line)
-        elif end:
-            flush()
-            parts.append(line)
-            current_page = 0
-        else:
-            buffer.append(line)
-    flush()
-    total_characters = max(len(text), 1)
-    totals.quality_score = round(max(0.0, 1.0 - totals.removed_char_count / total_characters), 6)
-    totals.flags = list(dict.fromkeys(totals.flags))
-    totals.text = re.sub(r"\n{3,}", "\n\n", "\n".join(parts)).strip() + "\n"
-    return totals

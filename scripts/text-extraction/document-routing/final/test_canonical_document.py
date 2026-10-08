@@ -1,11 +1,9 @@
-"""Tests for the canonical record builders and the production finalize path."""
+"""Tests for the canonical record builders and canonical document assembly."""
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
-import re
 import shutil
 import sys
 import unittest
@@ -19,7 +17,7 @@ FINAL = Path(__file__).parent
 sys.path.insert(0, str(FINAL))
 import canonical_training as TRAINING  # noqa: E402
 import document_assembly as ASSEMBLY  # noqa: E402
-import pipeline as PIPELINE  # noqa: E402
+from common import PIPELINE_VERSION  # noqa: E402
 from canonical_document import build_canonical_forms, serialize_canonical_table  # noqa: E402
 
 
@@ -123,7 +121,7 @@ def write_finalize_fixture(output: Path, routes: list[str] | None = None) -> Non
         json.dumps(docling_fixture()), encoding="utf-8"
     )
     manifest = {
-        "pipeline_version": PIPELINE.PIPELINE_VERSION,
+        "pipeline_version": PIPELINE_VERSION,
         "source_pdf": str(source_pdf),
         "document_language": {"language": "en"},
         "document_is_scanned_candidate": False,
@@ -202,10 +200,14 @@ def write_native_form_fixture(output: Path) -> None:
     )
 
 
-def finalize(output: Path, _root: Path) -> None:
-    PIPELINE.run_finalize(argparse.Namespace(
-        output_folder=output, trusted_output_root=output.parent
-    ))
+def assemble(output: Path) -> dict:
+    """Assemble and validate as the work-unit commit stage does."""
+
+    document = ASSEMBLY.assemble_document(output)
+    ASSEMBLY.validate_document(document)
+    if document["assembly"]["status"] == "failed":
+        raise ValueError("assembly failed: " + ", ".join(document["assembly"]["fatal_errors"]))
+    return document
 
 
 def read(path: Path) -> dict:
@@ -295,18 +297,11 @@ class CanonicalRecordTests(unittest.TestCase):
             self.assertIn(cell["text"], text)
 
 
-class FinalizeTests(unittest.TestCase):
-    def test_finalize_writes_canonical_document_and_minimal_summary(self) -> None:
+class AssemblyTests(unittest.TestCase):
+    def test_assembled_document_identity_sources_and_training_text(self) -> None:
         with test_directory() as root:
             write_finalize_fixture(root)
-            with patch.object(
-                ASSEMBLY, "assemble_document", wraps=ASSEMBLY.assemble_document
-            ) as assembler:
-                finalize(root, root)
-            assembler.assert_called_once_with(root)
-
-            document = read(root / "canonical_document.json")
-            summary = read(root / "run_summary.json")
+            document = assemble(root)
             self.assertEqual(document["schema_version"], "canonical-document-2.0")
             self.assertEqual(
                 document["document_id"],
@@ -324,71 +319,28 @@ class FinalizeTests(unittest.TestCase):
                     visuals={visual["visual_id"]: visual for visual in document["visuals"]},
                 )[0],
             )
-            self.assertTrue(summary["pipeline_complete"])
-            self.assertEqual(summary["assembly_status"], "complete")
-            self.assertEqual(summary["pages"], 1)
+            self.assertEqual(document["assembly"]["status"], "complete")
+            self.assertEqual(document["page_count"], 1)
             for name in LEGACY_ARTIFACTS:
                 self.assertFalse((root / name).exists(), name)
 
-    def test_summary_satisfies_orchestration_contract(self) -> None:
-        with test_directory() as root:
-            write_finalize_fixture(root)
-            finalize(root, root)
-            summary_text = (root / "run_summary.json").read_text(encoding="utf-8")
-            # Same test as slurm/scale-experiment/run_scale_finalize_array.sh.
-            self.assertRegex(summary_text, r'"pipeline_complete"[ \t]*:[ \t]*true')
-            summary = json.loads(summary_text)
-            for key in (
-                "pages", "charts_detected", "charts_completed",
-                "photographs_detected", "photographs_completed",
-                "granite_model_load_seconds", "granite_inference_seconds",
-                "known_component_runtime_seconds",
-            ):
-                self.assertIn(key, summary)
-
-    def test_missing_chandra_result_is_incomplete_with_exit_success(self) -> None:
+    def test_missing_chandra_result_is_incomplete(self) -> None:
         with test_directory() as root:
             write_finalize_fixture(root, routes=["docling_ocr_text", "chandra_pending"])
-            finalize(root, root)
-            summary = read(root / "run_summary.json")
-            document = read(root / "canonical_document.json")
-            self.assertFalse(summary["pipeline_complete"])
-            self.assertEqual(summary["assembly_status"], "incomplete")
+            document = assemble(root)
+            self.assertEqual(document["assembly"]["status"], "incomplete")
             self.assertEqual(document["pages"][0]["final_text_source"], "docling_fallback")
             self.assertEqual(
                 [item["requirement"] for item in document["assembly"]["unsatisfied_requirements"]],
                 ["chandra_page_result"],
             )
-            self.assertIsNone(
-                re.search(r'"pipeline_complete"[ \t]*:[ \t]*true',
-                          (root / "run_summary.json").read_text(encoding="utf-8"))
-            )
 
-    def test_fatal_assembly_failure_exits_with_error_after_writing_status(self) -> None:
+    def test_fatal_assembly_failure_is_rejected(self) -> None:
         with test_directory() as root:
             write_finalize_fixture(root)
             with patch.object(TRAINING, "MAX_TRAINING_TEXT_CHARACTERS", 5), \
-                    self.assertRaisesRegex(RuntimeError, "training_text_exceeds_size_limit"):
-                finalize(root, root)
-            summary = read(root / "run_summary.json")
-            self.assertFalse(summary["pipeline_complete"])
-            self.assertEqual(summary["assembly_status"], "failed")
-            self.assertEqual(read(root / "canonical_document.json")["training_text"], "")
-
-    def test_canonical_write_failure_publishes_no_summary(self) -> None:
-        with test_directory() as root:
-            write_finalize_fixture(root)
-            original_write_json = PIPELINE.write_json
-
-            def fail_canonical_write(path: Path, data: object) -> None:
-                if path.name == "canonical_document.json":
-                    raise OSError("forced canonical write failure")
-                original_write_json(path, data)
-
-            with patch.object(PIPELINE, "write_json", side_effect=fail_canonical_write), \
-                    self.assertRaisesRegex(OSError, "forced canonical write failure"):
-                finalize(root, root)
-            self.assertFalse((root / "run_summary.json").exists())
+                    self.assertRaisesRegex(ValueError, "training_text_exceeds_size_limit"):
+                assemble(root)
 
     def test_unresolved_visual_reference_fails_validation(self) -> None:
         with test_directory() as root:
@@ -397,47 +349,18 @@ class FinalizeTests(unittest.TestCase):
             manifest["pages"][0]["pictures"] = []
             (root / "routing_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "unresolved visual_id"):
-                finalize(root, root)
-            self.assertFalse((root / "run_summary.json").exists())
+                assemble(root)
 
     def test_native_form_redacts_password_and_drops_viewer_button(self) -> None:
         with test_directory() as root:
             write_finalize_fixture(root)
             write_native_form_fixture(root)
-            finalize(root, root)
-            document = read(root / "canonical_document.json")
+            document = assemble(root)
             self.assertIn("First Name: John", document["training_text"])
             self.assertIn("Password: [Redacted password field]", document["training_text"])
-            self.assertNotIn("hunter2", document["training_text"])
-            self.assertNotIn("hunter2", (root / "canonical_document.json").read_text(encoding="utf-8"))
+            self.assertNotIn("hunter2", json.dumps(document))
             self.assertNotIn("Print", document["training_text"])
             self.assertEqual(document["training_text_metadata"]["viewer_buttons_discarded"], 1)
-
-    def test_chandra_failure_fallback_run_assembles_as_incomplete(self) -> None:
-        with test_directory() as root:
-            write_finalize_fixture(root, routes=["chandra_pending"])
-            pages = [{"page_number": 1, "routes": ["chandra_pending"]}]
-            (root / "document.json").write_text(
-                json.dumps({"document_id": "fallback", "pages": pages}), encoding="utf-8"
-            )
-            manifest = read(root / "routing_manifest.json")
-            manifest["pages"][0].update(selected_text_source="chandra", pictures=[])
-            (root / "routing_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-            finalize(root, root)
-            summary = read(root / "run_summary.json")
-            self.assertEqual(summary["assembly_status"], "incomplete")
-            self.assertFalse(summary["pipeline_complete"])
-
-    def test_checkpoint_identity_and_processing_profile_are_reused(self) -> None:
-        with test_directory() as root:
-            write_finalize_fixture(root)
-            (root / "page_checkpoint_summary.json").write_text(json.dumps({
-                "source_sha256": "a" * 64,
-                "configuration_sha256": "d" * 64,
-            }), encoding="utf-8")
-            document = ASSEMBLY.assemble_document(root)
-            self.assertEqual(document["document_id"], "a" * 64)
-            self.assertEqual(document["processing_profile_sha256"], "d" * 64)
 
     def test_missing_exact_source_identity_fails_clearly(self) -> None:
         with test_directory() as root:
@@ -446,7 +369,7 @@ class FinalizeTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 FileNotFoundError, "Canonical document identity requires"
             ):
-                finalize(root, root)
+                assemble(root)
 
     def test_assembly_is_deterministic(self) -> None:
         with test_directory() as root:
@@ -455,7 +378,6 @@ class FinalizeTests(unittest.TestCase):
             first = json.dumps(ASSEMBLY.assemble_document(root), sort_keys=True)
             second = json.dumps(ASSEMBLY.assemble_document(root), sort_keys=True)
             self.assertEqual(first, second)
-
 
 if __name__ == "__main__":
     unittest.main()

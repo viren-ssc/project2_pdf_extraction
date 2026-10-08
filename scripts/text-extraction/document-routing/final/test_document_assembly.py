@@ -261,7 +261,7 @@ class AssemblyIntegrationTests(unittest.TestCase):
         write_json(run / "routing_manifest.json", {
             "source_pdf": str(run / "source.pdf"), "page_count": 2, "pages": pages,
         })
-        write_json(run / "page_checkpoint_summary.json", {"source_sha256": "a" * 64})
+        (run / "source.pdf").write_bytes(b"%PDF-1.4\nassembly fixture\n")
         box = {"l": 10, "t": 700, "r": 500, "b": 650, "coord_origin": "BOTTOMLEFT"}
         write_json(run / "document.json", {
             "pages": {"1": {"size": {"width": 600, "height": 800}}, "2": {"size": {"width": 600, "height": 800}}},
