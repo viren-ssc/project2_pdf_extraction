@@ -316,5 +316,76 @@ class AssemblyIntegrationTests(unittest.TestCase):
         )
 
 
+class NativeFormDuplicateTests(unittest.TestCase):
+    """Deduplicate training only when complete text and geometry prove equivalence."""
+
+    def serialize(self, text: str, box: list[float] | None, *, size: bool = True,
+                  password: bool = False) -> tuple[str, dict, dict]:
+        field = {"field_id": "field_0001", "field_type": "text", "label": "Name",
+                 "value": "Ada Lovelace", "bounding_box": {
+                     "left": 10, "top": 10, "right": 60, "bottom": 30},
+                 "field_flags": 8192 if password else 0}
+        form = {"fields": [field, {"field_id": "field_0002", "field_type": "button",
+                "label": "Print", "value": "Print"}],
+                "uncertainty": {"structure_reliable": True}}
+        elements = [{"element_id": "text_1", "page_number": 1, "kind": "text",
+                     "text": text, "bounding_box": box, "training": {"included": True}},
+                    {"element_id": "form_1", "page_number": 1, "kind": "form",
+                     "form_id": "form_0001", "training": {"included": True}}]
+        training, metadata = TRAINING.build_training_text(
+            elements, tables={}, forms={"form_0001": form}, visuals={},
+            page_sizes={1: (100, 100)} if size else None,
+        )
+        self.assertEqual(form["fields"][0]["value"], "Ada Lovelace")
+        self.assertEqual(metadata["viewer_buttons_discarded"], 1)
+        self.assertNotIn("Print", training)
+        return training, elements[1], metadata
+
+    def test_exact_contained_duplicate_emitted_once(self) -> None:
+        text, element, _ = self.serialize("Ada   Lovelace", [0.15, 0.15, 0.55, 0.25])
+        self.assertNotIn("Name: Ada Lovelace", text)
+        self.assertEqual(" ".join(text.split()).count("Ada Lovelace"), 1)
+        self.assertEqual(element["duplicate_native_field_ids"], ["field_0001"])
+
+    def test_different_partial_or_far_away_text_does_not_remove_value(self) -> None:
+        for text, box in (
+            ("Ada Lovelace Jr", [0.15, 0.15, 0.55, 0.25]),
+            ("ada lovelace", [0.15, 0.15, 0.55, 0.25]),
+            ("Ada Lovelace", [0.15, 0.75, 0.55, 0.85]),
+            ("Ada Lovelace", [0.05, 0.15, 0.55, 0.25]),
+            ("Ada Lovelace", None),
+        ):
+            with self.subTest(text=text, box=box):
+                training, element, _ = self.serialize(text, box)
+                self.assertIn("Name: Ada Lovelace", training)
+                self.assertEqual(element["duplicate_native_field_ids"], [])
+
+    def test_missing_page_dimensions_retains_native_value(self) -> None:
+        text, element, _ = self.serialize("Ada Lovelace", [0.15, 0.15, 0.55, 0.25], size=False)
+        self.assertIn("Name: Ada Lovelace", text)
+        self.assertEqual(element["duplicate_native_field_ids"], [])
+
+    def test_password_never_uses_duplicate_suppression(self) -> None:
+        text, element, _ = self.serialize("Ada Lovelace", [0.15, 0.15, 0.55, 0.25], password=True)
+        self.assertIn("Name: [Redacted password field]", text)
+        self.assertEqual(element["duplicate_native_field_ids"], [])
+
+    def test_options_and_unreliable_forms_never_deduplicate(self) -> None:
+        form = {"uncertainty": {"structure_reliable": True}, "fields": [{
+            "field_id": "field_0001", "field_type": "radio", "value": "Yes",
+            "bounding_box": {"left": 0, "top": 0, "right": 100, "bottom": 100},
+        }]}
+        prose = [{"kind": "text", "element_id": "text_1",
+                  "bounding_box": [0.1, 0.1, 0.2, 0.2]}]
+        self.assertEqual(TRAINING.duplicate_native_field_ids(
+            form, prose, {"text_1": "Yes"}, (100, 100)
+        ), [])
+        form["fields"][0]["field_type"] = "text"
+        form["uncertainty"]["structure_reliable"] = False
+        self.assertEqual(TRAINING.duplicate_native_field_ids(
+            form, prose, {"text_1": "Yes"}, (100, 100)
+        ), [])
+
+
 if __name__ == "__main__":
     unittest.main()

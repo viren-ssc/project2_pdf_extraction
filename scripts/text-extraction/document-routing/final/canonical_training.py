@@ -12,12 +12,12 @@ import copy
 import re
 from typing import Any
 
-from canonical_document import serialize_canonical_form, table_row_lines
+from canonical_document import PDF_FIELD_IS_PASSWORD, serialize_canonical_form, table_row_lines
 from common import MAX_TRAINING_TEXT_CHARACTERS
 from text_quality import TextQualityConfig, load_config, normalize_text, score_line
 
 
-TRAINING_SERIALIZER_VERSION = "canonical-training-text-1.0"
+TRAINING_SERIALIZER_VERSION = "canonical-training-text-1.1"
 PROSE_KINDS = {"text", "heading", "list_item"}
 MATH_PATTERN = re.compile(r"\\\[.*?\\\]|\\\(.*?\\\)", re.DOTALL)
 MATH_SENTINEL = "\ue000MATH{index}\ue001"
@@ -172,12 +172,59 @@ def is_viewer_button(field: dict[str, Any]) -> bool:
     return bool(labels & VIEWER_BUTTON_LABELS)
 
 
-def form_training_text(form: dict[str, Any]) -> tuple[str, int]:
+def duplicate_native_field_ids(
+    form: dict[str, Any],
+    prose: list[dict[str, Any]],
+    serialized: dict[str, str],
+    page_size: tuple[float, float],
+) -> list[str]:
+    """Find text values already emitted from a box contained in their widget.
+
+    Match case-sensitive whitespace-normalized complete elements after prose
+    cleaning. Missing geometry, partial text, options and passwords never match.
+    Widget data and page prose are retained; only repeated training text is cut.
+    """
+
+    width, height = page_size
+    if (width <= 0 or height <= 0
+            or not (form.get("uncertainty") or {}).get("structure_reliable")):
+        return []
+    duplicates = []
+    for field in form.get("fields") or []:
+        if (field.get("field_type") != "text"
+                or int(field.get("field_flags") or 0) & PDF_FIELD_IS_PASSWORD):
+            continue
+        value = _one_line(field.get("value"))
+        box = field.get("bounding_box")
+        if not value or not isinstance(box, dict):
+            continue
+        widget = [box["left"] / width, box["top"] / height,
+                  box["right"] / width, box["bottom"] / height]
+        for element in prose:
+            text_box = element.get("bounding_box")
+            if (element.get("kind") != "text"
+                    or not isinstance(text_box, list) or len(text_box) != 4
+                    or _one_line(serialized.get(element["element_id"])) != value):
+                continue
+            left, top, right, bottom = text_box
+            # Strict containment avoids treating nearby or distant prose as
+            # a widget appearance. No tolerance or fuzzy text matching is used.
+            if (0 <= widget[0] <= left < right <= widget[2] <= 1
+                    and 0 <= widget[1] <= top < bottom <= widget[3] <= 1):
+                duplicates.append(str(field["field_id"]))
+                break
+    return duplicates
+
+
+def form_training_text(
+    form: dict[str, Any], duplicate_field_ids: list[str] | None = None,
+) -> tuple[str, int]:
     """Serialize a reliable canonical form without viewer buttons.
 
     Flattened forms are not serialized: their source text is already part of
-    the page text, and their field relationships are unverified. Returns the
-    text and the number of discarded viewer buttons.
+    the page text, and their field relationships are unverified. Proven native
+    duplicates are omitted from training only. Returns the text and the number
+    of discarded viewer buttons.
     """
 
     if not (form.get("uncertainty") or {}).get("structure_reliable", False):
@@ -185,8 +232,10 @@ def form_training_text(form: dict[str, Any]) -> tuple[str, int]:
     fields = [
         field for field in (form.get("fields") or []) if isinstance(field, dict)
     ]
-    retained = [field for field in fields if not is_viewer_button(field)]
-    discarded = len(fields) - len(retained)
+    discarded = sum(is_viewer_button(field) for field in fields)
+    retained = [field for field in fields
+                if not is_viewer_button(field)
+                and field.get("field_id") not in (duplicate_field_ids or [])]
     trimmed = copy.deepcopy(form)
     trimmed["fields"] = retained
     text = serialize_canonical_form(trimmed)
@@ -300,6 +349,7 @@ def build_training_text(
     forms: dict[str, dict[str, Any]],
     visuals: dict[str, dict[str, Any]],
     page_ocr_confidence: dict[int, dict[str, Any]] | None = None,
+    page_sizes: dict[int, tuple[float, float]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Serialize included elements in reading order and clean prose per page.
 
@@ -348,9 +398,12 @@ def build_training_text(
                     visuals.get(str(element.get("visual_id")), {})
                 )
             elif kind == "form":
-                text, discarded = form_training_text(
-                    forms.get(str(element.get("form_id")), {})
+                form = forms.get(str(element.get("form_id")), {})
+                duplicates = duplicate_native_field_ids(
+                    form, prose, serialized, (page_sizes or {}).get(page_number, (0, 0))
                 )
+                element["duplicate_native_field_ids"] = duplicates
+                text, discarded = form_training_text(form, duplicates)
                 buttons_discarded += discarded
                 serialized[element["element_id"]] = text
 

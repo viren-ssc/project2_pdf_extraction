@@ -33,9 +33,7 @@ INLINE_FIELD_PATTERN = re.compile(
 EMPTY_FIELD_PATTERN = re.compile(
     r"^\s*[^:]{2,80}\s*:\s*$"
 )
-FILL_LINE_PATTERN = re.compile(
-    r"(?:_{3,}|\.{5,}|-{5,})"
-)
+FORM_DETECTION_POLICY_VERSION = "flattened-form-conservative-1.0"
 
 # Unknown language stays explicit with bilingual labels.
 FORM_TEXT_LABELS = {
@@ -71,139 +69,116 @@ def clean_layout_line(line: str) -> str:
     return re.sub(r"^[#>*-]+\s*", "", line.strip()).strip()
 
 
+def overlaps_table(box: Any, table_boxes: list[dict[str, Any]]) -> bool:
+    """Ignore form evidence substantially inside an established Docling table."""
+
+    if not isinstance(box, dict):
+        return bool(table_boxes)
+    for table in table_boxes:
+        if box.get("coord_origin") != table.get("coord_origin"):
+            # Without a shared coordinate system, independence is unproven.
+            return True
+        left, right = sorted((box["left"], box["right"]))
+        top, bottom = sorted((box["top"], box["bottom"]))
+        table_top, table_bottom = sorted((table["top"], table["bottom"]))
+        area = (right - left) * (bottom - top)
+        intersection = max(0, min(right, table["right"]) - max(left, table["left"])) * max(
+            0, min(bottom, table_bottom) - max(top, table_top)
+        )
+        if area > 0 and intersection / area >= 0.5:
+            return True
+    return False
+
+
 def analyze_form_structure(
     page_text: str,
     widget_count: int,
+    *,
+    text_regions: list[dict[str, Any]] | None = None,
+    table_boxes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """
-    Estimate whether a page has form-like structure.
+    """Require repeated explicit controls or a dense set of short label/value lines.
 
-    The detector uses layout signals instead of specific field names. This is
-    important for WARC data because forms can use different labels and may be
-    written in English, French, or another language.
-
-    Interactive widgets are treated as strong evidence. Flattened forms are
-    scored using checkboxes, explicit label/value lines, empty entry labels,
-    and visible fill-in lines. The returned details are stored in the routing
-    manifest so the decision can be explained later.
+    Native widgets remain authoritative. Table text, section headings, list
+    markers and arbitrary short lines cannot contribute flattened-form evidence.
+    This detects candidates only; it never verifies field/value relationships.
     """
 
-    lines = [
-        clean_layout_line(line)
-        for line in nonempty_lines(page_text)
-    ]
+    tables = table_boxes or []
+    excluded = 0
+    if text_regions is not None:
+        texts = []
+        for region in text_regions:
+            if str(region.get("label") or "").casefold() in {"title", "section_header"}:
+                continue
+            if overlaps_table(region.get("bounding_box"), tables):
+                excluded += 1
+            else:
+                texts.append(str(region.get("text") or ""))
+        page_text = "\n".join(texts)
+    lines = [clean_layout_line(line) for line in nonempty_lines(page_text)]
     lines = [line for line in lines if line]
-
-    checkbox_count = sum(
-        bool(CHECKBOX_PATTERN.search(line))
-        for line in lines
+    # A colon in a chapter title or prose introducing clauses is not a field.
+    section_or_list = re.compile(
+        r"^(?:(?:part|chapter|article|section|chapitre|partie)\b|"
+        r"\([a-z0-9]+\)|[a-z0-9]+[.)]\s)", re.IGNORECASE
     )
+    eligible = [line for line in lines if not section_or_list.match(line)]
+
+    def short_label(value: str) -> bool:
+        return 2 <= len(value.strip()) <= 40 and len(value.split()) <= 5
+
+    checkbox_count = 0
+    for line in eligible:
+        marker = CHECKBOX_PATTERN.match(line)
+        if marker and line[marker.end():].strip() and len(line.split()) <= 12:
+            checkbox_count += 1
     inline_field_count = sum(
         bool(INLINE_FIELD_PATTERN.match(line))
-        for line in lines
+        and short_label(line.split(":", 1)[0])
+        and len(line.split(":", 1)[1].split()) <= 8
+        for line in eligible
     )
     empty_field_count = sum(
-        bool(EMPTY_FIELD_PATTERN.match(line))
-        for line in lines
+        bool(EMPTY_FIELD_PATTERN.match(line)) and short_label(line[:-1])
+        for line in eligible
     )
-    fill_line_count = sum(
-        bool(FILL_LINE_PATTERN.search(line))
-        for line in lines
-    )
-    short_line_count = sum(
-        len(line.split()) <= 8
-        for line in lines
-    )
-    long_paragraph_count = sum(
-        len(line.split()) >= 25
-        for line in lines
-    )
-
+    # Underlines count only when attached to a short label. Separators and
+    # isolated fill lines are insufficient, even if there are many of them.
+    fill_line_count = 0
+    for index, line in enumerate(eligible):
+        match = re.fullmatch(r"(.+?)\s*:?[ \t]*_{3,}", line)
+        if match and short_label(match[1].rstrip(": ")):
+            fill_line_count += 1
+        elif (EMPTY_FIELD_PATTERN.match(line) and short_label(line[:-1])
+              and index + 1 < len(eligible)
+              and re.fullmatch(r"_{3,}", eligible[index + 1])):
+            fill_line_count += 1
     line_count = len(lines)
-    short_line_ratio = (
-        short_line_count / line_count
-        if line_count
-        else 0.0
-    )
-    long_paragraph_ratio = (
-        long_paragraph_count / line_count
-        if line_count
-        else 0.0
-    )
-
-    # Native PDF widgets are direct evidence of an interactive form.
-    if widget_count > 0:
-        return {
-            "is_form_candidate": True,
-            "score": 100,
-            "confidence": "high",
-            "reasons": ["interactive_pdf_widgets"],
-            "signals": {
-                "widget_count": widget_count,
-                "checkbox_count": checkbox_count,
-                "inline_field_count": inline_field_count,
-                "empty_field_count": empty_field_count,
-                "fill_line_count": fill_line_count,
-                "short_line_ratio": round(short_line_ratio, 3),
-                "long_paragraph_ratio": round(long_paragraph_ratio, 3),
-            },
-        }
-
-    score = 0
-    reasons: list[str] = []
-
-    if checkbox_count >= 2:
-        score += 4
-        reasons.append("multiple_checkboxes")
-    elif checkbox_count == 1:
-        score += 2
-        reasons.append("one_checkbox")
-
-    if inline_field_count >= 3:
-        score += 4
-        reasons.append("multiple_label_value_lines")
-    elif inline_field_count == 2:
-        score += 3
-        reasons.append("two_label_value_lines")
-    elif inline_field_count == 1:
-        score += 1
-        reasons.append("one_label_value_line")
-
-    if empty_field_count >= 3:
-        score += 3
-        reasons.append("multiple_empty_entry_labels")
-    elif empty_field_count >= 1:
-        score += 1
-        reasons.append("empty_entry_label")
-
-    if fill_line_count >= 2:
-        score += 2
-        reasons.append("multiple_fill_in_lines")
-    elif fill_line_count == 1:
-        score += 1
-        reasons.append("one_fill_in_line")
-
-    # A high percentage of short lines supports the other signals, but it is
-    # never enough on its own because reports also contain short headings.
-    if (
-        short_line_ratio >= 0.65
-        and line_count >= 8
-        and (checkbox_count + inline_field_count + empty_field_count) >= 2
+    reasons = []
+    if widget_count:
+        reasons = ["interactive_pdf_widgets"]
+    elif checkbox_count >= 2:
+        reasons = ["repeated_explicit_checkboxes"]
+    elif fill_line_count >= 2:
+        reasons = ["repeated_labelled_fill_lines"]
+    elif (
+        inline_field_count >= 3
+        and inline_field_count / max(line_count, 1) >= 0.6
+        and len(eligible) == line_count
+        and not tables
     ):
-        score += 1
-        reasons.append("many_short_lines")
-
-    # Pages dominated by long paragraphs are less likely to be forms.
-    if long_paragraph_ratio >= 0.50:
-        score -= 2
-        reasons.append("mostly_long_paragraphs")
-
-    is_candidate = score >= 4
-
+        reasons = ["dense_short_label_value_lines"]
+    is_candidate = bool(reasons)
+    if excluded:
+        reasons.append("table_regions_excluded")
+    if not is_candidate:
+        reasons.append("insufficient_independent_form_evidence")
     return {
+        "policy_version": FORM_DETECTION_POLICY_VERSION,
         "is_form_candidate": is_candidate,
-        "score": score,
-        "confidence": "medium" if is_candidate else "low",
+        "score": 100 if widget_count else 4 if is_candidate else 0,
+        "confidence": "high" if widget_count else "medium" if is_candidate else "low",
         "reasons": reasons,
         "signals": {
             "widget_count": widget_count,
@@ -211,8 +186,13 @@ def analyze_form_structure(
             "inline_field_count": inline_field_count,
             "empty_field_count": empty_field_count,
             "fill_line_count": fill_line_count,
-            "short_line_ratio": round(short_line_ratio, 3),
-            "long_paragraph_ratio": round(long_paragraph_ratio, 3),
+            "short_line_ratio": round(
+                sum(len(line.split()) <= 8 for line in lines) / max(line_count, 1), 3
+            ),
+            "long_paragraph_ratio": round(
+                sum(len(line.split()) >= 25 for line in lines) / max(line_count, 1), 3
+            ),
+            "table_regions_excluded": excluded,
         },
     }
 

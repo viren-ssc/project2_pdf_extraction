@@ -634,6 +634,7 @@ def run_docling_extraction(
     # different pages.
     page_text: dict[int, list[str]] = defaultdict(list)
     text_boxes_by_page: dict[int, list[dict[str, float]]] = defaultdict(list)
+    form_regions_by_page: dict[int, list[dict[str, Any]]] = defaultdict(list)
     formula_regions_by_page: dict[int, list[dict[str, Any]]] = defaultdict(list)
 
     for item in document.texts:
@@ -643,6 +644,12 @@ def run_docling_extraction(
         if page_number is not None and text:
             page_text[page_number].append(text)
         text_box = docling_item_bounding_box(item)
+        if page_number is not None and text:
+            form_label = getattr(item, "label", "")
+            form_regions_by_page[page_number].append({
+                "text": text, "bounding_box": text_box,
+                "label": str(getattr(form_label, "value", form_label) or ""),
+            })
         if page_number is not None and text_box is not None:
             text_boxes_by_page[page_number].append(text_box)
         label = str(getattr(item, "label", "") or "").casefold()
@@ -826,6 +833,11 @@ def run_docling_extraction(
         form_analysis = analyze_form_structure(
             page_text=text,
             widget_count=len(widgets),
+            text_regions=form_regions_by_page.get(page_number, []),
+            table_boxes=[
+                table["bounding_box"] for table in tables
+                if isinstance(table.get("bounding_box"), dict)
+            ],
         )
         is_form_candidate = bool(
             form_analysis["is_form_candidate"]

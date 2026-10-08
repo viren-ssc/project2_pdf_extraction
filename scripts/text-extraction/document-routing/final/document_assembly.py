@@ -976,6 +976,14 @@ def assemble_document(
         forms=forms_by_id,
         visuals=visuals,
         page_ocr_confidence=confidences,
+        page_sizes={
+            number: page_size(inputs, number) for number in elements_by_page
+            if not inputs["inspection_pages"].get(number, {}).get("rotation")
+            and page_size(inputs, number) == (
+                float(inputs["inspection_pages"].get(number, {}).get("width") or 0),
+                float(inputs["inspection_pages"].get(number, {}).get("height") or 0),
+            )
+        },
     )
 
     for visual in visuals.values():
