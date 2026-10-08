@@ -180,6 +180,18 @@ class TesseractTableTextTests(unittest.TestCase):
             )
             self.assertEqual(rotated["reason"], "rotated_page")
 
+    def test_final_empty_word_row_without_trailing_tab_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            page = self.page(root)
+            tsv = self.TSV + "5\t1\t4\t1\t1\t1\t100\t900\t100\t20\t95"
+            (root / "pages" / "page_001.tsv").write_text(tsv, encoding="utf-8")
+            text = ASSEMBLY.parse_tesseract_tsv(tsv)["text"]
+            table = {"kind": "table", "bounding_box": [0.05, 0.25, 0.5, 0.4]}
+            filtered, record = ASSEMBLY.tesseract_text_without_tables(root, page, text, [table], 0)
+            self.assertEqual(filtered, "Intro\n\nOutro")
+            self.assertEqual(record["words_removed"], 1)
+
 
 class TrainingSerializationTests(unittest.TestCase):
     def test_reliable_form_drops_viewer_buttons_and_redacts_passwords(self) -> None:

@@ -316,6 +316,10 @@ def tesseract_text_without_tables(
     removed = 0
     for line in lines[1:]:
         fields = line.split("\t")
+        # A final word row with empty text loses its trailing tab when the
+        # file is stripped; treat missing trailing fields as empty, as
+        # parse_tesseract_tsv (csv.DictReader) does.
+        fields += [""] * (len(column) - len(fields))
         if fields[column["level"]] == "5" and fields[column["text"]].strip():
             x = (float(fields[column["left"]]) + float(fields[column["width"]]) / 2) / width
             y = (float(fields[column["top"]]) + float(fields[column["height"]]) / 2) / height
