@@ -33,7 +33,7 @@ INLINE_FIELD_PATTERN = re.compile(
 EMPTY_FIELD_PATTERN = re.compile(
     r"^\s*[^:]{2,80}\s*:\s*$"
 )
-FORM_DETECTION_POLICY_VERSION = "flattened-form-conservative-1.0"
+FORM_DETECTION_POLICY_VERSION = "flattened-form-conservative-1.1"
 
 # Unknown language stays explicit with bilingual labels.
 FORM_TEXT_LABELS = {
@@ -96,25 +96,38 @@ def analyze_form_structure(
     *,
     text_regions: list[dict[str, Any]] | None = None,
     table_boxes: list[dict[str, Any]] | None = None,
+    native_page_text: str = "",
 ) -> dict[str, Any]:
     """Require repeated explicit controls or a dense set of short label/value lines.
 
-    Native widgets remain authoritative. Table text, section headings, list
+    Native widgets remain authoritative. Table text, colon headings, list
     markers and arbitrary short lines cannot contribute flattened-form evidence.
     This detects candidates only; it never verifies field/value relationships.
     """
 
     tables = table_boxes or []
     excluded = 0
+    native_lines_restored = False
+    heading_controls_only = False
     if text_regions is not None:
         texts = []
+        # Docling can collapse an entire page into one space-separated block.
+        # Restore source line breaks only when its complete text agrees exactly;
+        # never split prose by guessing where a label or control might begin.
+        native_lines_restored = bool(
+            len(text_regions) == 1 and native_page_text.strip()
+            and " ".join(native_page_text.split())
+            == " ".join(str(text_regions[0].get("text") or "").split())
+        )
         for region in text_regions:
-            if str(region.get("label") or "").casefold() in {"title", "section_header"}:
+            heading = str(region.get("label") or "").casefold() in {"title", "section_header"}
+            if heading and not native_lines_restored:
                 continue
             if overlaps_table(region.get("bounding_box"), tables):
                 excluded += 1
             else:
-                texts.append(str(region.get("text") or ""))
+                texts.append(native_page_text if native_lines_restored else str(region.get("text") or ""))
+                heading_controls_only = heading
         page_text = "\n".join(texts)
     lines = [clean_layout_line(line) for line in nonempty_lines(page_text)]
     lines = [line for line in lines if line]
@@ -133,7 +146,7 @@ def analyze_form_structure(
         marker = CHECKBOX_PATTERN.match(line)
         if marker and line[marker.end():].strip() and len(line.split()) <= 12:
             checkbox_count += 1
-    inline_field_count = sum(
+    inline_field_count = 0 if heading_controls_only else sum(
         bool(INLINE_FIELD_PATTERN.match(line))
         and short_label(line.split(":", 1)[0])
         and len(line.split(":", 1)[1].split()) <= 8
@@ -193,6 +206,7 @@ def analyze_form_structure(
                 sum(len(line.split()) >= 25 for line in lines) / max(line_count, 1), 3
             ),
             "table_regions_excluded": excluded,
+            "native_lines_restored": native_lines_restored,
         },
     }
 

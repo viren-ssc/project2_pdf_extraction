@@ -12,11 +12,20 @@ checkbox lines, two short labels with underscore fill regions, or at least
 three short colon label/value lines constituting 60 percent of page lines.
 Labels are limited to 40 characters and five words; colon values to eight words.
 Colon-only evidence is rejected when a detected table is present. Table-overlap
-text, Docling titles/section headings, and legal/list prefixes are excluded.
+text, ordinary Docling titles/section headings, and legal/list prefixes are excluded.
 Empty labels, arbitrary short lines, isolated underscores, dots, and dashes do
 not establish a form. Candidate score/confidence remain diagnostic metadata.
-Routing manifests record `flattened-form-conservative-1.0`; training metadata
+Routing manifests record `flattened-form-conservative-1.1`; training metadata
 records serializer version `canonical-training-text-1.1`.
+
+The first HPC extraction check at `c00fd88` rejected all three synthetic controls:
+Docling collapsed each page's lines into a single space-separated text block,
+and labelled the fill-line block as a section heading. Detection now restores
+existing PyMuPDF line breaks only when a single Docling text region exactly
+matches the complete native page text after case-sensitive whitespace
+normalization. Other pages keep the original conservative rules. A restored
+heading can contribute explicit checkbox/fill controls, but never colon-only
+field evidence. Table filtering still applies. No labels or values are inferred.
 
 Detected table regions suppress evidence when they cover at least half of a
 text region in the same coordinate system. Text without comparable geometry is not used
@@ -270,3 +279,35 @@ or repeated square markers used as bullets, can still resemble forms. Table
 boxes covering genuine controls can suppress detection. Native duplication
 persists when geometry is absent, rotated, slightly outside the widget, or text
 is split across elements. These conservative misses preserve page content.
+
+## Follow-up after collapsed-control correction
+
+After an authorized commit/push, pull the updated `conservative-form-detection`
+branch and rerun the focused tests above. The focused command including
+`ChandraParsingTests` now contains 42 tests. Reuse the prepared nine PDFs under
+`/gpfs/fs7/ssc/ssc_dsai/.cache/project2-form-validation/inputs`, but use a fresh
+run directory to avoid changing the previous run or skipping extracted units:
+
+```bash
+cd /home/vib000/canai_projects/project2_pdf_extraction
+source "$HOME/shared_cache_env.sh"
+export FORM_REVIEW_ROOT=/gpfs/fs7/ssc/ssc_dsai/.cache/project2-form-validation
+export PY=/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python
+export CLI=scripts/text-extraction/document-routing/final/warc_pipeline.py
+export FORM_RERUN_ROOT="$FORM_REVIEW_ROOT/run-lines-$(date +%Y%m%d-%H%M%S)"
+"$PY" "$CLI" --root "$FORM_RERUN_ROOT" discover \
+  --label form-review --plain-files --input "$FORM_REVIEW_ROOT/inputs"
+"$PY" "$CLI" --root "$FORM_RERUN_ROOT" plan \
+  --generation 1 --shards 'discovery/*/*.jsonl' --unit-size 20
+ls "$FORM_RERUN_ROOT/units" > "$FORM_REVIEW_ROOT/units-lines.txt"
+sbatch --parsable --clusters=gpsc8 --array=0-0 \
+  --export=ALL,S1_ROOT="$FORM_RERUN_ROOT",UNITS_FILE="$FORM_REVIEW_ROOT/units-lines.txt",STAGES=cpu,EXTRACT_WORKERS=2 \
+  slurm/s1/run_s1_unit.sh
+```
+
+After CPU completion, inspect the new manifests using `FORM_RERUN_ROOT` as the
+root. Expect three rejected real false positives, three native detections, and
+three flattened controls. Inspect `signals.native_lines_restored`, form evidence,
+selected text source, and model tasks. Only then run the existing model and
+assembly checks against this new root. Use a fresh reports directory alongside
+it so the original reports are preserved.

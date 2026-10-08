@@ -830,6 +830,12 @@ def run_docling_extraction(
             picture["output_language"] = page_language["language"]
             picture["language_detection"] = page_language
 
+        native_text_path = inspection_page.get("native_text_file")
+        native_text = (
+            read_optional_text(Path(native_text_path))
+            if native_text_path
+            else ""
+        )
         form_analysis = analyze_form_structure(
             page_text=text,
             widget_count=len(widgets),
@@ -838,6 +844,7 @@ def run_docling_extraction(
                 table["bounding_box"] for table in tables
                 if isinstance(table.get("bounding_box"), dict)
             ],
+            native_page_text=native_text or "",
         )
         is_form_candidate = bool(
             form_analysis["is_form_candidate"]
@@ -849,12 +856,6 @@ def run_docling_extraction(
         page_text_path = page_text_folder / f"page_{page_number:03d}.txt"
         write_text_secure(page_text_path, text)
 
-        native_text_path = inspection_page.get("native_text_file")
-        native_text = (
-            read_optional_text(Path(native_text_path))
-            if native_text_path
-            else ""
-        )
         page_width = float(inspection_page.get("width", 0.0) or 0.0)
         page_height = float(inspection_page.get("height", 0.0) or 0.0)
         text_boxes = text_boxes_by_page.get(page_number, [])

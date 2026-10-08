@@ -207,6 +207,64 @@ class FlattenedFormDetectionTests(unittest.TestCase):
         self.assertTrue(decision["submit"])
         self.assertEqual(decision["page_class"], "handwriting_or_flattened_form")
 
+    def test_collapsed_docling_controls_restore_verified_source_lines(self) -> None:
+        for label, native in (
+            ("text", "Application\n[x] Approved\n[ ] Declined\nName: Ada Lovelace"),
+            ("text", "Application\nName: Ada Lovelace\nDepartment: Computing\nLocation: Ottawa"),
+            ("section_header", "Application\nName: __________\nDate: __________\nCity: __________"),
+        ):
+            with self.subTest(label=label):
+                region = {"text": " ".join(native.split()), "label": label}
+                result = analyze_form_structure(
+                    "", 0, text_regions=[region], native_page_text=native,
+                )
+                self.assertTrue(result["is_form_candidate"])
+                self.assertTrue(result["signals"]["native_lines_restored"])
+                self.assertEqual(region["text"], " ".join(native.split()))
+
+    def test_native_restoration_requires_complete_case_sensitive_equality(self) -> None:
+        native = "Application\n[x] Approved\n[ ] Declined"
+        for text in ("Application [x] Approved", "application [x] Approved [ ] Declined"):
+            result = analyze_form_structure(
+                "", 0, text_regions=[{"text": text, "label": "text"}],
+                native_page_text=native,
+            )
+            self.assertFalse(result["is_form_candidate"])
+            self.assertFalse(result["signals"]["native_lines_restored"])
+
+    def test_restored_heading_colons_and_legal_clauses_remain_non_forms(self) -> None:
+        for label, native in (
+            ("section_header", "Scope: Canada\nPurpose: Research\nOverview: Today"),
+            ("text", "PART ONE: GENERAL PART\nChapter I: Objectives\n"
+             "Each Party shall:\n(a) cooperate.\n(b) publish notices.\n(c) reply."),
+        ):
+            result = analyze_form_structure(
+                "", 0, text_regions=[{"text": " ".join(native.split()), "label": label}],
+                native_page_text=native,
+            )
+            self.assertTrue(result["signals"]["native_lines_restored"])
+            self.assertFalse(result["is_form_candidate"])
+
+    def test_native_restoration_does_not_bypass_table_geometry(self) -> None:
+        native = "Application\nName: __________\nDate: __________"
+        box = {"left": 0, "top": 0, "right": 200, "bottom": 200}
+        result = analyze_form_structure(
+            "", 0, text_regions=[{"text": " ".join(native.split()),
+                                   "label": "section_header", "bounding_box": box}],
+            native_page_text=native, table_boxes=[box],
+        )
+        self.assertFalse(result["is_form_candidate"])
+        self.assertEqual(result["signals"]["table_regions_excluded"], 1)
+
+    def test_multiple_docling_regions_do_not_use_whole_page_restoration(self) -> None:
+        result = analyze_form_structure(
+            "", 0, text_regions=[{"text": "Application [x] Approved"},
+                                   {"text": "[ ] Declined"}],
+            native_page_text="Application\n[x] Approved\n[ ] Declined",
+        )
+        self.assertFalse(result["signals"]["native_lines_restored"])
+        self.assertFalse(result["is_form_candidate"])
+
 
 if __name__ == "__main__":
     unittest.main()
