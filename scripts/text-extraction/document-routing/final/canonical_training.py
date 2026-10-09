@@ -17,7 +17,7 @@ from common import MAX_TRAINING_TEXT_CHARACTERS
 from text_quality import TextQualityConfig, load_config, normalize_text, score_line
 
 
-TRAINING_SERIALIZER_VERSION = "canonical-training-text-1.1"
+TRAINING_SERIALIZER_VERSION = "canonical-training-text-1.3"
 PROSE_KINDS = {"text", "heading", "list_item"}
 MATH_PATTERN = re.compile(r"\\\[.*?\\\]|\\\(.*?\\\)", re.DOTALL)
 MATH_SENTINEL = "\ue000MATH{index}\ue001"
@@ -92,23 +92,43 @@ def serialize_formula(element: dict[str, Any]) -> str:
     return f"\\( {latex} \\)"
 
 
+def training_visual_description(visual: dict[str, Any]) -> dict[str, Any]:
+    """Select training prose without changing retained canonical descriptions.
+
+    Granite chart summaries retain the historical valid-data publication gate.
+    A pre-existing Chandra alternative remains eligible when that gate fails.
+    Semantic faithfulness of model descriptions requires future validation.
+    """
+    description = visual.get("description") or {}
+    if (description.get("source") == "granite"
+            and description.get("task_type") == "chart"
+            and "structured_data" in visual
+            and (visual.get("structured_data") or {}).get("status") != "complete"):
+        extra = str(visual.get("chandra_description") or "").strip()
+        return {"source": "chandra", "task_type": "model_description", "summary": extra} if extra else {}
+    return description
+
+
 def serialize_visual(visual: dict[str, Any]) -> str:
-    """Serialize a validated visual description; unresolved visuals emit nothing."""
+    """Serialize independently validated description/data components."""
 
     text = _serialize_primary_visual(visual)
     extra = str(visual.get("chandra_description") or "").strip()
-    description = visual.get("description") or {}
+    description = training_visual_description(visual)
     if text and extra and description.get("source") == "granite":
         text = f"{text}\n\nAdditional description: {extra}"
     return text
 
 
 def _serialize_primary_visual(visual: dict[str, Any]) -> str:
-    description = visual.get("description") or {}
-    task_type = description.get("task_type")
+    description = training_visual_description(visual)
+    structured = visual.get("structured_data") or {}
+    data = str(structured.get("data") or "").strip() if structured.get("status") == "complete" else ""
+    task_type = description.get("task_type") or ("chart" if data else None)
     summary = str(description.get("summary") or "").strip()
     if task_type == "chart":
-        data = str(description.get("chart_data") or "").strip()
+        if "structured_data" not in visual:  # Legacy canonical visual.
+            data = str(description.get("chart_data") or "").strip()
         if not summary and not data:
             return ""
         chart_type = CHART_TYPE_NAMES.get(
@@ -127,7 +147,8 @@ def _serialize_primary_visual(visual: dict[str, Any]) -> str:
             kind = f"{kind} ({detected})"
         return f"{kind}: {summary}"
     if task_type == "model_description" and summary:
-        return f"Figure: {summary}"
+        text = f"Figure: {summary}"
+        return f"{text}\n\nChart data:\n{data}" if data else text
     return ""
 
 
@@ -408,6 +429,7 @@ def build_training_text(
                 serialized[element["element_id"]] = text
 
     parts: list[str] = []
+    page_characters: dict[int, dict[str, int]] = {}
     kind_characters: dict[str, int] = {}
     for element in elements:
         text = serialized.get(element["element_id"], "")
@@ -419,6 +441,8 @@ def build_training_text(
         kind_characters[element["kind"]] = (
             kind_characters.get(element["kind"], 0) + len(text)
         )
+        page_kinds = page_characters.setdefault(int(element["page_number"]), {})
+        page_kinds[element["kind"]] = page_kinds.get(element["kind"], 0) + len(text)
         parts.append(text)
 
     training_text = "\n\n".join(parts).strip()
@@ -447,6 +471,11 @@ def build_training_text(
         "page_failures": sorted(
             page for page, item in page_quality.items() if item["page_failure"]
         ),
+        "pages": {str(number): {
+            "characters_by_kind": page_characters.get(number, {}),
+            "serialized_element_characters": sum(page_characters.get(number, {}).values()),
+            "prose_quality": page_quality.get(number, {}),
+        } for number in pages},
         "viewer_buttons_discarded": buttons_discarded,
         "within_size_limit": len(training_text) <= MAX_TRAINING_TEXT_CHARACTERS,
     }

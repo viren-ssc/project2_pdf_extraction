@@ -281,6 +281,7 @@ class AssemblyIntegrationTests(unittest.TestCase):
         write_json(folder / "granite_metadata.json", {
             "schema_version": "picture-result-2.1", "status": "success",
             "task_type": "photograph", "prompt_versions": ["granite-photograph-2"],
+            "response_language_validation": {"publishable": True, "confident_mismatch": False},
         })
         (folder / "picture_summary.txt").write_text("A bridge at dusk.", encoding="utf-8")
         result = {"status": chandra_status, "output_quality": "complete", "parsed_markdown": "Chandra text"}

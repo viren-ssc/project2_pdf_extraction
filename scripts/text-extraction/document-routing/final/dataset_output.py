@@ -23,12 +23,22 @@ import pyarrow.parquet as pq
 
 from common import CHART_CLASSES, MAP_CLASSES, PHOTOGRAPH_CLASSES
 
-ROW_SCHEMA_VERSION = "s1-canonical-row-1.0"
+ROW_SCHEMA_VERSION = "s1-canonical-row-1.2"
+COVERAGE_JSON_ROW_SCHEMA_VERSION = "s1-canonical-row-1.1"
+LEGACY_ROW_SCHEMA_VERSION = "s1-canonical-row-1.0"
 RETAINED_VISUAL_CLASSES = CHART_CLASSES | MAP_CLASSES | PHOTOGRAPH_CLASSES
 JSON_FIELDS = (
     "document_language", "assembly", "pages", "elements", "tables",
-    "forms", "visuals", "training_text_metadata", "source_occurrences",
+    "forms", "visuals", "training_text_metadata", "source_occurrences", "coverage",
 )
+COVERAGE_COLUMNS = {
+    "coverage_version": "version",
+    "structural_status": "structural_status",
+    "core_content_status": "core_content_status",
+    "visual_description_status": "visual_description_status",
+    "structured_data_status": "structured_data_status",
+    "model_execution_status": "model_execution_status",
+}
 SOURCE_TYPE = pa.struct([
     ("archive", pa.string()), ("record_offset", pa.int64()), ("record_id", pa.string()),
     ("url", pa.string()), ("content_type", pa.string()), ("record_date", pa.string()),
@@ -56,6 +66,7 @@ DOCUMENT_SCHEMA = pa.schema(
         ("work_unit", pa.string()),
         ("committed_epoch", pa.int64()),
     ]
+    + [(name, pa.string()) for name in COVERAGE_COLUMNS]
     + [(f"{name}_json", pa.large_string()) for name in JSON_FIELDS]
 )
 PROVENANCE_SCHEMA = pa.schema([("document_id", pa.string()), ("work_unit", pa.string()),
@@ -101,6 +112,11 @@ def attach_assets(document: dict[str, Any], run_folder: Path, tar_shard: str,
     for visual in document["visuals"]:
         path = retained.get(id(visual))
         visual.pop("image_file", None)
+        if "representation" in visual:
+            # Availability in a durable row means a retained TAR asset, not a
+            # crop that disappeared with scratch cleanup.
+            visual["image_available"] = path is not None
+            visual["representation"]["image_available"] = path is not None
         if path is None:
             continue
         data = path.read_bytes()
@@ -132,6 +148,14 @@ def document_row(document: dict[str, Any], sources: list[dict[str, Any]], assets
         "work_unit": work_unit,
         "committed_epoch": int(time.time()),
     }
+    coverage = document.get("coverage") or {}
+    if document["schema_version"] == "canonical-document-2.1":
+        from content_coverage import validate_coverage
+        errors = validate_coverage(document)
+        if errors:
+            raise ValueError("Invalid canonical coverage: " + "; ".join(errors))
+    for column, key in COVERAGE_COLUMNS.items():
+        row[column] = coverage.get(key)
     for name in JSON_FIELDS:
         row[f"{name}_json"] = json.dumps(document.get(name), ensure_ascii=False, sort_keys=True)
     return row
@@ -140,6 +164,15 @@ def document_row(document: dict[str, Any], sources: list[dict[str, Any]], assets
 def row_to_document(row: dict[str, Any]) -> dict[str, Any]:
     """Reconstruct the CanonicalDocument stored in one row."""
 
+    version = row.get("row_schema_version")
+    if version not in {ROW_SCHEMA_VERSION, COVERAGE_JSON_ROW_SCHEMA_VERSION, LEGACY_ROW_SCHEMA_VERSION}:
+        raise ValueError(f"Unsupported canonical row version: {version!r}")
+    if row["schema_version"] not in {"canonical-document-2.0", "canonical-document-2.1"}:
+        raise ValueError(f"Unsupported CanonicalDocument version: {row['schema_version']!r}")
+    if version == LEGACY_ROW_SCHEMA_VERSION and row["schema_version"] != "canonical-document-2.0":
+        raise ValueError("Legacy row version cannot carry Q2 canonical semantics")
+    if row["schema_version"] == "canonical-document-2.1" and not row.get("coverage_json"):
+        raise ValueError("Q2 row lacks coverage evidence")
     document = {
         "schema_version": row["schema_version"],
         "document_id": row["document_id"],
@@ -148,7 +181,19 @@ def row_to_document(row: dict[str, Any]) -> dict[str, Any]:
         "training_text": row["training_text"],
     }
     for name in JSON_FIELDS:
+        if name == "coverage" and row["schema_version"] == "canonical-document-2.0":
+            # Missing historical evidence must never be synthesized as measured Q2 coverage.
+            continue
         document[name] = json.loads(row[f"{name}_json"])
+    if document["schema_version"] == "canonical-document-2.1" and not isinstance(document.get("coverage"), dict):
+        raise ValueError("Q2 canonical row lacks a coverage object")
+    if version == ROW_SCHEMA_VERSION:
+        coverage = document.get("coverage") or {}
+        for column, key in COVERAGE_COLUMNS.items():
+            if column not in row or row[column] != coverage.get(key):
+                raise ValueError(f"Scalar coverage {column} disagrees with canonical coverage")
+            if coverage and not isinstance(row[column], str):
+                raise ValueError(f"Invalid scalar coverage {column}")
     return document
 
 

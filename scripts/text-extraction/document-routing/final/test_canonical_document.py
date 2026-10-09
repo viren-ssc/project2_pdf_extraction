@@ -302,7 +302,7 @@ class AssemblyTests(unittest.TestCase):
         with test_directory() as root:
             write_finalize_fixture(root)
             document = assemble(root)
-            self.assertEqual(document["schema_version"], "canonical-document-2.0")
+            self.assertEqual(document["schema_version"], "canonical-document-2.1")
             self.assertEqual(
                 document["document_id"],
                 hashlib.sha256((root / "source.pdf").read_bytes()).hexdigest(),

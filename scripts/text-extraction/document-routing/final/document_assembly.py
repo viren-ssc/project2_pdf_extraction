@@ -35,11 +35,14 @@ from common import (
     read_optional_text,
     strip_markdown_code_fence,
 )
-from vision import granite_result_is_compatible, validated_granite_output_folder
+from vision import (granite_result_is_compatible, validated_granite_output_folder,
+                    validate_chart_csv, validate_photo_description)
+from content_coverage import build_coverage, compact_model_evidence
 from ocr_routing import parse_tesseract_tsv
 
 
-SCHEMA_VERSION = "canonical-document-2.0"
+SCHEMA_VERSION = "canonical-document-2.1"
+LEGACY_SCHEMA_VERSION = "canonical-document-2.0"
 ASSEMBLER_VERSION = "document-assembly-1.0"
 OVERLAP_THRESHOLD = 0.3
 DOCLING_SOURCES = {
@@ -641,11 +644,17 @@ def granite_visual(
         "informative_candidate": bool(classification.get("granite_task_type")),
         "image_file": picture.get("image_file"),
         "crop_error": picture.get("image_error"),
+        "image_available": bool(picture.get("image_file") and (
+            (output_folder / str(picture["image_file"])).is_file()
+            or resolve_run_path(output_folder, picture["image_file"])
+        )),
         "granite_task_type": task_type,
         "description": None,
     }
     folder_value = picture.get("granite_output_folder")
     if not folder_value:
+        visual["representation"] = {"description_status": "not_requested",
+                                    "structured_data_status": "not_requested"}
         visual["granite"] = {"status": "not_routed"}
         return visual
     folder = validated_granite_output_folder(output_folder, folder_value)
@@ -687,11 +696,59 @@ def granite_visual(
         ),
         "error": (metadata or {}).get("error"),
     }
-    if success:
+    visual["granite"]["evidence"] = compact_model_evidence(metadata or {}, "granite")
+    description_status = "missing"
+    description_reason = (metadata or {}).get("description_failure_reason")
+    if (metadata or {}).get("description_status") == "invalid":
+        description_status = "invalid"
+    if summary:
+        try:
+            validate_photo_description(str(summary))
+            if not compatible:
+                raise ValueError("incompatible_result_provenance")
+            if (metadata or {}).get("status") != "success":
+                raise ValueError("model_result_not_successful")
+            language = (metadata or {}).get("response_language_validation") or {}
+            if language.get("publishable") is not True:
+                raise ValueError("language_mismatch" if language.get("confident_mismatch") else "language_validation_unavailable")
+            if (metadata or {}).get("description_status") == "invalid":
+                raise ValueError(str((metadata or {}).get("description_failure_reason") or "description_validation_failed"))
+            description_status = "complete"
+        except ValueError as error:
+            description_status, description_reason = "invalid", str(error)
+    data_status = "not_requested" if task_type != "chart" else "missing"
+    data_reason = None
+    if task_type == "chart" and chart_data:
+        try:
+            validate_chart_csv(chart_data)
+            if not compatible:
+                raise ValueError("incompatible_result_provenance")
+            data_status = "complete"
+        except ValueError as error:
+            data_status, data_reason = "invalid", str(error)
+    elif task_type == "chart":
+        warning = next((w for w in (metadata or {}).get("output_warnings", []) if w.get("code") == "chart_csv_rejected"), None)
+        if warning:
+            data_status, data_reason = "invalid", warning.get("detail")
+        else:
+            data_reason = (metadata or {}).get("structured_data_failure_reason") or "normalized_chart_data_unavailable"
+    visual["representation"] = {
+        "description_status": description_status,
+        "description_failure_reason": description_reason,
+        "description_language": copy.deepcopy((metadata or {}).get("response_language_validation")),
+        "structured_data_status": data_status, "structured_data_failure_reason": data_reason,
+        "semantic_kind": "diagram" if top_class == "flow_chart" else "unknown" if task_type == "chart" else task_type,
+        "semantic_coverage": "unknown",
+    }
+    visual["structured_data"] = {"status": data_status, "data": chart_data if data_status == "complete" else None, "failure_reason": data_reason}
+    if description_status != "complete" and summary:
+        visual["representation"]["rejected_description_excerpt"] = str(summary)[:2000]
+        visual["representation"]["rejected_description_characters"] = len(str(summary))
+    if description_status == "complete":
         visual["description"] = {
             "task_type": task_type,
             "summary": str(summary or "").strip(),
-            "chart_data": chart_data if task_type == "chart" else None,
+            "chart_data": chart_data if data_status == "complete" else None,
             "source": "granite",
         }
     return visual
@@ -745,6 +802,7 @@ def assemble_document(
     output_folder: Path,
     *,
     source_occurrence_path: str | None = None,
+    model_results: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble, validate and serialize one document run into CanonicalDocument."""
 
@@ -752,6 +810,7 @@ def assemble_document(
     inputs = load_run_inputs(output_folder)
     manifest = inputs["manifest"]
     docling = inputs["docling"]
+    model_results = model_results or {}
 
     tables, table_ids = build_tables(docling)
     tables_by_id = {table["table_id"]: table for table in tables}
@@ -767,6 +826,9 @@ def assemble_document(
         page_number = int(page["page_number"])
         for picture in page.get("pictures", []):
             visual = granite_visual(output_folder, page_number, picture)
+            outcome = next((r for key, r in model_results.items() if key.endswith(f":granite:{page_number}:{visual['picture_number']}")), None)
+            if outcome and (visual.get("granite") or {}).get("status") != "not_routed":
+                visual["granite"]["evidence"] = copy.deepcopy(outcome.get("evidence") or compact_model_evidence(outcome, "granite"))
             visuals[visual["visual_id"]] = visual
             reference = docling_picture_reference(
                 picture.get("docling_self_ref"),
@@ -795,6 +857,15 @@ def assemble_document(
             "is_scanned_candidate": bool(page.get("is_scanned_candidate")),
             "language": copy.deepcopy(page.get("detected_language")),
             "routing_reasons": copy.deepcopy(page.get("route_reason_codes") or []),
+            "coverage_evidence": {
+                "blank_confirmed": "blank_page_exclusion" in (page.get("route_reason_codes") or []),
+                "native_text_characters": page.get("native_text_characters"),
+                "rotation": inputs["inspection_pages"].get(page_number, {}).get("rotation"),
+                "native_layer_quality": copy.deepcopy(inputs["inspection_pages"].get(page_number, {}).get("native_text_layer_quality")),
+                "tesseract_acceptance": copy.deepcopy((page.get("chandra_routing") or {}).get("tesseract_acceptance")),
+                "routing_priority": (page.get("chandra_routing") or {}).get("priority"),
+                "formula_expected": bool((page.get("formula_evidence") or {}).get("is_formula_page") or page.get("formula_regions")),
+            },
         }
         tesseract_quality = page.get("tesseract_quality") or {}
         final_source = "docling"
@@ -811,7 +882,11 @@ def assemble_document(
                 "output_quality": (result or {}).get("output_quality"),
                 "error": (result or {}).get("error"),
                 "accepted": accepted,
+                "evidence": compact_model_evidence(result or {}, "chandra"),
             }
+            outcome = next((r for key, r in model_results.items() if key.endswith(f":chandra:{page_number}:0")), None)
+            if outcome:
+                chandra["evidence"] = copy.deepcopy(outcome.get("evidence") or compact_model_evidence(outcome, "chandra"))
             if accepted:
                 raw_path = output_folder / "chandra" / f"page_{page_number:03d}" / "raw.html"
                 raw_html = read_optional_text(raw_path) if raw_path.is_file() else None
@@ -906,6 +981,8 @@ def assemble_document(
         ):
             if tesseract_quality:
                 confidences[page_number] = tesseract_quality
+        if record.get("chandra"):
+            record["chandra"]["fallback_source"] = final_source if final_source != "chandra" else None
         record["final_text_source"] = final_source
         elements_by_page[page_number] = list(elements)
         page_records.append(record)
@@ -956,7 +1033,7 @@ def assemble_document(
                     visual["description"] = {
                         "task_type": "model_description", "summary": fallback, "source": "chandra",
                     }
-                else:
+                elif (visual.get("structured_data") or {}).get("status") != "complete":
                     reason = "no_validated_visual_description"
         elif (
             element["kind"] in PROSE_KINDS
@@ -1023,7 +1100,7 @@ def assemble_document(
     unsatisfied = [item for item in requirements if not item["satisfied"]]
     status = "failed" if fatal else "incomplete" if unsatisfied else "complete"
 
-    return {
+    document = {
         "schema_version": SCHEMA_VERSION,
         "document_id": resolve_document_id(
             output_folder / "source.pdf"
@@ -1053,12 +1130,26 @@ def assemble_document(
         "training_text_metadata": training_metadata,
     }
 
+    document["coverage"] = build_coverage(document)
+    training_metadata["coverage"] = copy.deepcopy(document["coverage"])
+    training_metadata["fallback_pages"] = [
+        p["page_number"] for p in page_records
+        if (p.get("chandra") or {}).get("fallback_source")
+        and p["coverage"]["serialized_element_characters"] > 0
+    ]
+    training_metadata["visual_descriptions_used"] = sum(
+        bool(v["representation"].get("description_serialized")) for v in visuals.values()
+    )
+    training_metadata["structured_chart_data_unavailable"] = sum(v.get("granite_task_type") == "chart" and (v.get("representation") or {}).get("structured_data_status") != "complete" for v in visuals.values())
+    validate_document(document)
+    return document
+
 
 def validate_document(document: dict[str, Any]) -> None:
     """Raise when an assembled document violates canonical structural invariants."""
 
     errors = []
-    if document.get("schema_version") != SCHEMA_VERSION:
+    if document.get("schema_version") not in {SCHEMA_VERSION, LEGACY_SCHEMA_VERSION}:
         errors.append(f"schema_version={document.get('schema_version')!r}")
     assembly = document.get("assembly") or {}
     if assembly.get("status") not in {"complete", "incomplete", "failed"}:
@@ -1083,5 +1174,8 @@ def validate_document(document: dict[str, Any]) -> None:
             errors.append(f"{element.get('element_id')} has no training decision")
     if len(document.get("training_text") or "") > MAX_TRAINING_TEXT_CHARACTERS:
         errors.append("training_text exceeds the size limit")
+    if document.get("schema_version") == SCHEMA_VERSION:
+        from content_coverage import validate_coverage
+        errors.extend(validate_coverage(document))
     if errors:
         raise ValueError("Invalid CanonicalDocument: " + "; ".join(errors[:20]))

@@ -25,7 +25,7 @@ immutable WARC/ARC archives (opened O_RDONLY, never written)
 ```
 
 * One Parquet row per PDF (`document_id` = SHA-256 of the exact PDF bytes),
-  holding the full CanonicalDocument, its training text, completion status,
+  holding the full CanonicalDocument, its training text, tiered coverage, legacy completion status,
   and every source occurrence (archive, offset, record ID, URL, ZIP member).
 * Retained photographs, charts, and maps are stored once in TAR shards as
   content-addressed `images/<sha256>.<ext>` members.
@@ -81,7 +81,8 @@ cd scripts/text-extraction/document-routing/final
 * Work units are sized by document count; very long documents dominate unit wall time.
 * Model passes must be resubmitted when new tasks appear after a pass.
 * Small shards produced by reopened units are not compacted.
-* A chart whose Granite CSV fails validation counts as `missing`, so its
-  document is `incomplete`.
+* Legacy assembly marks a chart with rejected CSV as `missing`. Q2 separately
+  preserves validated descriptions, structured-data outcomes and conservative
+  core coverage; see [content coverage](docs/content-coverage.md).
 * Page-selective OCR for mixed digital/scanned documents, degraded scans,
   handwriting, and borderless multi-page tables remain difficult.

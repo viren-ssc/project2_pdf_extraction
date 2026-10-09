@@ -263,7 +263,9 @@ def _run_chandra_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
     result = chandra_worker.process_task(task, {run_folder}, endpoint=endpoint, model_id=model_id,
                                          request_id_prefix=item["key"])
     chandra_worker.write_result(task, result)
-    return {"status": result.get("status"), "error": result.get("error")}
+    from content_coverage import compact_model_evidence
+    return {"status": result.get("status"), "error": result.get("error"),
+            "evidence": compact_model_evidence(result, "chandra")}
 
 
 def _run_granite_task(item: dict[str, Any], endpoint: str, model_id: str) -> dict[str, Any]:
@@ -275,6 +277,7 @@ def _run_granite_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
     output = Path(task["output_folder"])
     detection = detect_english_french_language(read_optional_text(run_folder / "document.md") or "")
     metadata: dict[str, Any] = {}
+    worker_attempts = []
     for attempt in range(1, DEFAULT_MAX_ATTEMPTS + 1):
         temporary = output.with_name(f".{output.name}.attempt")
         shutil.rmtree(temporary, ignore_errors=True)
@@ -284,14 +287,31 @@ def _run_granite_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
                 "auto", detection, endpoint, model_id, temporary, request_id_prefix=f"{item['key']}:{attempt}",
             )
         except ValueError as error:
-            metadata = {"status": "failed", "error": f"{type(error).__name__}: {error}"}
+            metadata = {"status": "failed", "error": f"{type(error).__name__}: {error}",
+                        **getattr(error, "component_evidence", {}),
+                        "model_requests": getattr(error, "model_requests", []),
+                        "output_warnings": getattr(error, "output_warnings", [])}
+            raw_summaries = getattr(error, "raw_summary_attempts", [])
+            metadata["description_failure_reason"] = metadata["error"]
+            if raw_summaries:
+                metadata["description_status"] = "invalid"
+                metadata["rejected_description_excerpt"] = str(raw_summaries[-1])[:2000]
+                metadata["rejected_description_characters"] = len(str(raw_summaries[-1]))
+        from content_coverage import compact_model_evidence
+        current_evidence = compact_model_evidence(metadata, "granite")
+        worker_attempts.append({key: current_evidence.get(key) for key in (
+            "execution_status", "error", "error_category", "request_count", "warnings")})
         if metadata.get("status") == "success" or attempt == DEFAULT_MAX_ATTEMPTS:
             break
+    metadata["worker_attempt_count"] = len(worker_attempts)
+    metadata["worker_attempts"] = worker_attempts
     temporary.mkdir(parents=True, exist_ok=True)
     write_run_json(temporary / "granite_metadata.json", metadata)
     shutil.rmtree(output, ignore_errors=True)
     os.rename(temporary, output)
-    return {"status": metadata.get("status"), "error": metadata.get("error")}
+    from content_coverage import compact_model_evidence
+    return {"status": metadata.get("status"), "error": metadata.get("error"),
+            "evidence": compact_model_evidence(metadata, "granite")}
 
 
 def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurrency: int = 8,
@@ -324,7 +344,12 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
                 outcome = runner(item, endpoint, model_id)
                 final = True
             except Exception as error:
+                from content_coverage import compact_model_evidence
                 outcome = {"status": "transient_failure", "error": f"{type(error).__name__}: {error}"}
+                outcome["evidence"] = compact_model_evidence({**outcome,
+                    "model_requests": getattr(error, "model_requests", []),
+                    "output_warnings": getattr(error, "output_warnings", []),
+                    **getattr(error, "component_evidence", {})}, kind)
                 final = attempt - int(previous.get("retry_base", 0)) >= DEFAULT_MAX_ATTEMPTS
             entry = {"key": item["key"], "doc": item["doc"], "attempt": attempt, "final": final,
                      "seconds": round(time.perf_counter() - started, 3), **outcome}
@@ -409,7 +434,8 @@ def run_commit(unit: WorkUnit, segment_size: int = 100) -> dict[str, Any]:
                 folder = unit.scratch / document_id
                 sources = plan[document_id]["sources"]
                 try:
-                    document = assemble_document(folder, source_occurrence_path=source_uri(sources[0]))
+                    document = assemble_document(folder, source_occurrence_path=source_uri(sources[0]),
+                                                 model_results={key: results[key] for key in tasks.get(document_id, set())})
                     validate_document(document)
                     if document["document_id"] != document_id:
                         raise ValueError(f"document_id {document['document_id']} differs from planned hash")

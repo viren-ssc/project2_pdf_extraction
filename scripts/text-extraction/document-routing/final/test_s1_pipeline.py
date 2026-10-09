@@ -249,6 +249,57 @@ class CommitAndPublishTests(unittest.TestCase):
         unit.record_many((document_id, "running", {"stage": "extracted"}) for document_id in ids)
         return unit, ids
 
+    def test_q2_evidence_survives_commit_cleanup(self) -> None:
+        import content_coverage as COVERAGE
+        import dataset_output as OUTPUT
+        import unit_runner as RUNNER
+
+        with workspace() as root:
+            unit, ids = self.prepare(root, 1)
+            did = ids[0]
+            folder = unit.scratch / did
+            path = folder / "routing_manifest.json"
+            manifest = json.loads(path.read_text())
+            page = manifest["pages"][0]
+            page["routes"] = ["chandra_pending"]
+            picture = page["pictures"][0]
+            picture.update(granite_task_type="chart", granite_output_folder=str(folder / "charts/v"))
+            picture["classification"] = {"top_class": "flow_chart", "granite_task_type": "chart"}
+            path.write_text(json.dumps(manifest))
+            result = {"status": "failed", "output_quality": "complete", "attempts": [
+                {"status": "request_failure", "error": "URLError: connection refused", "retryable": True}]}
+            chandra = folder / "chandra/page_001"
+            chandra.mkdir(parents=True)
+            (chandra / "result.json").write_text(json.dumps(result))
+            metadata = {"schema_version": "picture-result-2.1", "status": "success", "task_type": "chart",
+                        "prompt_versions": ["granite-chart-csv-1", "granite-chart-summary-2"],
+                        "response_language_validation": {"publishable": True},
+                        "output_quality": "partial", "output_warnings": [
+                            {"code": "chart_csv_rejected", "detail": "Chart CSV requires a nonempty header"}]}
+            granite = folder / "charts/v"
+            granite.mkdir(parents=True)
+            (granite / "granite_metadata.json").write_text(json.dumps(metadata))
+            (granite / "chart_summary.txt").write_text("The process moves from preparation to production.")
+            for kind, value in (("chandra", result), ("granite", metadata)):
+                key = f"{did}:{kind}:1:{0 if kind == 'chandra' else 1}"
+                UNITS.append_jsonl(unit.folder / "models" / f"{kind}.tasks.jsonl", [{"key": key, "doc": did, "task": {}}])
+                UNITS.append_jsonl(unit.folder / "models" / f"{kind}.results.jsonl", [{"key": key, "doc": did,
+                    "status": value["status"], "final": True, "evidence": COVERAGE.compact_model_evidence(value, kind)}])
+            self.assertEqual(RUNNER.run_commit(unit)["committed"], 1)
+            self.assertFalse(unit.scratch.exists())
+            row = pq.read_table(unit.folder / "segments/seg-00000.parquet").to_pylist()[0]
+            document = OUTPUT.row_to_document(row)
+            self.assertNotIn("preparation to production", document["training_text"])
+            self.assertIn("preparation to production", document["visuals"][0]["description"]["summary"])
+            self.assertEqual(document["visuals"][0]["representation"]["description_status"], "complete")
+            self.assertFalse(document["visuals"][0]["representation"]["description_serialized"])
+            self.assertEqual(document["training_text_metadata"]["visual_descriptions_used"], 0)
+            self.assertEqual(document["visuals"][0]["representation"]["structured_data_status"], "invalid")
+            self.assertEqual(document["visuals"][0]["granite"]["evidence"]["warnings"][0]["code"], "chart_csv_rejected")
+            self.assertEqual(document["pages"][0]["chandra"]["evidence"]["error_category"], "infrastructure")
+            self.assertEqual(document["pages"][0]["chandra"]["fallback_source"], "docling_fallback")
+            self.assertEqual(document["coverage"]["structural_status"], "valid")
+
     def test_commit_verifies_segments_cleans_scratch_and_publishes(self) -> None:
         import dataset_output as OUTPUT
         import unit_runner as RUNNER

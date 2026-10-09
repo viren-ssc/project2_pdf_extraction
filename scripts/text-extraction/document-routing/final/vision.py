@@ -752,11 +752,25 @@ def process_granite_endpoint_task(
     output_writing_seconds = 0.0
 
     summary_attempts: list[str] = []
+    component_evidence: dict[str, Any] = {
+        "description_status": "missing",
+        "structured_data_status": "missing" if task["task_type"] == "chart" else "not_requested",
+    }
 
     def attach_failure_provenance(error: BaseException) -> None:
         """Attach completed requests and raw summaries before queue cleanup."""
 
         setattr(error, "model_requests", list(model_requests))
+        setattr(error, "component_evidence", {
+            "schema_version": PICTURE_RESULT_SCHEMA_VERSION,
+            "task_type": task["task_type"], "model_id": model_id,
+            "prompt_versions": {
+                "chart": ["granite-chart-csv-1", "granite-chart-summary-2"],
+                "map": ["granite-map-1"], "photograph": ["granite-photograph-2"],
+            }.get(task["task_type"]),
+            **component_evidence,
+        })
+        setattr(error, "output_warnings", list(output_warnings))
         setattr(error, "raw_summary_attempts", list(summary_attempts))
         setattr(error, "task_telemetry", {
             "image_provenance": next((
@@ -901,9 +915,12 @@ def process_granite_endpoint_task(
 
     if task["task_type"] == "chart":
         csv_prompt, summary_prompt = chart_prompts(language)
-        raw_chart_data = request(csv_prompt)
+        raw_chart_data = ""
         chart_data = ""
         try:
+            raw_chart_data = request(csv_prompt)
+            if model_requests and model_requests[-1].get("finish_reason") == "length":
+                raise ValueError("chart_data_generation_truncated")
             chart_data = validate_output(
                 lambda: localize_generic_csv_headers(
                     normalize_chart_csv(
@@ -913,6 +930,7 @@ def process_granite_endpoint_task(
                 )
             )
         except ValueError as error:
+            component_evidence.update(structured_data_status="invalid", structured_data_failure_reason=str(error))
             output_warnings.append({
                 "code": "chart_csv_rejected",
                 "detail": str(error),
@@ -921,9 +939,8 @@ def process_granite_endpoint_task(
                 destination / "raw_chart_data.txt",
                 raw_chart_data.strip() + "\n",
             ))
-        summary = request(summary_prompt)
-        retain_raw_summary(summary)
         if chart_data:
+            component_evidence["structured_data_status"] = "complete"
             write_output(
                 lambda: write_text_secure(
                     destination / "chart_data.csv", chart_data + "\n"
@@ -934,6 +951,8 @@ def process_granite_endpoint_task(
                     destination / "chart_data.txt", chart_data + "\n"
                 )
             )
+        summary = request(summary_prompt)
+        retain_raw_summary(summary)
         summary_name = "chart_summary.txt"
         prompts = {"chart_csv": csv_prompt, "chart_summary": summary_prompt}
     else:
@@ -975,6 +994,18 @@ def process_granite_endpoint_task(
         )
 
     published_summary = summary.strip()
+    description_reason = None
+    try:
+        validate_photo_description(published_summary)
+        if not response_validation["publishable"]:
+            raise ValueError("language_mismatch")
+        summary_requests = [r for r in model_requests if "csv" not in str(r.get("prompt_version") or "")]
+        if summary_requests and summary_requests[-1].get("finish_reason") not in {"stop", "eos_token"}:
+            raise ValueError("description_generation_truncated")
+        component_evidence["description_status"] = "complete"
+    except ValueError as error:
+        description_reason = str(error)
+        component_evidence.update(description_status="invalid", description_failure_reason=description_reason)
     if published_summary:
         write_output(
             lambda: write_text_secure(
@@ -983,6 +1014,8 @@ def process_granite_endpoint_task(
         )
     return {
         "schema_version": PICTURE_RESULT_SCHEMA_VERSION,
+        **component_evidence,
+        "description_validation": {"publishable": description_reason is None, "reason": description_reason},
         "status": "success" if published_summary else "empty_summary",
         "model_id": model_id,
         "image": str(task["image"]),
