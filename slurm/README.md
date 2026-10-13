@@ -21,7 +21,7 @@ PY=/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python
 
 sbatch --clusters=gpsc5 --array=0-N --export=ALL,S1_ROOT=$ROOT,INPUTS_FILE=inputs.tsv slurm/s1/run_s1_discover.sh
 $PY $CLI --root $ROOT plan --generation 1 --shards "discovery/*/*.jsonl" --unit-size 500
-ls $ROOT/units > units.txt
+$PY $CLI --root $ROOT units --generation 1 > units.txt
 sbatch --clusters=gpsc5 --array=0-M --export=ALL,S1_ROOT=$ROOT,UNITS_FILE=units.txt,STAGES=cpu slurm/s1/run_s1_unit.sh
 sbatch --export=ALL,S1_ROOT=$ROOT,UNITS_FILE=units.txt,MODEL_KIND=chandra slurm/s1/run_s1_models.sh
 sbatch --export=ALL,S1_ROOT=$ROOT,UNITS_FILE=units.txt,MODEL_KIND=granite slurm/s1/run_s1_models.sh
@@ -50,3 +50,31 @@ Rerun selected arrays/CLI passes when downstream releases slots; no idle service
 or automatic resubmission loop is added. A slow unit can retain unpublished staging,
 so `publish --flush` may still be needed for small commissioning runs. See
 [rolling admission](../docs/active-work-admission.md) for scope and recovery.
+
+Q3D compacts safely reclaimable terminal units during `publish`, including after
+each sealed shard. Maintenance is resumable and accepts mixed legacy/compact roots:
+
+```bash
+$PY $CLI --root $ROOT compact --limit 512
+$PY $CLI --root $ROOT admission --set max_uncompacted_units=1000
+$PY $CLI --root $ROOT status
+$PY $CLI --root $ROOT retry --unit g0001-u00000 --document <sha256> \
+  --states extraction_failure --reopen --reason "fixed extraction issue"
+```
+
+The high-water includes open work and unfinished reclamation. At capacity,
+new units receive `control_state_high_water`; existing reservations can drain.
+Publish or run maintenance, then rerun the blocked work. Compaction failures
+remain visible and consume capacity until recovered. Historical retry selects
+a new one-document item using compact provenance; it does not restore the old
+unit directory. No new OCR/model execution is part of compaction.
+
+New generation plans keep all future unit membership in a generation gzip pack
+and SQLite locator index. `units` streams logical IDs for the existing Slurm
+selectors. `cpu --unit ID` materializes only that selected unit after Q3B/Q3D
+admission; `cpu` without a selector admits units incrementally. Exit 3 means
+capacity stopped admission. Drain models/commit/publication and rerun the same
+selectors. `models`, `commit`, and `publish` inspect only materialized work.
+Do not enumerate future work with `ls units`: that directory is now the physical
+processing window. Old eager generation manifests remain supported. See the
+[lazy planning review](../docs/q3d-lazy-unit-materialization.md).

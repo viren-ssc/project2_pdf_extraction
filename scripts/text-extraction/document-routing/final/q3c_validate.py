@@ -428,7 +428,7 @@ def publisher_scale(args):
 
 
 def parity(args):
-    from work_units import plan_generation, read_jsonl, WorkUnit
+    from work_units import plan_generation, read_jsonl, WorkUnit, unit_ids
 
     old = original_module(args.baseline, "work_units")
     results = []
@@ -449,7 +449,6 @@ def parity(args):
             times.append(time.monotonic() - start)
             plans.append(plan)
         for key in [
-            "units",
             "source_occurrences",
             "unique_documents",
             "new_documents",
@@ -457,7 +456,8 @@ def parity(args):
             "rejected_candidates",
         ]:
             assert plans[0][key] == plans[1][key], key
-        for unit_id in plans[0]["units"]:
+        assert list(unit_ids(plans[0])) == list(unit_ids(plans[1]))
+        for unit_id in unit_ids(plans[0]):
             assert (
                 WorkUnit(roots[0], unit_id).documents()
                 == WorkUnit(roots[1], unit_id).documents()
@@ -467,7 +467,7 @@ def parity(args):
             shard = root / "discovery/duplicate.jsonl"
             shard.parent.mkdir(parents=True, exist_ok=True)
             with shard.open("w") as handle:
-                for unit_id in plan["units"]:
+                for unit_id in unit_ids(plan):
                     for doc in WorkUnit(root, unit_id).documents():
                         for occurrence in doc["sources"]:
                             handle.write(
@@ -485,7 +485,7 @@ def parity(args):
                                 + "\n"
                             )
             second = module.plan_generation(root, 2, [shard], original["unit_size"])
-        for unit_id in second["units"]:
+        for unit_id in unit_ids(second):
             assert (
                 WorkUnit(roots[0], unit_id).documents()
                 == WorkUnit(roots[1], unit_id).documents()

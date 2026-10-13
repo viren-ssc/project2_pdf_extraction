@@ -92,7 +92,7 @@ class DiscoveryAndPlanningTests(unittest.TestCase):
             self.assertEqual(manifest["unique_documents"], 2)
             self.assertEqual(manifest["source_occurrences"], 4)
             self.assertEqual(manifest["rejected_candidates"], 1)
-            documents = {d["document_id"]: d for unit in manifest["units"]
+            documents = {d["document_id"]: d for unit in UNITS.unit_ids(manifest)
                          for d in UNITS.WorkUnit(state, unit).documents()}
             shared_id = hashlib.sha256(pdf_bytes("shared")).hexdigest()
             sources = documents[shared_id]["sources"]
@@ -116,8 +116,8 @@ class DiscoveryAndPlanningTests(unittest.TestCase):
             SOURCES.discover_into_shard(SOURCES.list_archives(archive_two), later, [root / "archives"])
             second = UNITS.plan_generation(state, 2, [later], unit_size=2)
             self.assertEqual(second["duplicates_of_earlier_generations"], 1)
-            duplicate = UNITS.WorkUnit(state, second["units"][0]).documents()[0]
-            self.assertIn(duplicate["duplicate_of_unit"], manifest["units"])
+            duplicate = UNITS.WorkUnit(state, UNITS.unit_ids(second)[0]).documents()[0]
+            self.assertIn(duplicate["duplicate_of_unit"], UNITS.unit_ids(manifest))
 
 
 class JournalAndLeaseTests(unittest.TestCase):

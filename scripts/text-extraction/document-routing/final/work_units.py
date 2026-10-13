@@ -3,9 +3,11 @@
 State layout below one S1 root (never inside archive storage)::
 
     discovery/<label>/<shard>.jsonl     append-only candidate shards
-    plan/generation-NNNN.json           generation manifest (units, counts)
+    plan/generation-NNNN.json           generation manifest (numbered range, counts)
     plan/generation-NNNN.ids            sorted document IDs first planned here
-    units/<unit>/plan.jsonl.gz          immutable unit membership + sources
+    plan/generation-NNNN.plans.gz       packed future unit membership + sources
+    plan/generation-NNNN.locators.sqlite byte offsets + durable admission intents
+    units/<unit>/plan.jsonl.gz          admitted unit membership + sources
     units/<unit>/journal.jsonl          append-only per-document states
     units/<unit>/lease.json             single-owner lease while a stage runs
     units/<unit>/models/*.jsonl         batched model tasks and results
@@ -110,14 +112,14 @@ def truncate_torn_line(path: Path) -> None:
         handle.truncate(0)
 
 
-def append_jsonl(path: Path, entries: Iterable[dict[str, Any]]) -> None:
+def append_jsonl(path: Path, entries: Iterable[dict[str, Any]], *, historical_unit=None) -> None:
     payload = "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries).encode()
     if not payload:
         return
     limit = artifact_limit(path)
     if limit is not None and (path.stat().st_size if path.exists() else 0) + len(payload) > limit:
         raise ResourcePaused("oversized_artifact", path=str(path))
-    with artifact(path, len(payload)):
+    with artifact(path, len(payload)), mutation(path, historical_unit=historical_unit):
         mkdir(path.parent, parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size:
             with path.open("rb") as handle:
@@ -150,7 +152,17 @@ class WorkUnit:
     # Plan ------------------------------------------------------------------
 
     def documents(self) -> list[dict[str, Any]]:
-        return list(read_jsonl(self.folder / "plan.jsonl.gz"))
+        path = self.folder / "plan.jsonl.gz"
+        if path.exists():
+            return list(read_jsonl(path))
+        from generation_plan import logical_documents
+        return list(logical_documents(self.root, self.unit_id))
+
+    def _materialize_for_mutation(self):
+        if not (self.folder/'plan.jsonl.gz').exists() or (self.folder/'.q3c-planning.json').exists():
+            from generation_plan import unit_manifest, materialize_unit
+            if unit_manifest(self.root, self.unit_id):
+                materialize_unit(self.root, self.unit_id)
 
     # Journal ---------------------------------------------------------------
 
@@ -158,18 +170,28 @@ class WorkUnit:
         self.record_many([(document_id, state, detail)])
 
     def record_many(self, entries: Iterable[tuple[str, str, dict[str, Any]]]) -> None:
+        self._materialize_for_mutation()
         now = int(time.time())
         lines = []
         for document_id, state, detail in entries:
             if state not in STATES:
                 raise ValueError(f"Unknown document state: {state}")
             lines.append({"doc": document_id, "state": state, "epoch": now, **detail})
-        append_jsonl(self.journal_path, lines)
+        append_jsonl(self.journal_path, lines, historical_unit=(self.root, self.unit_id))
 
     def event(self, name: str, **detail: Any) -> None:
-        append_jsonl(self.journal_path, [{"event": name, "epoch": int(time.time()), **detail}])
+        self._materialize_for_mutation()
+        append_jsonl(self.journal_path, [{"event": name, "epoch": int(time.time()), **detail}],
+                     historical_unit=(self.root, self.unit_id))
 
     def states(self) -> dict[str, dict[str, Any]]:
+        from control_state import HistoricalUnitState
+        historical = HistoricalUnitState(self.root, self.unit_id)
+        if historical.compact:
+            return {doc: historical.state(doc) for _, doc in historical.store.exception_keys({self.unit_id})}
+        return self._legacy_states()
+
+    def _legacy_states(self) -> dict[str, dict[str, Any]]:
         """Return the latest journal entry per document, with attempt counts."""
 
         latest: dict[str, dict[str, Any]] = {}
@@ -178,6 +200,8 @@ class WorkUnit:
             document_id = entry.get("doc")
             if not document_id:
                 continue
+            if 'prior_failures' in entry:
+                attempts[document_id] = max(attempts.get(document_id, 0), entry['prior_failures'])
             if entry["state"] in RETRYABLE_STATES or entry["state"] in TERMINAL_STATES - {"complete", "duplicate"}:
                 attempts[document_id] = attempts.get(document_id, 0) + 1
             latest[document_id] = entry
@@ -188,6 +212,9 @@ class WorkUnit:
     def workable(self, max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> list[dict[str, Any]]:
         """Plan entries that still need work (pending, running or retryable)."""
 
+        from control_state import HistoricalUnitState
+        if HistoricalUnitState(self.root, self.unit_id).compact:
+            return []
         states = self.states()
         result = []
         for document in self.documents():
@@ -199,6 +226,10 @@ class WorkUnit:
         return result
 
     def summary(self) -> dict[str, int]:
+        from control_state import HistoricalUnitState
+        return HistoricalUnitState(self.root, self.unit_id).summary()
+
+    def _legacy_summary(self) -> dict[str, int]:
         states = self.states()
         counts: dict[str, int] = {}
         for document in self.documents():
@@ -207,7 +238,8 @@ class WorkUnit:
         return counts
 
     def is_committed(self) -> bool:
-        return (self.folder / "commit.json").exists()
+        from control_state import HistoricalUnitState
+        return HistoricalUnitState(self.root, self.unit_id).committed()
 
     # Lease -----------------------------------------------------------------
 
@@ -270,6 +302,14 @@ class UnitLease:
         self._thread: threading.Thread | None = None
 
     def _create(self) -> bool:
+        parent = self.path.parent
+        historical = (parent.parent.parent, parent.name) if parent.parent.name == 'units' else None
+        if historical:
+            WorkUnit(*historical)._materialize_for_mutation()
+        with artifact(self.path, 4096), mutation(self.path, historical_unit=historical):
+            return self._create_owned()
+
+    def _create_owned(self) -> bool:
         with artifact(self.path, 4096):
             self.path.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -337,7 +377,16 @@ def list_units(root: Path) -> list[WorkUnit]:
     folder = root / "units"
     if not folder.is_dir():
         return []
+    from control_state import ControlState
+    store = ControlState(root)
     def visible(path):
+        if not (path / 'plan.jsonl.gz').is_file():
+            return False
+        if store.get(path.name):
+            return False
+        retry = path / '.q3d-retry.json'
+        if retry.exists() and not json.loads(retry.read_text()).get('ready', False):
+            return False
         if not (path / 'plan.jsonl.gz').exists():
             return False
         marker = path / '.q3c-planning.json'
@@ -345,7 +394,8 @@ def list_units(root: Path) -> list[WorkUnit]:
             return True  # historical roots / existing fixture API
         generation = json.loads(marker.read_text())['generation']
         manifest = root / 'plan' / f'generation-{generation:04d}.json'
-        return manifest.exists() and path.name in json.loads(manifest.read_text())['units']
+        from generation_plan import materialization_ready
+        return manifest.exists() and path.name in unit_ids(json.loads(manifest.read_text())) and materialization_ready(root, path.name)
     return [WorkUnit(root, path.name) for path in sorted(folder.iterdir()) if visible(path)]
 
 
@@ -375,6 +425,17 @@ def read_plan_memberships(path: Path):
         yield from iter_top_level_objects(handle, keep={'document_id', 'duplicate_of_unit'})
 
 
+def unit_ids(manifest):
+    """Constant-memory names for packed plans; read old manifest arrays unchanged."""
+    from generation_plan import UnitIds
+    value = manifest['units']
+    if isinstance(value, dict):
+        if value.get('format') != 'numbered-range-1' or type(value.get('count')) is not int or value['count'] < 0:
+            raise ValueError('Unsupported generation unit range')
+        return UnitIds(manifest['generation'], value['count'])
+    return value
+
+
 def pdf_delta_records(root: Path, manifest: dict):
     delta = manifest['pdf_index_delta']
     path = root / 'plan' / delta['file']
@@ -396,7 +457,7 @@ def pdf_delta_records(root: Path, manifest: dict):
             digest.update(record)
             sha, unit_number = PDF_DELTA_RECORD.unpack(record)
             unit = f"g{manifest['generation']:04d}-u{unit_number:05d}"
-            if unit_number >= len(manifest['units']) or manifest['units'][unit_number] != unit:
+            if unit_number >= len(unit_ids(manifest)) or unit_ids(manifest)[unit_number] != unit:
                 raise ValueError('PDF index delta unit locator mismatch')
             count += 1
             yield sha, {'unit': f"g{manifest['generation']:04d}-u{unit_number:05d}", 'status': 'planned'}
@@ -422,7 +483,7 @@ def sync_pdf_index(root: Path, generation: int):
             manifest = json.loads(path.read_text())
             def records():
                 count = 0
-                for unit_id in manifest["units"]:
+                for unit_id in unit_ids(manifest):
                     for document in read_plan_memberships(root / "units" / unit_id / "plan.jsonl.gz"):
                         if not document.get("duplicate_of_unit"):
                             count += 1
@@ -441,7 +502,8 @@ def sync_pdf_index(root: Path, generation: int):
 def pdf_status(root: Path, membership: dict, digest: str) -> dict:
     """Resolve mutable processing state without a corpus-wide status snapshot."""
     unit = WorkUnit(root, membership['unit'])
-    entry = unit.states().get(digest, {'state': 'pending'})
+    from control_state import HistoricalUnitState
+    entry = HistoricalUnitState(root, membership['unit']).state(digest)
     state = entry['state']
     category = ('committed' if state == 'complete' else
                 'duplicate/reference' if state == 'duplicate' else
@@ -480,13 +542,13 @@ def discard_incomplete_plan(root: Path, staging: Path) -> None:
         transaction = json.loads(pending.read_text())
         generation = transaction['generation']
         if not (root / 'plan' / f'generation-{generation:04d}.json').exists():
-            for unit_id in transaction['units']:
+            for unit_id in (() if transaction.get("unit_plan") else unit_ids(transaction)):
                 folder = root / 'units' / unit_id
                 marker = folder / '.q3c-planning.json'
                 if marker.exists() and json.loads(marker.read_text()).get('generation') == generation:
                     cleanup(folder)
             with mutation(staging):
-                for suffix in ('ids', 'hashes', 'rejected.jsonl.gz'):
+                for suffix in ('ids', 'hashes', 'rejected.jsonl.gz', 'plans.gz', 'locators.sqlite'):
                     (root / 'plan' / f'generation-{generation:04d}.{suffix}').unlink(missing_ok=True)
                 fsync_directory(root / 'plan')
     cleanup(staging)
@@ -511,7 +573,7 @@ def _plan_generation(root, generation, shards, unit_size, checkpoint):
         with sync_pdf_index(root, generation + 1):
             pass
         manifest = json.loads(manifest_path.read_text())
-        for unit_id in manifest['units']:
+        for unit_id in (() if manifest.get("unit_plan") else unit_ids(manifest)):
             marker = root / 'units' / unit_id / '.q3c-planning.json'
             marker.unlink(missing_ok=True)
         return manifest
@@ -568,7 +630,9 @@ def _plan_generation(root, generation, shards, unit_size, checkpoint):
             flush()
         with sync_pdf_index(root, generation) as history:
             history.prepare_candidates(db)
-            units = []
+            from generation_plan import PlanBuilder
+            builder = PlanBuilder(staging)
+            unit_count = 0
             counts = [0, 0]
             ids_path = root / 'plan' / f'generation-{generation:04d}.ids'
             ids_tmp = staging / 'new.ids'
@@ -579,16 +643,12 @@ def _plan_generation(root, generation, shards, unit_size, checkpoint):
                 delta.write(PDF_DELTA_HEADER)
                 for duplicate in (False, True):
                     output = None
-                    temporary = None
-                    final = None
                     in_unit = 0
                     try:
                         for digest, locator in history.candidate_hashes(db, duplicate=duplicate):
                             if in_unit == 0:
-                                unit_id = f'g{generation:04d}-u{len(units):05d}'
-                                units.append(unit_id)
-                                temporary = staging / f'{unit_id}.jsonl.gz'
-                                output = DurableGzip(temporary)
+                                unit_count += 1
+                                output = builder.begin()
                             def emit(data):
                                 output.write(data)
                             doc = digest.hex()
@@ -604,64 +664,59 @@ def _plan_generation(root, generation, shards, unit_size, checkpoint):
                             emit((tail + '}\n').encode())
                             if not duplicate:
                                 ids.write((doc + '\n').encode())
-                                record = PDF_DELTA_RECORD.pack(digest, len(units) - 1)
+                                record = PDF_DELTA_RECORD.pack(digest, unit_count - 1)
                                 delta.write(record)
                                 delta_digest.update(record)
                             counts[int(duplicate)] += 1
                             in_unit += 1
                             if in_unit == unit_size:
-                                output.close(); output = None
-                                with temporary.open('rb') as handle:
-                                    os.fsync(handle.fileno())
+                                builder.end(unit_count - 1, in_unit)
+                                output = None
                                 in_unit = 0
                         if output:
-                            output.close(); output = None
-                            with temporary.open('rb') as handle:
-                                os.fsync(handle.fileno())
+                            builder.end(unit_count - 1, in_unit)
+                            output = None
+                            in_unit = 0
                     finally:
                         if output:
                             output.close()
                 ids.flush(); os.fsync(ids.fileno())
                 delta.flush(); os.fsync(delta.fileno())
+            builder.finish()
             checkpoint('pdf_delta_written')
             manifest = {'generation': generation, 'shards': [str(shard) for shard in shards],
-                        'unit_size': unit_size, 'units': units,
+                        'unit_size': unit_size, 'units': {'format': 'numbered-range-1', 'count': unit_count},
+                        'unit_plan': {'format': 'packed-gzip-units-1',
+                                      'pack': f'generation-{generation:04d}.plans.gz',
+                                      'index': f'generation-{generation:04d}.locators.sqlite'},
                         'source_occurrences': db.execute('SELECT count(*) FROM sources').fetchone()[0],
                         'unique_documents': sum(counts), 'new_documents': counts[0],
                         'duplicates_of_earlier_generations': counts[1], 'rejected_candidates': rejected,
                         'planned_epoch': int(time.time()), 'index_layout': 'exact-hash-index-1',
                         'pdf_index_delta': {'file': delta_name, 'records': counts[0],
                                             'record_bytes': PDF_DELTA_RECORD.size, 'sha256': delta_digest.hexdigest()}}
-            # Keep every generated plan in charged staging until commit. The
-            # durable intent also lets admission count any units renamed before
-            # a process dies; partial membership is never worker-visible.
+            # The manifest is the visibility boundary for a constant-file pack.
             write_json(staging / 'plan-commit.json', manifest)
             checkpoint('plans_verified')
-            with artifact(staging / 'commit-reservation', 0, entries=2 * len(units) + 3):
-                for unit_id in units:
-                    final = root / 'units' / unit_id / 'plan.jsonl.gz'
-                    mkdir(final.parent, parents=True, exist_ok=True)
-                    write_json(final.parent / '.q3c-planning.json', {'generation': generation})
-                    os.replace(staging / f'{unit_id}.jsonl.gz', final)
-                    fsync_directory(final.parent)
-                    checkpoint('unit_plan_renamed')
-                os.replace(delta_tmp, root / 'plan' / delta_name)
-                os.replace(ids_tmp, ids_path)
-                fsync_directory(ids_path.parent)
+            with artifact(staging / 'commit-reservation', 0, entries=5):
+                for temporary, name in ((builder.pack_path, manifest['unit_plan']['pack']),
+                                        (builder.index_path, manifest['unit_plan']['index']),
+                                        (delta_tmp, delta_name), (ids_tmp, ids_path.name)):
+                    os.replace(temporary, root / 'plan' / name)
+                fsync_directory(root / 'plan')
+                checkpoint('unit_plan_renamed')  # legacy checkpoint: pack, not units
                 if rejected:
                     os.replace(reject_path, root / 'plan' / f'generation-{generation:04d}.rejected.jsonl.gz')
                     fsync_directory(root / 'plan')
                 write_json(manifest_path, manifest)
                 checkpoint('plan_manifest_advanced')
-            for unit_id in units:
-                marker = root / 'units' / unit_id / '.q3c-planning.json'
-                marker.unlink(missing_ok=True)
-                fsync_directory(marker.parent)
             db.commit()
         with sync_pdf_index(root, generation + 1):
             pass
         checkpoint('pdf_index_advanced')
         return manifest
     finally:
+        if 'builder' in locals():
+            builder.close()
         db.close()
         discard_incomplete_plan(root, staging)
