@@ -32,7 +32,9 @@ immutable WARC/ARC archives (opened O_RDONLY, never written)
 * Work-unit state is a compressed plan, an append-only fsync'd journal, leases
   with dead-owner takeover, batched model task/result JSONL, segment
   manifests, and a commit record. There are no per-PDF marker files and no
-  database.
+  per-document database. Exact PDF/image membership uses bounded SQLite
+  indexes under the run/dataset root; final publication streams independent
+  row groups and TAR buffers (see [Q3C report](docs/q3c-bounded-index-publication.md)).
 
 ## Code
 
@@ -42,7 +44,9 @@ immutable WARC/ARC archives (opened O_RDONLY, never written)
 |---|---|
 | `warc_pipeline.py` | CLI: `discover`, `plan`, `cpu`, `models`, `commit`, `publish`, `retry`, `status` |
 | `warc_sources.py` | Read-only archive scanning, payload sniffing, safe ZIP members, materialization |
-| `work_units.py` | Planning, deduplication, journal, leases |
+| `work_units.py` | Disk-backed deterministic planning, journal, leases |
+| `exact_hash_index.py` | Binary exact-hash indexes and publisher ownership |
+| `publication_manifest.py` | Streaming legacy/current publication metadata |
 | `unit_runner.py` | CPU, model, and commit stages for one work unit |
 | `dataset_output.py` | Parquet/TAR schemas, segment writing/verification, shard publishing |
 | `inspection.py`, `pipeline.py`, `ocr_routing.py`, `forms.py`, `text_quality.py` | Per-document extraction and routing |
