@@ -16,6 +16,7 @@ import os
 import tarfile
 import time
 from pathlib import Path
+from publication_manifest import load_publication_manifest
 from typing import Any
 
 import pyarrow as pa
@@ -203,53 +204,101 @@ def row_to_document(row: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def write_parquet(path: Path, rows: list[dict[str, Any]], schema: pa.Schema) -> None:
-    from common import write_bytes_secure
-    from resource_admission import BoundedBuffer
-    with BoundedBuffer(path) as output:
-        pq.write_table(pa.Table.from_pylist(rows, schema=schema), output, compression="zstd")
-        write_bytes_secure(path, output.getvalue())
+ROW_BATCH_SIZE = 128
+READ_BATCH_SIZE = 8
+ROW_BATCH_BYTES = 32 * 1024 * 1024
+COPY_BUFFER_BYTES = 64 * 1024
+PUBLICATION_LAYOUT = 'publication-layout-2'
+
+
+from resource_admission import ChargedFile
+
+
+def parquet_rows(path, batch_size=ROW_BATCH_SIZE):
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=batch_size, use_threads=False):
+        yield from batch.to_pylist()
+
+
+def write_parquet(path: Path, rows, schema: pa.Schema, batch_size=ROW_BATCH_SIZE, batch_bytes=ROW_BATCH_BYTES) -> int:
+    """Independent row/byte batch limits; never serialize the whole shard."""
+    if batch_size <= 0 or batch_bytes <= 0:
+        raise ValueError('batch_size and batch_bytes must be positive')
+    count = 0
+    buffer = []
+    size = 0
+    with ChargedFile(path) as output:
+        # PythonFile prevents Arrow from bypassing the charged write method.
+        sink = pa.PythonFile(output, mode='w')
+        with pq.ParquetWriter(sink, schema, compression='zstd') as writer:
+            for row in rows:
+                buffer.append(row)
+                size += len(json.dumps(row, ensure_ascii=False).encode('utf-8'))
+                count += 1
+                if len(buffer) >= batch_size or size >= batch_bytes:
+                    _write_row_group(writer, path, buffer, schema)
+                    buffer.clear(); size = 0
+            if buffer:
+                _write_row_group(writer, path, buffer, schema)
+        output.durable()
+    from resource_admission import fsync_directory
+    fsync_directory(path.parent)
+    return count
+
+
+def _write_row_group(writer, path, rows, schema):
+    from resource_admission import artifact
+    table = pa.Table.from_pylist(rows, schema=schema)
+    # Reserve a bounded group once. Encoder callbacks stay inside the same
+    # admission lock; census need not be repeated for every column buffer.
+    reserve = 2 * table.nbytes + len(schema) * 65536
+    with artifact(path, reserve):
+        writer.write_table(table)
+    del table
+    # Arrow's allocator may otherwise retain freed large buffers across groups.
+    # Returning unused pages keeps the resident working set tied to this batch.
+    pa.default_memory_pool().release_unused()
 
 
 def write_tar(path: Path, members: dict[str, bytes]) -> list[dict[str, Any]]:
-    from common import write_bytes_secure
-    from resource_admission import BoundedBuffer
-    with BoundedBuffer(path) as output:
-        with tarfile.open(fileobj=output, mode="w", format=tarfile.PAX_FORMAT) as archive:
+    # Segment member bytes are bounded by document commit size (Q3B); final
+    # publication below uses source offsets and never constructs this map.
+    index = []
+    with ChargedFile(path) as output:
+        with tarfile.open(fileobj=output, mode='w', format=tarfile.PAX_FORMAT) as archive:
             for name in sorted(members):
                 data = members[name]
                 info = tarfile.TarInfo(name)
-                info.size = len(data)
-                info.mtime = 0
-                info.mode = 0o600
+                info.size = len(data); info.mtime = 0; info.mode = 0o600
                 archive.addfile(info, io.BytesIO(data))
-        data = output.getvalue()
-        index = []
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r") as archive:
-            for info in archive.getmembers():
-                index.append({"sha256": Path(info.name).stem, "tar_member": info.name,
-                              "offset_data": info.offset_data, "size_bytes": info.size})
-        write_bytes_secure(path, data)
-        return index
+                archive.members.clear()
+                index.append({'sha256': Path(name).stem, 'tar_member': name,
+                              'offset_data': archive.offset - ((len(data)+511)//512)*512,
+                              'size_bytes': len(data)})
+        output.durable()
+    from resource_admission import fsync_directory
+    fsync_directory(path.parent)
+    return index
 
 
 def verify_documents(path: Path, expected_ids: list[str]) -> None:
     """Reopen a document Parquet file and check schema, rows, IDs and fields."""
 
-    table = pq.read_table(path)
-    if not table.schema.equals(DOCUMENT_SCHEMA, check_metadata=False):
-        raise ValueError(f"Unexpected Parquet schema: {path}")
-    if table.num_rows != len(expected_ids):
-        raise ValueError(f"Parquet row count {table.num_rows} != {len(expected_ids)}: {path}")
-    if sorted(table.column("document_id").to_pylist()) != sorted(expected_ids):
-        raise ValueError(f"Parquet document IDs differ: {path}")
-    for column in REQUIRED_COLUMNS:
-        if table.column(column).null_count:
-            raise ValueError(f"Required column has nulls: {column} in {path}")
-    for row in table.slice(0, min(table.num_rows, 5)).to_pylist():
-        document = row_to_document(row)
-        if document["document_id"] != row["document_id"] or not isinstance(document["elements"], list):
-            raise ValueError(f"Row does not reconstruct a CanonicalDocument: {path}")
+    parquet = pq.ParquetFile(path)
+    if not parquet.schema_arrow.equals(DOCUMENT_SCHEMA, check_metadata=False):
+        raise ValueError(f'Unexpected Parquet schema: {path}')
+    found = []
+    for batch in parquet.iter_batches(batch_size=READ_BATCH_SIZE, use_threads=False):
+        for column in REQUIRED_COLUMNS:
+            if batch.column(batch.schema.get_field_index(column)).null_count:
+                raise ValueError(f'Required column has nulls: {column} in {path}')
+        for row in batch.to_pylist():
+            found.append(row['document_id'])
+            if len(found) <= 5:
+                document = row_to_document(row)
+                if not isinstance(document['elements'], list):
+                    raise ValueError(f'Invalid canonical row: {path}')
+    if sorted(found) != sorted(expected_ids):
+        raise ValueError(f'Parquet document IDs differ: {path}')
 
 
 def verify_tar(path: Path, index: list[dict[str, Any]]) -> None:
@@ -257,8 +306,34 @@ def verify_tar(path: Path, index: list[dict[str, Any]]) -> None:
 
     with path.open("rb") as handle:
         for item in index:
+            handle.seek(item['offset_data'] - 512)
+            header = tarfile.TarInfo.frombuf(handle.read(512), 'utf-8', 'surrogateescape')
+            if header.name != item['tar_member'] or header.size != item['size_bytes']:
+                # PAX paths/sizes require their extension header. Iterate header
+                # metadata with seekable input, clearing TarFile's member list.
+                handle.seek(0)
+                resolved = None
+                with tarfile.open(fileobj=handle, mode='r:') as archive:
+                    for info in archive:
+                        archive.members.clear()
+                        if info.offset_data == item['offset_data']:
+                            resolved = info
+                            break
+                        if info.offset_data > item['offset_data']:
+                            break
+                header = resolved
+            if (header is None or not header.isfile() or header.name != item['tar_member']
+                    or header.size != item['size_bytes']):
+                raise ValueError(f'TAR member locator mismatch: {path}')
             handle.seek(item["offset_data"])
-            if sha256_bytes(handle.read(item["size_bytes"])) != item["sha256"]:
+            digest = hashlib.sha256()
+            remaining = item['size_bytes']
+            while remaining:
+                data = handle.read(min(remaining, COPY_BUFFER_BYTES))
+                if not data:
+                    raise ValueError(f'Truncated TAR: {path}')
+                digest.update(data); remaining -= len(data)
+            if digest.hexdigest() != item['sha256']:
                 raise ValueError(f"TAR member digest mismatch: {item['tar_member']} in {path}")
 
 
@@ -304,55 +379,202 @@ def write_segment(folder: Path, name: str, rows: list[dict[str, Any]], members: 
 # ---------------------------------------------------------------------------
 
 
-def publish_shard(dataset: Path, shard_name: str, unit_segments: list[tuple[str, Path, dict[str, Any]]],
-                  known_assets: dict[str, str]) -> dict[str, Any]:
-    """Compact unit segments into one document/provenance/asset shard.
+def segment_metadata(folder, segment):
+    if segment.get('manifest_file'):
+        return json.loads((folder / segment['manifest_file']).read_text())
+    return segment
 
-    ``known_assets`` maps image members already published by earlier shards;
-    those are referenced, not copied again.
+
+def sync_image_index(dataset, manifest):
+    """Only manifest-authorized shards enter historical image membership.
+
+    Old roots remain readable. Migration on an explicitly published root reads
+    existing per-shard asset indexes, without using its legacy global asset map.
+    Old member-keyed suffix variants remain on disk; first published SHA wins.
     """
+    from exact_hash_index import ImageHashIndex
+    index = ImageHashIndex(dataset / 'indexes' / 'images.sqlite')
+    try:
+        for shard in manifest['shards']:
+            name = shard['shard']
+            if index.complete(name):
+                continue
+            def records():
+                path = dataset / 'assets' / f'{name}.index.parquet'
+                if path.exists():
+                    parquet = pq.ParquetFile(path)
+                    if not parquet.schema_arrow.equals(ASSET_INDEX_SCHEMA, check_metadata=False):
+                        raise ValueError(f'Unexpected historical asset index schema: {path}')
+                    if parquet.metadata.num_rows != shard['assets']:
+                        raise ValueError(f'Historical asset count mismatch: {path}')
+                    for item in parquet_rows(path):
+                        yield item['sha256'], {**item, 'tar_shard': f'{name}.tar'}
+                elif shard.get('assets', 0):
+                    raise ValueError(f'Missing historical asset index: {path}')
+            index.merge_generation_delta(name, records())
+        return index
+    except BaseException:
+        index.close()
+        raise
 
-    rows: list[dict[str, Any]] = []
-    provenance_rows: list[dict[str, Any]] = []
-    members: dict[str, bytes] = {}
-    for _unit_id, folder, segment in unit_segments:
-        if segment["documents_file"]:
-            rows.extend(pq.read_table(folder / segment["documents_file"]).to_pylist())
-        provenance_rows.extend(pq.read_table(folder / segment["provenance_file"]).to_pylist())
-        if segment["tar_file"]:
-            with (folder / segment["tar_file"]).open("rb") as handle:
-                for item in segment["asset_index"]:
-                    if item["tar_member"] in known_assets or item["tar_member"] in members:
+
+class HashingReader:
+    def __init__(self, handle, size):
+        self.handle = handle
+        self.remaining = size
+        self.digest = hashlib.sha256()
+    def read(self, size):
+        data = self.handle.read(min(size, self.remaining, COPY_BUFFER_BYTES))
+        self.remaining -= len(data)
+        self.digest.update(data)
+        return data
+
+
+def publish_shard(dataset: Path, shard_name: str, unit_segments,
+                  known_assets=None, batch_size=ROW_BATCH_SIZE, checkpoint=lambda stage: None, batch_bytes=ROW_BATCH_BYTES):
+    from exact_hash_index import dataset_lock
+    with dataset_lock(dataset):
+        from resource_admission import Admission
+        with Admission(Path(dataset).parent).locked():
+            pass
+        manifest_path = Path(dataset) / 'published.json'
+        if manifest_path.exists() and any(s['shard'] == shard_name for s in load_publication_manifest(manifest_path)['shards']):
+            raise ValueError(f'Shard already published: {shard_name}')
+        return _publish_shard(dataset, shard_name, unit_segments, known_assets, batch_size, checkpoint, batch_bytes)
+
+
+def _publish_shard(dataset: Path, shard_name: str, unit_segments,
+                  known_assets=None, batch_size=ROW_BATCH_SIZE, checkpoint=lambda stage: None, batch_bytes=ROW_BATCH_BYTES):
+    """Stream one logical shard. Caller owns dataset_lock through manifest commit.
+
+    Old dictionary argument is accepted for API compatibility, but is no longer
+    the historical database. Historical lookup uses only durable shard indexes.
+    Current-transaction SHA membership is a disk index in charged staging.
+    """
+    from exact_hash_index import PublicationAssetIndex
+    from resource_admission import cleanup, fsync_directory
+    dataset = Path(dataset)
+    manifest_path = dataset / 'published.json'
+    manifest = load_publication_manifest(manifest_path)
+    if known_assets and not manifest['shards']:
+        raise ValueError('Legacy known_assets requires a durable publication manifest')
+    staging = dataset.parent / 'q3c-staging' / f'publish-{dataset.name}-{shard_name}'
+    if staging.exists():
+        cleanup(staging)
+    resource_mkdir(staging, parents=True, exist_ok=True)
+    tar_name = f'{shard_name}.tar'
+    tar_path = dataset / 'assets' / f'{tar_name}.partial'
+    docs_path = dataset / 'documents' / f'{shard_name}.parquet.partial'
+    prov_path = dataset / 'provenance' / f'{shard_name}.parquet.partial'
+    asset_path = dataset / 'assets' / f'{shard_name}.index.parquet.partial'
+    count_assets = 0
+    tar_input_bytes = 0
+    timings = {}
+    try:
+        with sync_image_index(dataset, manifest) as history, PublicationAssetIndex(staging / 'assets.sqlite') as current:
+            history.begin_read_snapshot()  # Stable snapshot under publisher ownership.
+            stage_start = time.monotonic()
+            with ChargedFile(tar_path) as output:
+                with tarfile.open(fileobj=output, mode='w', format=tarfile.PAX_FORMAT) as archive:
+                    for _, folder, descriptor in unit_segments:
+                        segment = segment_metadata(folder, descriptor)
+                        if not segment.get('tar_file'):
+                            continue
+                        with (folder / segment['tar_file']).open('rb') as source:
+                            for item in segment['asset_index']:
+                                digest = item['sha256']
+                                existing = history.lookup(digest) or current.lookup(digest)
+                                if existing:
+                                    if existing['size_bytes'] != item['size_bytes']:
+                                        raise ValueError('Same SHA has inconsistent asset size')
+                                    continue
+                                source.seek(item['offset_data'])
+                                info = tarfile.TarInfo(item['tar_member'])
+                                info.size = item['size_bytes']; info.mtime = 0; info.mode = 0o600
+                                reader = HashingReader(source, info.size)
+                                # tarfile requests 16 KiB buffers; no complete asset in memory.
+                                archive.addfile(info, reader)
+                                archive.members.clear()
+                                if reader.remaining or reader.digest.hexdigest() != digest:
+                                    raise ValueError('Source asset SHA mismatch')
+                                value = {**item, 'tar_shard': tar_name,
+                                         'offset_data': archive.offset - ((info.size+511)//512)*512}
+                                current.add(digest, value)
+                                count_assets += 1
+                                tar_input_bytes += info.size
+                                checkpoint('tar_asset_written')
+                output.durable()
+            timings['tar_seconds'] = time.monotonic() - stage_start
+            checkpoint('tar_complete')
+            def lookup(asset):
+                value = current.resolve(asset['sha256'], history)
+                if value is None or value['size_bytes'] != asset['size_bytes']:
+                    raise ValueError('Canonical asset reference does not resolve')
+                asset.update({k: value[k] for k in ('tar_shard', 'tar_member', 'sha256', 'size_bytes')})
+                return value
+            ids_digest = hashlib.sha256()
+            def rows():
+                for _, folder, descriptor in unit_segments:
+                    segment = segment_metadata(folder, descriptor)
+                    if not segment.get('documents_file'):
                         continue
-                    handle.seek(item["offset_data"])
-                    members[item["tar_member"]] = handle.read(item["size_bytes"])
-    tar_name = f"{shard_name}.tar"
-    for row in rows:
-        visuals = json.loads(row["visuals_json"])
-        for visual in visuals:
-            if visual.get("asset"):
-                visual["asset"]["tar_shard"] = known_assets.get(visual["asset"]["tar_member"], tar_name)
-        row["visuals_json"] = json.dumps(visuals, ensure_ascii=False, sort_keys=True)
-        for asset in row["assets"]:
-            asset["tar_shard"] = known_assets.get(asset["tar_member"], tar_name)
-    for folder in ("documents", "provenance", "assets"):
-        resource_mkdir(dataset / folder, parents=True, exist_ok=True)
-    write_parquet(dataset / "documents" / f"{shard_name}.parquet", rows, DOCUMENT_SCHEMA)
-    verify_documents(dataset / "documents" / f"{shard_name}.parquet", [row["document_id"] for row in rows])
-    write_parquet(dataset / "provenance" / f"{shard_name}.parquet", provenance_rows, PROVENANCE_SCHEMA)
-    index = []
-    if members:
-        index = write_tar(dataset / "assets" / tar_name, members)
-        verify_tar(dataset / "assets" / tar_name, index)
-        write_parquet(dataset / "assets" / f"{shard_name}.index.parquet", index, ASSET_INDEX_SCHEMA)
-        for item in index:
-            known_assets[item["tar_member"]] = tar_name
-    return {
-        "shard": shard_name,
-        "documents": len(rows),
-        "provenance_rows": len(provenance_rows),
-        "assets": len(index),
-        "units": sorted({unit_id for unit_id, _, _ in unit_segments}),
-        "document_bytes": (dataset / "documents" / f"{shard_name}.parquet").stat().st_size,
-        "tar_bytes": (dataset / "assets" / tar_name).stat().st_size if members else 0,
-    }
+                    for row in parquet_rows(folder / segment['documents_file'], min(batch_size, READ_BATCH_SIZE)):
+                        visuals = json.loads(row['visuals_json'])
+                        for visual in visuals:
+                            if visual.get('asset'):
+                                lookup(visual['asset'])
+                        row['visuals_json'] = json.dumps(visuals, ensure_ascii=False, sort_keys=True)
+                        for asset in row['assets']:
+                            lookup(asset)
+                        ids_digest.update(row['document_id'].encode() + b'\n')
+                        yield row
+            stage_start = time.monotonic()
+            documents = write_parquet(docs_path, rows(), DOCUMENT_SCHEMA, batch_size, batch_bytes)
+            timings['parquet_seconds'] = time.monotonic() - stage_start
+            checkpoint('parquet_complete')
+            def provenance():
+                for _, folder, descriptor in unit_segments:
+                    segment = segment_metadata(folder, descriptor)
+                    yield from parquet_rows(folder / segment['provenance_file'], batch_size)
+            stage_start = time.monotonic()
+            provenance_count = write_parquet(prov_path, provenance(), PROVENANCE_SCHEMA, batch_size)
+            timings['provenance_seconds'] = time.monotonic() - stage_start
+            # Stream the transaction asset index and integrity check from disk.
+            assets = current.records
+            write_parquet(asset_path, assets(), ASSET_INDEX_SCHEMA, batch_size)
+            verify_tar(tar_path, assets())
+            verified_ids = hashlib.sha256()
+            verified_count = 0
+            for batch in pq.ParquetFile(docs_path).iter_batches(batch_size=min(batch_size, READ_BATCH_SIZE), use_threads=False):
+                if not batch.schema.equals(DOCUMENT_SCHEMA, check_metadata=False):
+                    raise ValueError('Published schema mismatch')
+                for column in REQUIRED_COLUMNS:
+                    if batch.column(batch.schema.get_field_index(column)).null_count:
+                        raise ValueError('Published required column is null')
+                for row in batch.to_pylist():
+                    if verified_count < 5:
+                        row_to_document(row)
+                    verified_ids.update(row['document_id'].encode() + b'\n')
+                    verified_count += 1
+            if verified_count != documents or verified_ids.digest() != ids_digest.digest():
+                raise ValueError('Published document integrity mismatch')
+            if pq.ParquetFile(prov_path).metadata.num_rows != provenance_count:
+                raise ValueError('Published provenance integrity mismatch')
+            # Historical references are independently checked before durability.
+            # DISTINCT SHA rows are external-ordered, with bounded cache.
+            for item in current.references():
+                verify_tar(dataset / 'assets' / item['tar_shard'], [item])
+            checkpoint('outputs_verified')
+            for partial in (docs_path, prov_path, asset_path, tar_path):
+                final = partial.with_suffix('')
+                os.replace(partial, final)
+                fsync_directory(final.parent)
+            checkpoint('outputs_renamed')
+        return {'shard': shard_name, 'documents': documents, 'provenance_rows': provenance_count,
+                'assets': count_assets, 'units': sorted({unit for unit, _, _ in unit_segments}),
+                'document_bytes': docs_path.with_suffix('').stat().st_size,
+                'tar_bytes': tar_path.with_suffix('').stat().st_size,
+                'publication_layout': PUBLICATION_LAYOUT, 'row_batch_size': batch_size, 'row_batch_bytes': batch_bytes,
+                'timings': timings, 'tar_input_bytes': tar_input_bytes}
+    finally:
+        cleanup(staging)

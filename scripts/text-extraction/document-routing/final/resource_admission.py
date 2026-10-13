@@ -15,6 +15,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from publication_manifest import load_publication_manifest
 from typing import Any
 
 DEFAULTS = {
@@ -158,6 +159,24 @@ class Admission:
         staging = census([self.root/'units'/unit/'segments' for unit in state['units']])
         for key in processing:
             processing[key] -= staging[key]
+        index_staging = census([self.root / 'q3c-staging'])
+        for pending in (self.root / 'q3c-staging').glob('*/plan-commit.json'):
+            transaction = json.loads(pending.read_text())
+            manifest = self.root / 'plan' / f"generation-{transaction['generation']:04d}.json"
+            if not manifest.exists():
+                partial_units = census([self.root / 'units' / unit for unit in transaction['units']])
+                for key in index_staging:
+                    index_staging[key] += partial_units[key]
+                generation = transaction['generation']
+                for suffix in ('ids', 'hashes', 'rejected.jsonl.gz'):
+                    path = self.root / 'plan' / f'generation-{generation:04d}.{suffix}'
+                    if path.exists():
+                        stat = path.stat()
+                        index_staging['entries'] += 1
+                        index_staging['logical_bytes'] += stat.st_size
+                        index_staging['allocated_bytes'] += stat.st_blocks * 512
+        for key in staging:
+            staging[key] += index_staging[key]
         for path in self._publication_files(state):
             stat = path.stat()
             staging['entries'] += 1
@@ -175,13 +194,15 @@ class Admission:
         files = set(dataset.glob(f'*/{current}.*'))
         files.update(p for p in dataset.glob('*/*') if '.partial' in p.name or p.name.endswith('.tmp'))
         files.update(p for p in dataset.glob('.*') if '.partial' in p.name or p.name.endswith('.tmp'))
+        files.update(p for p in dataset.glob('indexes/*') if p.name.endswith(('-journal', '-wal', '-shm')))
+        files.update(p for p in (self.root / 'plan').glob('*.sqlite-*'))
         return [p for p in files if p.is_file()]
 
     def published(self, count):
         """Called only after the fsynced publication manifest is persisted."""
         with self.locked() as state:
             manifest = self.root / 'dataset' / 'published.json'
-            actual = len(json.loads(manifest.read_text())['shards']) if manifest.exists() else 0
+            actual = len(load_publication_manifest(manifest)['shards']) if manifest.exists() else 0
             if count != actual:
                 raise ValueError('Publication cursor must match durable manifest')
             if state['published_shards'] == count:
@@ -208,7 +229,7 @@ class Admission:
             estimated['allocated_bytes'] += max(item['reserved_bytes'], actual['allocated_bytes']+extra_bytes)-actual['allocated_bytes']
             estimated['entries'] += max(item['reserved_entries'], actual['entries']+extra_entries)-actual['entries']
         if path is not None and doc_path is None:
-            target = staging if 'segments' in path.relative_to(self.root).parts or 'dataset' in path.relative_to(self.root).parts else estimated
+            target = staging if 'segments' in path.relative_to(self.root).parts or 'dataset' in path.relative_to(self.root).parts or 'q3c-staging' in path.relative_to(self.root).parts or path.name.startswith('pdf-exact.sqlite') else estimated
             target['allocated_bytes'] += operation_bytes
             target['entries'] += operation_entries
         tests = {
@@ -373,7 +394,7 @@ class Admission:
         from work_units import read_jsonl
         commit = json.loads((unit.folder / 'commit.json').read_text())
         published_path = self.root / 'dataset' / 'published.json'
-        published = json.loads(published_path.read_text()) if published_path.exists() else {'shards': []}
+        published = load_publication_manifest(published_path)
         keys = {k for shard in published['shards'] for k in shard.get('segments', [])}
         for segment in commit['segments']:
             if f"{unit.unit_id}/{segment['segment']}" not in keys:
@@ -432,14 +453,16 @@ def charged_path(path: Path):
                     if not (root / 'admission.json').exists() or unit not in json.loads((root / 'admission.json').read_text()).get('units',{}):
                         return None  # Permanent plan/journal state is a separate future index milestone.
                 return Admission(root), unit
+    for i in range(len(parts)-1, 0, -1):
+        if parts[i] == 'q3c-staging' or (parts[i] == 'plan' and path.name.startswith('pdf-exact.sqlite')):
+            root = Path(*parts[:i])
+            if (root / 'admission.json').exists():
+                return Admission(root), None
     for i in range(len(parts)-2, 0, -1):
         if parts[i] == 'dataset':
             root = Path(*parts[:i])
             if (root / 'admission.json').exists():
-                state = json.loads((root / 'admission.json').read_text())
-                unit = next(iter(state.get('units',{})), None)
-                if unit:
-                    return Admission(root), unit
+                return Admission(root), None  # Publication ownership is independent of unit retirement.
     return None
 
 
@@ -451,6 +474,10 @@ def artifact(path: Path, logical_bytes: int, entries: int = 1):
     A crashed writer leaves admission intact; the next operation scans actual
     remnants. No volatile counter is trusted across job/process boundaries.
     """
+    held_root = getattr(_local, 'root', None)
+    if held_root is not None and path.absolute().is_relative_to(held_root):
+        yield
+        return
     found = charged_path(path)
     if found is None:
         yield
@@ -460,7 +487,7 @@ def artifact(path: Path, logical_bytes: int, entries: int = 1):
         yield
         return
     with controller.locked() as state:
-        if unit not in state['units']:
+        if unit is not None and unit not in state['units']:
             raise ResourcePaused('unit_not_open', unit=unit)
         limits = state['limits']
         relative = path.absolute().relative_to(controller.root).parts
@@ -583,3 +610,27 @@ def controlled_stage(function):
             controller.pause(unit, error.detail)
             return error.detail
     return run
+
+
+class ChargedFile(io.FileIO):
+    """Write directly to disk, reserving each buffer through Q3B admission."""
+    def __init__(self, path):
+        self.path = Path(path)
+        self.limit = artifact_limit(self.path)
+        mkdir(self.path.parent, parents=True, exist_ok=True)
+        with artifact(self.path, 0):
+            super().__init__(self.path, 'w+b')
+        os.chmod(self.path, 0o600)
+
+    def write(self, data):
+        if not data:
+            return 0
+        end = self.tell() + len(data)
+        if self.limit is not None and end > self.limit:
+            raise ResourcePaused('oversized_artifact', path=str(self.path), bytes=end, limit=self.limit)
+        with artifact(self.path, len(data)):
+            return super().write(data)
+
+    def durable(self):
+        self.flush()
+        os.fsync(self.fileno())

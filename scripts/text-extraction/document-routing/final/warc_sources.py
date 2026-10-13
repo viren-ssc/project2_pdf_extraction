@@ -354,12 +354,9 @@ def discover_into_shard(
     shard.parent.mkdir(parents=True, exist_ok=True)
     finished: set[str] = set()
     if shard.exists():
-        data = shard.read_bytes()
-        if data and not data.endswith(b"\n"):
-            with shard.open("r+b") as handle:
-                handle.truncate(data.rfind(b"\n") + 1)
-        for line in shard.read_text(encoding="utf-8").splitlines():
-            entry = json.loads(line)
+        from work_units import truncate_torn_line, read_jsonl
+        truncate_torn_line(shard)
+        for entry in read_jsonl(shard):
             if entry.get("type") in ("archive_done", "archive_error"):
                 finished.add(entry["archive"])
     counts = {"archives": 0, "skipped": 0, "candidates": 0, "errors": 0}

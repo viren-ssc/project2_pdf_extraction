@@ -20,6 +20,9 @@ appender and needs no shared locking.
 from __future__ import annotations
 
 import gzip
+import hashlib
+import struct
+import io
 import json
 import os
 import socket
@@ -74,6 +77,39 @@ def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
             yield json.loads(line)
 
 
+class DurableGzip(gzip.GzipFile):
+    """Charge actual compressed buffers, including close-time footer writes."""
+    def __init__(self, path):
+        from resource_admission import ChargedFile
+        self.raw_output = ChargedFile(path)
+        super().__init__(fileobj=self.raw_output, filename='', mode='wb', mtime=0)
+
+    def close(self):
+        if self.closed:
+            return
+        try:
+            super().close()
+            self.raw_output.durable()
+        finally:
+            self.raw_output.close()
+
+
+def truncate_torn_line(path: Path) -> None:
+    """Find the last newline by bounded backward blocks, including an all-torn file."""
+    with path.open('r+b') as handle:
+        position = handle.seek(0, os.SEEK_END)
+        while position:
+            start = max(0, position - 65536)
+            handle.seek(start)
+            data = handle.read(position - start)
+            found = data.rfind(b'\n')
+            if found >= 0:
+                handle.truncate(start + found + 1)
+                return
+            position = start
+        handle.truncate(0)
+
+
 def append_jsonl(path: Path, entries: Iterable[dict[str, Any]]) -> None:
     payload = "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries).encode()
     if not payload:
@@ -88,9 +124,7 @@ def append_jsonl(path: Path, entries: Iterable[dict[str, Any]]) -> None:
                 handle.seek(-1, os.SEEK_END)
                 torn = handle.read(1) != b"\n"
             if torn:
-                data = path.read_bytes()
-                with path.open("r+b") as handle:
-                    handle.truncate(data.rfind(b"\n") + 1)
+                truncate_torn_line(path)
         with path.open("ab") as handle:
             handle.write(payload)
             handle.flush()
@@ -303,7 +337,16 @@ def list_units(root: Path) -> list[WorkUnit]:
     folder = root / "units"
     if not folder.is_dir():
         return []
-    return [WorkUnit(root, path.name) for path in sorted(folder.iterdir()) if (path / "plan.jsonl.gz").exists()]
+    def visible(path):
+        if not (path / 'plan.jsonl.gz').exists():
+            return False
+        marker = path / '.q3c-planning.json'
+        if not marker.exists():
+            return True  # historical roots / existing fixture API
+        generation = json.loads(marker.read_text())['generation']
+        manifest = root / 'plan' / f'generation-{generation:04d}.json'
+        return manifest.exists() and path.name in json.loads(manifest.read_text())['units']
+    return [WorkUnit(root, path.name) for path in sorted(folder.iterdir()) if visible(path)]
 
 
 # ---------------------------------------------------------------------------
@@ -321,88 +364,304 @@ def provenance(candidate: dict[str, Any]) -> dict[str, Any]:
     return {key: candidate.get(key) for key in keys} | {"sha256": candidate["sha256"]}
 
 
-def previously_planned(root: Path, generation: int) -> dict[str, str]:
-    """Map document IDs planned by earlier generations to their unit IDs."""
 
-    planned: dict[str, str] = {}
-    for number in range(1, generation):
-        manifest_path = root / "plan" / f"generation-{number:04d}.json"
-        if not manifest_path.exists():
-            continue
-        for unit_id in json.loads(manifest_path.read_text())["units"]:
-            for document in read_jsonl(root / "units" / unit_id / "plan.jsonl.gz"):
-                if not document.get("duplicate_of_unit"):
-                    planned.setdefault(document["document_id"], unit_id)
-    return planned
+PDF_DELTA_HEADER = b'Q3CPDF1\0'
+PDF_DELTA_RECORD = struct.Struct('>32sI')
 
 
-def plan_generation(
-    root: Path,
-    generation: int,
-    shards: list[Path],
-    unit_size: int,
-) -> dict[str, Any]:
-    """Group discovery candidates by exact hash and write immutable units.
+def read_plan_memberships(path: Path):
+    from publication_manifest import iter_top_level_objects
+    with gzip.open(path, 'rt', encoding='utf-8') as handle:
+        yield from iter_top_level_objects(handle, keep={'document_id', 'duplicate_of_unit'})
 
-    Documents first seen in this generation are sorted by ID and chunked into
-    units of ``unit_size``. Hashes already planned by an earlier generation are
-    placed in a duplicates unit so their provenance is kept without new work.
+
+def pdf_delta_records(root: Path, manifest: dict):
+    delta = manifest['pdf_index_delta']
+    path = root / 'plan' / delta['file']
+    if delta.get('record_bytes') != PDF_DELTA_RECORD.size:
+        raise ValueError('Unsupported PDF index delta record size')
+    expected = len(PDF_DELTA_HEADER) + delta['records'] * PDF_DELTA_RECORD.size
+    if path.stat().st_size != expected:
+        raise ValueError('PDF index delta length mismatch')
+    digest = hashlib.sha256()
+    count = 0
+    with path.open('rb') as handle:
+        header = handle.read(len(PDF_DELTA_HEADER))
+        if header != PDF_DELTA_HEADER:
+            raise ValueError('Unsupported PDF index delta format')
+        digest.update(header)
+        while record := handle.read(PDF_DELTA_RECORD.size):
+            if len(record) != PDF_DELTA_RECORD.size:
+                raise ValueError('Torn PDF index delta')
+            digest.update(record)
+            sha, unit_number = PDF_DELTA_RECORD.unpack(record)
+            unit = f"g{manifest['generation']:04d}-u{unit_number:05d}"
+            if unit_number >= len(manifest['units']) or manifest['units'][unit_number] != unit:
+                raise ValueError('PDF index delta unit locator mismatch')
+            count += 1
+            yield sha, {'unit': f"g{manifest['generation']:04d}-u{unit_number:05d}", 'status': 'planned'}
+    if count != manifest['new_documents'] or digest.hexdigest() != delta['sha256']:
+        raise ValueError('PDF index delta checksum/count mismatch')
+
+def sync_pdf_index(root: Path, generation: int):
+    """Import only durable earlier manifests; journals remain status authority.
+
+    First-planned unit membership is NOT proof of successful processing. Keeping
+    the unit locator preserves retry/reopen on the original production unit.
     """
+    from exact_hash_index import ExactHashIndex
+    index = ExactHashIndex(root / "plan" / "pdf-exact.sqlite")
+    try:
+        for number in range(1, generation):
+            path = root / "plan" / f"generation-{number:04d}.json"
+            if not path.exists():
+                continue
+            name = f"generation-{number:04d}"
+            if index.complete(name):
+                continue
+            manifest = json.loads(path.read_text())
+            def records():
+                count = 0
+                for unit_id in manifest["units"]:
+                    for document in read_plan_memberships(root / "units" / unit_id / "plan.jsonl.gz"):
+                        if not document.get("duplicate_of_unit"):
+                            count += 1
+                            yield document["document_id"], {"unit": unit_id, "status": "planned"}
+                if count != manifest.get('new_documents', count):
+                    raise ValueError('Historical plan document count mismatch')
+            stream = pdf_delta_records(root, manifest) if manifest.get('pdf_index_delta') else records()
+            index.merge_generation_delta(name, stream)
+        index.pdf_before_generation = generation
+        return index
+    except BaseException:
+        index.close()
+        raise
 
-    manifest_path = root / "plan" / f"generation-{generation:04d}.json"
+
+def pdf_status(root: Path, membership: dict, digest: str) -> dict:
+    """Resolve mutable processing state without a corpus-wide status snapshot."""
+    unit = WorkUnit(root, membership['unit'])
+    entry = unit.states().get(digest, {'state': 'pending'})
+    state = entry['state']
+    category = ('committed' if state == 'complete' else
+                'duplicate/reference' if state == 'duplicate' else
+                'terminal invalid' if state == 'invalid_input' else
+                'retryable/reopenable' if state in RETRYABLE_STATES | {'extraction_failure', 'validation_failure'} else
+                'planned')
+    return {**membership, 'status': category, 'state': state, 'unit_committed': unit.is_committed()}
+
+
+def previously_planned(root: Path, generation: int):
+    """Return a closeable bounded index, rather than a historical Python map."""
+    return sync_pdf_index(root, generation)
+
+
+def plan_generation(root: Path, generation: int, shards: list[Path], unit_size: int, checkpoint=lambda stage: None) -> dict[str, Any]:
+    from exact_hash_index import dataset_lock
+    if unit_size <= 0:
+        raise ValueError('unit_size must be positive')
+    with dataset_lock(root / 'plan'):
+        for staging in (root / 'q3c-staging').glob('plan-*'):
+            suffix = staging.name.removeprefix('plan-')
+            if not suffix.isdigit():
+                continue
+            number = int(suffix)
+            if (root / 'plan' / f'generation-{number:04d}.json').exists():
+                discard_incomplete_plan(root, staging)
+        return _plan_generation(root, generation, shards, unit_size, checkpoint)
+
+
+
+def discard_incomplete_plan(root: Path, staging: Path) -> None:
+    """Remove only marker-owned units from a manifest-less interrupted commit."""
+    from resource_admission import cleanup
+    pending = staging / 'plan-commit.json'
+    if pending.exists():
+        transaction = json.loads(pending.read_text())
+        generation = transaction['generation']
+        if not (root / 'plan' / f'generation-{generation:04d}.json').exists():
+            for unit_id in transaction['units']:
+                folder = root / 'units' / unit_id
+                marker = folder / '.q3c-planning.json'
+                if marker.exists() and json.loads(marker.read_text()).get('generation') == generation:
+                    cleanup(folder)
+            with mutation(staging):
+                for suffix in ('ids', 'hashes', 'rejected.jsonl.gz'):
+                    (root / 'plan' / f'generation-{generation:04d}.{suffix}').unlink(missing_ok=True)
+                fsync_directory(root / 'plan')
+    cleanup(staging)
+
+def _plan_generation(root, generation, shards, unit_size, checkpoint):
+    """Disk ordered provenance, streamed immutable units, bounded SQLite cache.
+
+    Binary digest order matches historical hex ordering. New units precede
+    duplicate units, and source_key ordering / last-occurrence wins are unchanged.
+    Partial plans without a manifest are overwritten on restart. Only manifests
+    authorize historical index imports, so a crash cannot invent membership.
+    """
+    import sqlite3
+    from resource_admission import Admission, ChargedFile
+    with Admission(root).locked():
+        pass
+    from exact_hash_index import BATCH
+    from resource_admission import cleanup
+    manifest_path = root / 'plan' / f'generation-{generation:04d}.json'
     if manifest_path.exists():
-        return json.loads(manifest_path.read_text())
-    for path in sorted((root / "plan").glob("generation-*.json")):
-        used = set(json.loads(path.read_text())["shards"]) & {str(shard) for shard in shards}
+        # Finish any interrupted import before returning the durable plan.
+        with sync_pdf_index(root, generation + 1):
+            pass
+        manifest = json.loads(manifest_path.read_text())
+        for unit_id in manifest['units']:
+            marker = root / 'units' / unit_id / '.q3c-planning.json'
+            marker.unlink(missing_ok=True)
+        return manifest
+    shard_names = {str(shard) for shard in shards}
+    for path in sorted((root / 'plan').glob('generation-*.json')):
+        used = set(json.loads(path.read_text())['shards']) & shard_names
         if used:
-            raise ValueError(f"Shards already planned by {path.name}: {sorted(used)}")
-    sources: dict[str, dict[tuple, dict[str, Any]]] = {}
-    rejected: list[dict[str, Any]] = []
-    for shard in shards:
-        for entry in read_jsonl(shard):
-            if entry.get("type") != "candidate":
-                continue
-            if entry["kind"] == "invalid":
-                rejected.append(entry)
-                continue
-            sources.setdefault(entry["sha256"], {})[source_key(entry)] = provenance(entry)
-    earlier = previously_planned(root, generation)
-    new_ids = sorted(document_id for document_id in sources if document_id not in earlier)
-    duplicate_ids = sorted(document_id for document_id in sources if document_id in earlier)
-
-    def entry(document_id: str) -> dict[str, Any]:
-        found = sorted(sources[document_id].values(), key=source_key)
-        record = {"schema": PLAN_SCHEMA, "document_id": document_id, "sources": found}
-        if document_id in earlier:
-            record["duplicate_of_unit"] = earlier[document_id]
-        return record
-
-    units = []
-    chunks = [new_ids[start:start + unit_size] for start in range(0, len(new_ids), unit_size)]
-    if duplicate_ids:
-        chunks.extend(duplicate_ids[start:start + unit_size] for start in range(0, len(duplicate_ids), unit_size))
-    for index, chunk in enumerate(chunks):
-        unit_id = f"g{generation:04d}-u{index:05d}"
-        payload = "".join(json.dumps(entry(document_id), ensure_ascii=False) + "\n" for document_id in chunk)
-        write_atomic(root / "units" / unit_id / "plan.jsonl.gz", gzip.compress(payload.encode("utf-8"), mtime=0))
-        units.append(unit_id)
-    write_atomic(root / "plan" / f"generation-{generation:04d}.ids", "".join(f"{i}\n" for i in new_ids).encode())
-    if rejected:
-        write_atomic(
-            root / "plan" / f"generation-{generation:04d}.rejected.jsonl.gz",
-            gzip.compress("".join(json.dumps(item) + "\n" for item in rejected).encode(), mtime=0),
-        )
-    manifest = {
-        "generation": generation,
-        "shards": [str(shard) for shard in shards],
-        "unit_size": unit_size,
-        "units": units,
-        "source_occurrences": sum(len(found) for found in sources.values()),
-        "unique_documents": len(sources),
-        "new_documents": len(new_ids),
-        "duplicates_of_earlier_generations": len(duplicate_ids),
-        "rejected_candidates": len(rejected),
-        "planned_epoch": int(time.time()),
-    }
-    write_json(manifest_path, manifest)
-    return manifest
+            raise ValueError(f'Shards already planned by {path.name}: {sorted(used)}')
+    staging = root / 'q3c-staging' / f'plan-{generation:04d}'
+    if staging.exists():
+        discard_incomplete_plan(root, staging)
+    mkdir(staging, parents=True, exist_ok=True)
+    dbpath = staging / 'sources.sqlite'
+    with artifact(dbpath, 65536):
+        db = sqlite3.connect(dbpath)
+        db.execute('PRAGMA journal_mode=OFF')
+        db.execute('PRAGMA synchronous=OFF')
+        # Rebuild-only staging: a restart discards it before reading any records.
+        # Durable unit files and manifests still require fsync.
+        db.execute('PRAGMA cache_size=-8192')
+        db.execute('PRAGMA temp_store=FILE')
+        db.execute('PRAGMA mmap_size=0')
+        db.execute('CREATE TABLE sources(digest BLOB, archive TEXT, offset INTEGER, member TEXT, value TEXT, '
+                   'PRIMARY KEY(digest,archive,offset,member)) WITHOUT ROWID')
+    rejected = 0
+    reject_path = staging / 'rejected.jsonl.gz'
+    try:
+        with DurableGzip(reject_path) as rejects:
+            batch = []
+            batch_bytes = 0
+            def flush():
+                nonlocal batch_bytes
+                if batch:
+                    with artifact(dbpath, max(65536, sum(2 * len(r[4].encode()) + 32768 for r in batch))):
+                        db.executemany('INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?)', batch)
+                        db.commit()
+                    batch.clear()
+                    batch_bytes = 0
+            for shard in shards:
+                for entry in read_jsonl(shard):
+                    if entry.get('type') != 'candidate':
+                        continue
+                    if entry['kind'] == 'invalid':
+                        data = (json.dumps(entry) + '\n').encode()
+                        rejects.write(data)
+                        rejected += 1
+                        continue
+                    archive, offset, member = source_key(entry)
+                    batch.append((bytes.fromhex(entry['sha256']), archive, offset, member,
+                                  json.dumps(provenance(entry), ensure_ascii=False)))
+                    batch_bytes += len(batch[-1][4].encode('utf-8'))
+                    if len(batch) == BATCH or batch_bytes >= 4 * 1024 * 1024:
+                        flush()
+            flush()
+        with sync_pdf_index(root, generation) as history:
+            history.prepare_candidates(db)
+            units = []
+            counts = [0, 0]
+            ids_path = root / 'plan' / f'generation-{generation:04d}.ids'
+            ids_tmp = staging / 'new.ids'
+            delta_tmp = staging / 'new.hashes'
+            delta_name = f'generation-{generation:04d}.hashes'
+            delta_digest = hashlib.sha256(PDF_DELTA_HEADER)
+            with io.BufferedWriter(ChargedFile(delta_tmp), buffer_size=65536) as delta, io.BufferedWriter(ChargedFile(ids_tmp), buffer_size=65536) as ids:
+                delta.write(PDF_DELTA_HEADER)
+                for duplicate in (False, True):
+                    output = None
+                    temporary = None
+                    final = None
+                    in_unit = 0
+                    try:
+                        for digest, locator in history.candidate_hashes(db, duplicate=duplicate):
+                            if in_unit == 0:
+                                unit_id = f'g{generation:04d}-u{len(units):05d}'
+                                units.append(unit_id)
+                                temporary = staging / f'{unit_id}.jsonl.gz'
+                                output = DurableGzip(temporary)
+                            def emit(data):
+                                output.write(data)
+                            doc = digest.hex()
+                            emit(('{' + '"schema":' + json.dumps(PLAN_SCHEMA) + ',"document_id":' + json.dumps(doc)
+                                  + ',"sources":[').encode())
+                            first = True
+                            for (value,) in db.execute('SELECT value FROM sources WHERE digest=? ORDER BY archive,offset,member', (digest,)):
+                                emit((('' if first else ',') + value).encode())
+                                first = False
+                            tail = ']'
+                            if duplicate:
+                                tail += ',"duplicate_of_unit":' + json.dumps(json.loads(locator)['unit'])
+                            emit((tail + '}\n').encode())
+                            if not duplicate:
+                                ids.write((doc + '\n').encode())
+                                record = PDF_DELTA_RECORD.pack(digest, len(units) - 1)
+                                delta.write(record)
+                                delta_digest.update(record)
+                            counts[int(duplicate)] += 1
+                            in_unit += 1
+                            if in_unit == unit_size:
+                                output.close(); output = None
+                                with temporary.open('rb') as handle:
+                                    os.fsync(handle.fileno())
+                                in_unit = 0
+                        if output:
+                            output.close(); output = None
+                            with temporary.open('rb') as handle:
+                                os.fsync(handle.fileno())
+                    finally:
+                        if output:
+                            output.close()
+                ids.flush(); os.fsync(ids.fileno())
+                delta.flush(); os.fsync(delta.fileno())
+            checkpoint('pdf_delta_written')
+            manifest = {'generation': generation, 'shards': [str(shard) for shard in shards],
+                        'unit_size': unit_size, 'units': units,
+                        'source_occurrences': db.execute('SELECT count(*) FROM sources').fetchone()[0],
+                        'unique_documents': sum(counts), 'new_documents': counts[0],
+                        'duplicates_of_earlier_generations': counts[1], 'rejected_candidates': rejected,
+                        'planned_epoch': int(time.time()), 'index_layout': 'exact-hash-index-1',
+                        'pdf_index_delta': {'file': delta_name, 'records': counts[0],
+                                            'record_bytes': PDF_DELTA_RECORD.size, 'sha256': delta_digest.hexdigest()}}
+            # Keep every generated plan in charged staging until commit. The
+            # durable intent also lets admission count any units renamed before
+            # a process dies; partial membership is never worker-visible.
+            write_json(staging / 'plan-commit.json', manifest)
+            checkpoint('plans_verified')
+            with artifact(staging / 'commit-reservation', 0, entries=2 * len(units) + 3):
+                for unit_id in units:
+                    final = root / 'units' / unit_id / 'plan.jsonl.gz'
+                    mkdir(final.parent, parents=True, exist_ok=True)
+                    write_json(final.parent / '.q3c-planning.json', {'generation': generation})
+                    os.replace(staging / f'{unit_id}.jsonl.gz', final)
+                    fsync_directory(final.parent)
+                    checkpoint('unit_plan_renamed')
+                os.replace(delta_tmp, root / 'plan' / delta_name)
+                os.replace(ids_tmp, ids_path)
+                fsync_directory(ids_path.parent)
+                if rejected:
+                    os.replace(reject_path, root / 'plan' / f'generation-{generation:04d}.rejected.jsonl.gz')
+                    fsync_directory(root / 'plan')
+                write_json(manifest_path, manifest)
+                checkpoint('plan_manifest_advanced')
+            for unit_id in units:
+                marker = root / 'units' / unit_id / '.q3c-planning.json'
+                marker.unlink(missing_ok=True)
+                fsync_directory(marker.parent)
+            db.commit()
+        with sync_pdf_index(root, generation + 1):
+            pass
+        checkpoint('pdf_index_advanced')
+        return manifest
+    finally:
+        db.close()
+        discard_incomplete_plan(root, staging)

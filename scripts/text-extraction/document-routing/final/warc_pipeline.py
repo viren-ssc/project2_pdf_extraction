@@ -12,6 +12,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from publication_manifest import load_publication_manifest
 
 from resource_admission import Admission, AdmissionBlocked, ResourcePaused, cleanup, fsync_directory, mutation
 from work_units import (RETRYABLE_STATES, TERMINAL_STATES, LEASE_SECONDS, UnitLease, default_owner, LeaseHeld, WorkUnit, append_jsonl, list_units,
@@ -43,10 +44,15 @@ def command_discover(args: argparse.Namespace) -> None:
     started = time.time()
     if args.plain_files:
         shard.parent.mkdir(parents=True, exist_ok=True)
-        lines = [json.dumps({"type": "candidate", **candidate}) for candidate in directory_candidates(args.input)]
-        lines.append(json.dumps({"type": "archive_done", "archive": str(args.input), "candidates": len(lines)}))
-        shard.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        counts = {"candidates": len(lines) - 1}
+        count = 0
+        with shard.open("w", encoding="utf-8") as output:
+            for candidate in directory_candidates(args.input):
+                output.write(json.dumps({"type": "candidate", **candidate}) + "\n")
+                count += 1
+            output.write(json.dumps({"type": "archive_done", "archive": str(args.input), "candidates": count}) + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+        counts = {"candidates": count}
     else:
         archives = list_archives(args.input)
         if args.limit:
@@ -137,7 +143,8 @@ def command_commit(args: argparse.Namespace) -> None:
 
 def command_publish(args: argparse.Namespace) -> None:
     root = checked_root(args.root)
-    with UnitLease(root / 'publish.lease.json', default_owner(), LEASE_SECONDS):
+    from exact_hash_index import dataset_lock
+    with dataset_lock(root / 'dataset'):
         _command_publish(args)
     for unit in list_units(root):
         if unit.is_committed():
@@ -155,18 +162,38 @@ def _command_publish(args: argparse.Namespace) -> None:
     manifests (``seg-NNNNN.json``) are kept so segment numbers stay unique.
     """
 
-    from dataset_output import publish_shard
+    from dataset_output import publish_shard, sync_image_index
+    from functools import partial
+    publish_shard = partial(publish_shard, batch_size=getattr(args, 'row_batch_size', 128),
+                            batch_bytes=getattr(args, 'row_batch_bytes', 32 * 1024 * 1024))
 
     root = checked_root(args.root)
     dataset = root / "dataset"
     manifest_path = dataset / "published.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"shards": [], "assets": {}}
+    manifest = load_publication_manifest(manifest_path)
     Admission(root).published(len(manifest['shards']))
-    # The publisher lease excludes other publishers; interrupted writer temps
-    # cannot be referenced by the durable manifest and may be safely retried.
+    # Ownership excludes other writers. Manifest-sealed shards are permanent;
+    # abandoned private indexes and outputs are discarded before new allocation.
+    current_shard = f"part-{len(manifest['shards']):05d}"
+    orphan_outputs = {
+        dataset / 'documents' / f'{current_shard}.parquet',
+        dataset / 'provenance' / f'{current_shard}.parquet',
+        dataset / 'assets' / f'{current_shard}.tar',
+        dataset / 'assets' / f'{current_shard}.index.parquet',
+    }
     for temporary in [*dataset.glob('*/*'), *dataset.glob('.*')]:
-        if temporary.is_file() and ('.partial' in temporary.name or temporary.name.endswith('.tmp')):
-            temporary.unlink()
+        if temporary.is_file() and (temporary in orphan_outputs or '.partial' in temporary.name
+                                    or temporary.name.endswith('.tmp')):
+            with mutation(temporary):
+                temporary.unlink()
+                fsync_directory(temporary.parent)
+    for staging in (root / 'q3c-staging').glob(f'publish-{dataset.name}-*'):
+        cleanup(staging)
+    with sync_image_index(dataset, manifest):
+        pass
+    manifest.pop('assets', None)
+    manifest['publication_layout'] = 'publication-layout-2'
+    manifest['image_index'] = 'exact-hash-index-1'
     for shard in manifest["shards"]:
         if "segments" not in shard:  # shards published before per-segment tracking
             shard["segments"] = [f"{unit_id}/{segment['segment']}" for unit_id in shard["units"]
@@ -184,7 +211,10 @@ def _command_publish(args: argparse.Namespace) -> None:
             if f"{unit.unit_id}/{segment['segment']}" in published:
                 _delete_segment_data(segments, segment)
                 continue
-            pending.append((unit.unit_id, segments, segment))
+            # Keep only bounded segment locators in the shard queue. Full
+            # asset metadata is loaded one source segment at a time.
+            pending.append((unit.unit_id, segments, {'segment': segment['segment'],
+                            'manifest_file': f"{segment['segment']}.json"}))
             pending_documents += len(segment["document_ids"])
         if pending_documents >= args.target_documents:
             _publish(dataset, manifest, manifest_path, pending, publish_shard)
@@ -200,6 +230,8 @@ def _first_commit(folder: Path) -> dict:
 
 
 def _delete_segment_data(folder: Path, segment: dict) -> None:
+    from dataset_output import segment_metadata
+    segment = segment_metadata(folder, segment)
     with mutation(folder):
         for key in ("documents_file", "provenance_file", "tar_file"):
             if segment.get(key):
@@ -212,10 +244,15 @@ def _delete_segment_data(folder: Path, segment: dict) -> None:
 
 def _publish(dataset: Path, manifest: dict, manifest_path: Path, pending: list, publish_shard) -> None:
     name = f"part-{len(manifest['shards']):05d}"
-    shard = publish_shard(dataset, name, pending, manifest["assets"])
+    shard = publish_shard(dataset, name, pending)
     shard["segments"] = [f"{unit_id}/{segment['segment']}" for unit_id, _, segment in pending]
     manifest["shards"].append(shard)
     write_json(manifest_path, manifest)
+    # Manifest is the visibility boundary. Crash during index import is
+    # completed from durable per-shard indexes before the next publication.
+    from dataset_output import sync_image_index
+    with sync_image_index(dataset, manifest):
+        pass
     Admission(dataset.parent).published(len(manifest["shards"]))
     for _, folder, segment in pending:
         _delete_segment_data(folder, segment)
@@ -330,6 +367,8 @@ def build_parser() -> argparse.ArgumentParser:
     commit.add_argument("--unit", nargs="*")
     commit.add_argument("--segment-size", type=int, default=100)
     publish = sub.add_parser("publish", help="Compact committed units into dataset shards")
+    publish.add_argument("--row-batch-bytes", type=int, default=32 * 1024 * 1024)
+    publish.add_argument("--row-batch-size", type=int, default=128)
     publish.add_argument("--target-documents", type=int, default=25000)
     publish.add_argument("--flush", action="store_true", help="Also publish a final partial shard")
     retry = sub.add_parser("retry", help="Re-queue failed documents of uncommitted units")
