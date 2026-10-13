@@ -12,7 +12,7 @@
 #SBATCH --no-requeue
 #SBATCH --comment="image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04"
 
-# One array task owns one work unit (UNITS_FILE line = task index + 1):
+# One array task selects one bookkeeping work unit (UNITS_FILE line = task index + 1):
 # CPU extraction, then commit of every document whose model results are ready.
 # Rerunning the same array is safe and continues unfinished work.
 
@@ -31,11 +31,21 @@ unit="$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$UNITS_FILE")"
 source "$HOME/shared_cache_env.sh"
 export PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1
 export TMPDIR="${SLURM_TMPDIR:-/tmp}"
+capacity_blocked=0
 for stage in $STAGES
 do
     case "$stage" in
-        cpu) "$RAG_PYTHON" "$CLI" --root "$S1_ROOT" cpu --unit "$unit" --workers "${EXTRACT_WORKERS:-4}" ;;
+        cpu)
+            if "$RAG_PYTHON" "$CLI" --root "$S1_ROOT" cpu --unit "$unit" --workers "${EXTRACT_WORKERS:-4}" --capacity-wait "${CAPACITY_WAIT_SECONDS:-5}"; then
+                :
+            else
+                stage_status=$?
+                [[ "$stage_status" == 3 ]] || exit "$stage_status"
+                capacity_blocked=3
+            fi
+            ;;
         commit) "$RAG_PYTHON" "$CLI" --root "$S1_ROOT" commit --unit "$unit" ;;
         *) echo "Unknown stage $stage" >&2; exit 2 ;;
     esac
 done
+exit "$capacity_blocked"

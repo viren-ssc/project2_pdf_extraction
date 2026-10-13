@@ -691,27 +691,14 @@ def process_task(
 
 
 def write_result(task: dict[str, Any], result: dict[str, Any]) -> None:
-    """Write a compact result shard inside the validated run folder."""
-
+    from common import write_text_secure
     output_folder = Path(task["output_folder"])
-    output_folder.mkdir(parents=True, exist_ok=True)
-    temporary = output_folder / ".result.json.tmp"
-    temporary.write_text(
-        json.dumps(result, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(output_folder / "result.json")
-    (output_folder / "raw.html").write_text(
-        str(result.get("raw_html") or ""), encoding="utf-8"
-    )
-    (output_folder / "page.md").write_text(
-        str(result.get("parsed_markdown") or ""), encoding="utf-8"
-    )
-    (output_folder / "layout_blocks.json").write_text(
-        json.dumps(result.get("layout_blocks") or [], ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    (output_folder / "equations.json").write_text(
-        json.dumps(result.get("equations") or [], ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    outputs = {
+        "result.json": json.dumps(result, ensure_ascii=False, indent=2) + "\n",
+        "raw.html": str(result.get("raw_html") or ""),
+        "page.md": str(result.get("parsed_markdown") or ""),
+        "layout_blocks.json": json.dumps(result.get("layout_blocks") or [], ensure_ascii=False, indent=2) + "\n",
+        "equations.json": json.dumps(result.get("equations") or [], ensure_ascii=False, indent=2) + "\n",
+    }
+    for name, text in outputs.items():
+        write_text_secure(output_folder / name, text)

@@ -21,6 +21,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from resource_admission import mkdir as resource_mkdir
 from common import CHART_CLASSES, MAP_CLASSES, PHOTOGRAPH_CLASSES
 
 ROW_SCHEMA_VERSION = "s1-canonical-row-1.2"
@@ -202,38 +203,34 @@ def row_to_document(row: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _fsync_file(path: Path) -> None:
-    with path.open("rb") as handle:
-        os.fsync(handle.fileno())
-
-
 def write_parquet(path: Path, rows: list[dict[str, Any]], schema: pa.Schema) -> None:
-    temporary = path.with_name(f".{path.name}.partial")
-    pq.write_table(pa.Table.from_pylist(rows, schema=schema), temporary, compression="zstd")
-    _fsync_file(temporary)
-    os.replace(temporary, path)
+    from common import write_bytes_secure
+    from resource_admission import BoundedBuffer
+    with BoundedBuffer(path) as output:
+        pq.write_table(pa.Table.from_pylist(rows, schema=schema), output, compression="zstd")
+        write_bytes_secure(path, output.getvalue())
 
 
 def write_tar(path: Path, members: dict[str, bytes]) -> list[dict[str, Any]]:
-    """Write members in sorted order; return the index of data offsets."""
-
-    temporary = path.with_name(f".{path.name}.partial")
-    with tarfile.open(temporary, "w", format=tarfile.PAX_FORMAT) as archive:
-        for name in sorted(members):
-            data = members[name]
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            info.mtime = 0
-            info.mode = 0o600
-            archive.addfile(info, io.BytesIO(data))
-    index = []
-    with tarfile.open(temporary, "r") as archive:
-        for info in archive.getmembers():
-            index.append({"sha256": Path(info.name).stem, "tar_member": info.name,
-                          "offset_data": info.offset_data, "size_bytes": info.size})
-    _fsync_file(temporary)
-    os.replace(temporary, path)
-    return index
+    from common import write_bytes_secure
+    from resource_admission import BoundedBuffer
+    with BoundedBuffer(path) as output:
+        with tarfile.open(fileobj=output, mode="w", format=tarfile.PAX_FORMAT) as archive:
+            for name in sorted(members):
+                data = members[name]
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mtime = 0
+                info.mode = 0o600
+                archive.addfile(info, io.BytesIO(data))
+        data = output.getvalue()
+        index = []
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r") as archive:
+            for info in archive.getmembers():
+                index.append({"sha256": Path(info.name).stem, "tar_member": info.name,
+                              "offset_data": info.offset_data, "size_bytes": info.size})
+        write_bytes_secure(path, data)
+        return index
 
 
 def verify_documents(path: Path, expected_ids: list[str]) -> None:
@@ -277,7 +274,7 @@ def write_segment(folder: Path, name: str, rows: list[dict[str, Any]], members: 
                   provenance_rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Write, reopen and verify one segment; return its manifest."""
 
-    folder.mkdir(parents=True, exist_ok=True)
+    resource_mkdir(folder, parents=True, exist_ok=True)
     documents = folder / f"{name}.parquet"
     provenance = folder / f"{name}.provenance.parquet"
     tar_path = folder / f"{name}.tar"
@@ -339,7 +336,7 @@ def publish_shard(dataset: Path, shard_name: str, unit_segments: list[tuple[str,
         for asset in row["assets"]:
             asset["tar_shard"] = known_assets.get(asset["tar_member"], tar_name)
     for folder in ("documents", "provenance", "assets"):
-        (dataset / folder).mkdir(parents=True, exist_ok=True)
+        resource_mkdir(dataset / folder, parents=True, exist_ok=True)
     write_parquet(dataset / "documents" / f"{shard_name}.parquet", rows, DOCUMENT_SCHEMA)
     verify_documents(dataset / "documents" / f"{shard_name}.parquet", [row["document_id"] for row in rows])
     write_parquet(dataset / "provenance" / f"{shard_name}.parquet", provenance_rows, PROVENANCE_SCHEMA)

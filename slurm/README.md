@@ -39,3 +39,14 @@ and never re-extracted.
 
 The source archives under `/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_*` are
 read-only inputs. Never place a root inside them; the CLI refuses to.
+
+Persistent [active-work admission](../docs/active-work-admission.md) applies to all
+CLI stages. A Slurm array concurrency limit does not retire persistent resources.
+Commissioning defaults permit 100 active document reservations across units,
+with separately capped staging and a global entry/allocated-byte envelope.
+`CAPACITY_WAIT_SECONDS` defaults to 5 (maximum 60); blocked CPU returns 3, but the
+unit wrapper still runs a requested commit pass before returning that status.
+Rerun selected arrays/CLI passes when downstream releases slots; no idle service
+or automatic resubmission loop is added. A slow unit can retain unpublished staging,
+so `publish --flush` may still be needed for small commissioning runs. See
+[rolling admission](../docs/active-work-admission.md) for scope and recovery.

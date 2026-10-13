@@ -17,20 +17,24 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 from typing import Any
+
+from resource_admission import (Admission, AdmissionBlocked, ResourcePaused, artifact, artifact_limit, cleanup,
+                                controlled_stage, fsync_directory, mutation, mkdir as resource_mkdir)
 
 from work_units import (
     DEFAULT_MAX_ATTEMPTS,
     LEASE_SECONDS,
     UnitLease,
+    LeaseHeld,
     WorkUnit,
     append_jsonl,
     default_owner,
@@ -65,15 +69,19 @@ def document_stage(entry: dict[str, Any] | None) -> str:
 
 def _materialize_and_inspect(unit: WorkUnit, document: dict[str, Any], protected: list[Path]) -> None:
     from inspection import run_inspection
-    from warc_sources import ensure_outside, materialize, materialize_file
+    from warc_sources import SourceLimits, ensure_outside, materialize, materialize_file
 
     folder = unit.scratch / document["document_id"]
     ensure_outside(folder, protected)
-    shutil.rmtree(folder, ignore_errors=True)
-    folder.mkdir(mode=0o700, parents=True)
+    cleanup(folder)
+    resource_mkdir(folder, mode=0o700, parents=True)
     source = document["sources"][0]
     is_archive = source["archive"].endswith((".warc.gz", ".warc", ".arc.gz", ".arc"))
-    (materialize if is_archive else materialize_file)(source, folder / "source.pdf")
+    limit = min(SourceLimits().max_payload_bytes, artifact_limit(folder / "source.pdf"))
+    if int(source.get('size_bytes') or 0) > limit:
+        raise ResourcePaused('oversized_document', document=document['document_id'], source_bytes=source['size_bytes'], limit=limit)
+    with artifact(folder / 'source.pdf', limit * (2 if source.get('zip_member') else 1), entries=3):
+        (materialize if is_archive else materialize_file)(source, folder / "source.pdf", SourceLimits(max_payload_bytes=limit))
     run_inspection(folder / "source.pdf", folder, unit.scratch)
 
 
@@ -93,48 +101,51 @@ DOCLING_SECONDS_PER_PAGE = 60
 
 
 def _extract(unit: WorkUnit, document_ids: list[str], workers: int,
-             on_result: Any) -> None:
-    """Run Docling extraction in persistent docling-env worker processes.
-
-    Each result is handed to ``on_result`` as soon as it arrives. A worker
-    that dies is replaced; the document it was processing is marked a
-    resource failure and the remaining documents continue.
-    """
-
+             on_result: Any, prepare: Any = None) -> None:
+    """Persistent JIT workers: claim/materialize only when a worker is available."""
+    if workers < 1:
+        raise ValueError('workers must be positive')
+    queue = iter(document_ids)
     lock = threading.Lock()
-    partitions = [document_ids[index::workers] for index in range(workers)]
 
-    def deliver(result: dict[str, Any]) -> None:
-        with lock:
-            on_result(result)
+    def drive():
+        process = None
+        try:
+            while True:
+                with lock:
+                    document_id = next(queue, None)
+                if document_id is None:
+                    break
+                with ExitStack() as ownership:
+                    if prepare is not None and not prepare(document_id, ownership):
+                        continue
+                    if process is None or process.poll() is not None:
+                        process = subprocess.Popen(
+                            [DOCLING_PYTHON, str(Path(__file__).resolve()), 'extract-worker', '--scratch', str(unit.scratch)],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                            env={**os.environ, 'PYTHONDONTWRITEBYTECODE':'1'})
+                    assert process.stdin and process.stdout
+                    process.stdin.write(document_id+'\n'); process.stdin.flush()
+                    result = None
+                    for line in process.stdout:
+                        if line.startswith(RESULT_PREFIX):
+                            result = json.loads(line[len(RESULT_PREFIX):]); break
+                    if result is None:
+                        code = process.wait()
+                        result = {'doc':document_id,'ok':False,'state':'resource_failure',
+                                  'error':f'extraction worker exited with {code}'}
+                    with lock:
+                        on_result(result)
+        finally:
+            if process is not None:
+                if process.stdin and not process.stdin.closed:
+                    process.stdin.close()
+                if process.stdout:
+                    process.stdout.close()
+                process.wait()
 
-    def drive(partition: list[str]) -> None:
-        remaining = list(partition)
-        while remaining:
-            process = subprocess.Popen(
-                [DOCLING_PYTHON, str(Path(__file__).resolve()), "extract-worker", "--scratch", str(unit.scratch)],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-            )
-            assert process.stdin and process.stdout
-            process.stdin.write("".join(f"{document_id}\n" for document_id in remaining))
-            process.stdin.close()
-            for line in process.stdout:
-                if not line.startswith(RESULT_PREFIX):
-                    continue
-                result = json.loads(line[len(RESULT_PREFIX):])
-                remaining.remove(result["doc"])
-                deliver(result)
-            code = process.wait()
-            if remaining:
-                deliver({"doc": remaining.pop(0), "ok": False, "state": "resource_failure",
-                         "error": f"extraction worker exited with {code}"})
-
-    threads = [threading.Thread(target=drive, args=(partition,)) for partition in partitions if partition]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        list(executor.map(lambda _:drive(), range(min(workers,len(document_ids)))))
 
 
 def extract_worker(scratch: Path) -> None:
@@ -168,6 +179,8 @@ def extract_worker(scratch: Path) -> None:
             )
             run_form_processing(output_folder=folder)
             result = {"doc": document_id, "ok": True}
+        except ResourcePaused as error:
+            result = {"doc": document_id, "ok": False, "state": "resource_paused", "detail": error.detail}
         except MemoryError as error:
             result = {"doc": document_id, "ok": False, "state": "resource_failure", "error": repr(error)}
         except Exception as error:
@@ -195,52 +208,98 @@ def append_model_tasks(unit: WorkUnit, document_ids: list[str]) -> dict[str, int
     return counts
 
 
-def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4) -> dict[str, Any]:
-    """Bring every workable document of the unit to the ``extracted`` stage."""
+@controlled_stage
+def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
+            capacity_wait: float = 0) -> dict[str, Any]:
+    """Incrementally claim documents; never materialize a backlog before workers."""
+    if capacity_wait < 0 or capacity_wait > 60:
+        raise ValueError('capacity_wait must be between 0 and 60 seconds')
+    started = time.time(); controller = Admission(unit.root)
+    plan = {d['document_id']:d for d in unit.workable()}
+    counts = {'extracted':0,'failed':0,'paused':0,'busy':0,'blocked':0}
+    task_counts = {kind:0 for kind in MODEL_KINDS}
+    summary_lock = threading.Lock()
+    blocked_detail = []
+    paused_detail = []
+    # One bounded wait budget for the whole invocation, not per pending PDF.
+    wait_deadline = [None]
+    started_event = [False]
 
-    started = time.time()
-    with unit.lease():
-        unit.event("cpu_start", owner=os.environ.get("SLURM_JOB_ID"))
-        states = unit.states()
-        to_extract: list[str] = []
-        for document in unit.workable():
-            document_id = document["document_id"]
-            if document.get("duplicate_of_unit"):
-                unit.record(document_id, "duplicate", duplicate_of_unit=document["duplicate_of_unit"])
-                continue
-            stage = document_stage(states.get(document_id))
-            folder = unit.scratch / document_id
-            if stage in ("extracted",) and (folder / "routing_manifest.json").exists():
-                continue
-            if stage == "inspected" and (folder / "pymupdf_inspection.json").exists():
-                to_extract.append(document_id)
-                continue
+    def prepare(doc, ownership):
+        document = plan[doc]
+        if document.get('duplicate_of_unit'):
+            unit.record(doc,'duplicate',duplicate_of_unit=document['duplicate_of_unit'])
+            return False
+        current = unit.states().get(doc)
+        if document_stage(current) == 'extracted':
+            return False
+        while True:
             try:
-                _materialize_and_inspect(unit, document, protected)
-            except Exception as error:
-                state = _classify_cpu_error(error, "materialize" if not (folder / "source.pdf").exists() else "inspect")
-                unit.record(document_id, state, stage="inspect", error=f"{type(error).__name__}: {error}")
-                continue
-            unit.record(document_id, "running", stage="inspected")
-            to_extract.append(document_id)
-        counts = {"extracted": 0, "failed": 0}
-        task_counts = {kind: 0 for kind in MODEL_KINDS}
+                ownership.enter_context(controller.claim(unit,document,'cpu_processing'))
+                break
+            except AdmissionBlocked as error:
+                with summary_lock:
+                    if wait_deadline[0] is None:
+                        wait_deadline[0] = time.monotonic()+capacity_wait
+                    deadline = wait_deadline[0]
+                if time.monotonic() < deadline:
+                    time.sleep(max(0,min(.25, deadline-time.monotonic()))); continue
+                with summary_lock:
+                    counts['blocked'] += 1; blocked_detail.append(error.detail)
+                return False
+            except LeaseHeld:
+                with summary_lock: counts['busy'] += 1
+                return False
+        with summary_lock:
+            if not started_event[0]:
+                unit.event('cpu_start',owner=os.environ.get('SLURM_JOB_ID'))
+                started_event[0] = True
+        # Recheck after ownership: another process may have completed CPU.
+        current = unit.states().get(doc)
+        if document_stage(current) == 'extracted' or current and current['state']=='complete':
+            return False
+        folder = unit.scratch/doc
+        try:
+            if not (folder/'pymupdf_inspection.json').exists():
+                controller.transition(unit,doc,'materializing')
+                _materialize_and_inspect(unit,document,protected)
+                unit.record(doc,'running',stage='inspected')
+            controller.transition(unit,doc,'cpu_processing')
+            return True
+        except ResourcePaused as error:
+            controller.pause(unit,{**error.detail,'document':doc})
+            with summary_lock:
+                counts['paused'] += 1; paused_detail.append(error.detail)
+            return False
+        except Exception as error:
+            state = _classify_cpu_error(error,'materialize' if not (folder/'source.pdf').exists() else 'inspect')
+            unit.record(doc,state,stage='inspect',error=f'{type(error).__name__}: {error}')
+            with summary_lock: counts['failed'] += 1
+            return False
 
-        def on_result(result: dict[str, Any]) -> None:
-            if not result["ok"]:
-                unit.record(result["doc"], result["state"], stage="extract", error=result.get("error"),
-                            seconds=result.get("seconds"))
-                counts["failed"] += 1
-                return
-            for kind, added in append_model_tasks(unit, [result["doc"]]).items():
-                task_counts[kind] += added
-            unit.record(result["doc"], "running", stage="extracted", seconds=result.get("seconds"))
-            counts["extracted"] += 1
+    def on_result(result):
+        doc = result['doc']
+        if result.get('state') == 'resource_paused':
+            controller.pause(unit,{**result['detail'],'document':doc})
+            try: unit.record(doc,'resource_paused',stage='extract',detail=result['detail'])
+            except ResourcePaused: pass
+            counts['paused'] += 1; paused_detail.append(result['detail']); return
+        if not result['ok']:
+            unit.record(doc,result['state'],stage='extract',error=result.get('error'),seconds=result.get('seconds'))
+            counts['failed'] += 1; return
+        added_tasks = append_model_tasks(unit,[doc])
+        for kind,added in added_tasks.items(): task_counts[kind] += added
+        unit.record(doc,'running',stage='extracted',seconds=result.get('seconds'))
+        controller.transition(unit,doc,'waiting_models' if any(added_tasks.values()) else 'ready_to_commit')
+        counts['extracted'] += 1
 
-        if to_extract:
-            _extract(unit, to_extract, workers, on_result)
-        unit.event("cpu_done", **counts, model_tasks=task_counts, seconds=round(time.time() - started, 1))
-    return {**counts, "model_tasks": task_counts}
+    _extract(unit,list(plan),workers,on_result,prepare)
+    if started_event[0]:
+        unit.event('cpu_done',**counts,model_tasks=task_counts,seconds=round(time.time()-started,1))
+    result = {**counts,'model_tasks':task_counts}
+    if blocked_detail: result.update(blocked_detail[-1])
+    elif paused_detail: result.update(paused_detail[-1])
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +339,7 @@ def _run_granite_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
     worker_attempts = []
     for attempt in range(1, DEFAULT_MAX_ATTEMPTS + 1):
         temporary = output.with_name(f".{output.name}.attempt")
-        shutil.rmtree(temporary, ignore_errors=True)
+        cleanup(temporary)
         try:
             metadata = process_granite_endpoint_task(
                 {**task, "output_folder": str(temporary)}, run_folder / "picture_tasks.jsonl",
@@ -305,15 +364,18 @@ def _run_granite_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
             break
     metadata["worker_attempt_count"] = len(worker_attempts)
     metadata["worker_attempts"] = worker_attempts
-    temporary.mkdir(parents=True, exist_ok=True)
+    resource_mkdir(temporary, parents=True, exist_ok=True)
     write_run_json(temporary / "granite_metadata.json", metadata)
-    shutil.rmtree(output, ignore_errors=True)
-    os.rename(temporary, output)
+    cleanup(output)
+    with mutation(output):
+        os.rename(temporary, output)
+        fsync_directory(output.parent)
     from content_coverage import compact_model_evidence
     return {"status": metadata.get("status"), "error": metadata.get("error"),
             "evidence": compact_model_evidence(metadata, "granite")}
 
 
+@controlled_stage
 def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurrency: int = 8,
                retry_failed: bool = False) -> dict[str, int]:
     """Process all unresolved tasks of one model kind; one results line per task.
@@ -323,6 +385,11 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
     """
 
     runner = _run_chandra_task if kind == "chandra" else _run_granite_task
+    known = _model_results(unit,kind)
+    if all(known.get(task['key'],{}).get('final') is True and
+           (not retry_failed or known[task['key']].get('status')=='success')
+           for task in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl')):
+        return {'processed':0,'failed':0,'transient':0}
     with UnitLease(unit.folder / f"lease-{kind}.json", default_owner(), LEASE_SECONDS):
         done = _model_results(unit, kind)
 
@@ -363,8 +430,51 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
                 counts["failed"] += outcome.get("status") != "success"
                 counts["transient"] += not final
 
+        documents = {d['document_id']:d for d in unit.documents()}
+        def process_document(pair):
+            doc, batch = pair
+            # Completed/released documents never resurrect from historical tasks.
+            if unit.states().get(doc,{}).get('state') == 'complete':
+                return True
+            try:
+                with Admission(unit.root).claim(unit,documents[doc],'model_running'):
+                    for item in batch: process(item)
+                    all_final = all(
+                        _model_results(unit,k).get(task['key'],{}).get('final') is True
+                        for k in MODEL_KINDS for task in read_jsonl(unit.folder/'models'/f'{k}.tasks.jsonl')
+                        if task['doc']==doc)
+                    Admission(unit.root).transition(unit,doc,'ready_to_commit' if all_final else 'waiting_models')
+                return True
+            except LeaseHeld:
+                return False
+        # Refill while this pass has in-flight model requests. Newly CPU-ready
+        # siblings must not wait for one slow request's original task snapshot.
+        seen = set()
+        running = {}
         with ThreadPoolExecutor(max_workers=concurrency) as executor:
-            list(executor.map(process, pending))
+            while True:
+                groups = {}
+                for item in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl'):
+                    if item['key'] not in seen and unresolved(item['key']):
+                        groups.setdefault(item['doc'],[]).append(item)
+                for doc,batch in groups.items():
+                    if doc not in running.values() and len(running)<concurrency:
+                        seen.update(item['key'] for item in batch)
+                        future=executor.submit(process_document,(doc,batch))
+                        running[future]=doc
+                        future.batch_keys={item['key'] for item in batch}
+                if not running:
+                    break
+                finished,_=wait(running,timeout=.1,return_when=FIRST_COMPLETED)
+                for future in finished:
+                    processed=future.result()
+                    del running[future]
+                    if not processed and running:
+                        # CPU may still hold its claim between durable task append
+                        # and final result/journal writes. Retry while other model
+                        # requests run; never keep a job alive solely for busy PDFs.
+                        seen.difference_update(future.batch_keys)
+
     return counts
 
 
@@ -384,18 +494,29 @@ def _reconcile_segments(unit: WorkUnit, states: dict[str, dict[str, Any]]) -> se
     from dataset_output import verify_documents
 
     recorded: set[str] = set()
-    for manifest_path in sorted((unit.folder / "segments").glob("seg-*.json")):
+    controller = Admission(unit.root)
+    plan = {d['document_id']:d for d in unit.documents()}
+    for manifest_path in sorted((unit.folder/'segments').glob('seg-*.json')):
         manifest = json.loads(manifest_path.read_text())
-        recorded.update(manifest.get("duplicate_ids", []))
-        missing = [doc for doc in manifest["document_ids"] if states.get(doc, {}).get("state") != "complete"]
-        if missing:
-            verify_documents(unit.folder / "segments" / manifest["documents_file"], manifest["document_ids"])
-            unit.record_many((doc, "complete", {"segment": manifest["segment"], "recovered": True}) for doc in missing)
-        for doc in manifest["document_ids"]:
-            shutil.rmtree(unit.scratch / doc, ignore_errors=True)
+        recorded.update(manifest.get('duplicate_ids',[]))
+        for doc in manifest['document_ids']:
+            # Published historical segments may no longer have data files.
+            if states.get(doc,{}).get('state')=='complete' and not (unit.scratch/doc).exists():
+                controller.release(unit,doc)
+                continue
+            try:
+                with controller.claim(unit,plan[doc],'committing'):
+                    verify_documents(unit.folder/'segments'/manifest['documents_file'],manifest['document_ids'])
+                    if states.get(doc,{}).get('state')!='complete':
+                        unit.record(doc,'complete',segment=manifest['segment'],recovered=True)
+                    cleanup(unit.scratch/doc)
+                    controller.release(unit,doc)
+            except LeaseHeld:
+                continue
     return recorded
 
 
+@controlled_stage
 def run_commit(unit: WorkUnit, segment_size: int = 100) -> dict[str, Any]:
     """Durably commit every document whose extraction and model results are ready."""
 
@@ -428,49 +549,55 @@ def run_commit(unit: WorkUnit, segment_size: int = 100) -> dict[str, Any]:
         committed = failed = 0
         batches = [ready[index:index + segment_size] for index in range(0, len(ready), segment_size)] or ([[]] if duplicates else [])
         for batch_index, batch in enumerate(batches):
-            name = f"seg-{segment_number:05d}"
-            rows, members, provenance_rows, ok_ids = [], {}, [], []
-            for document_id in batch:
-                folder = unit.scratch / document_id
-                sources = plan[document_id]["sources"]
-                try:
-                    document = assemble_document(folder, source_occurrence_path=source_uri(sources[0]),
-                                                 model_results={key: results[key] for key in tasks.get(document_id, set())})
-                    validate_document(document)
-                    if document["document_id"] != document_id:
-                        raise ValueError(f"document_id {document['document_id']} differs from planned hash")
-                    if document["assembly"]["status"] == "failed":
-                        raise ValueError("assembly failed: " + ", ".join(document["assembly"]["fatal_errors"]))
-                    document["source_occurrences"] = [{"path": source_uri(source)} for source in sources]
-                    assets = attach_assets(document, folder, f"{unit.unit_id}/{name}.tar", members)
-                except Exception as error:
-                    unit.record(document_id, "validation_failure", stage="commit", error=f"{type(error).__name__}: {error}",
-                                trace=traceback.format_exc()[-2000:])
-                    failed += 1
+            with ExitStack() as ownership:
+                name = f"seg-{segment_number:05d}"
+                rows, members, provenance_rows, ok_ids = [], {}, [], []
+                for document_id in batch:
+                    try:
+                        ownership.enter_context(Admission(unit.root).claim(unit,plan[document_id],'committing'))
+                    except LeaseHeld:
+                        continue
+                    folder = unit.scratch / document_id
+                    sources = plan[document_id]["sources"]
+                    try:
+                        document = assemble_document(folder, source_occurrence_path=source_uri(sources[0]),
+                                                     model_results={key: results[key] for key in tasks.get(document_id, set())})
+                        validate_document(document)
+                        if document["document_id"] != document_id:
+                            raise ValueError(f"document_id {document['document_id']} differs from planned hash")
+                        if document["assembly"]["status"] == "failed":
+                            raise ValueError("assembly failed: " + ", ".join(document["assembly"]["fatal_errors"]))
+                        document["source_occurrences"] = [{"path": source_uri(source)} for source in sources]
+                        assets = attach_assets(document, folder, f"{unit.unit_id}/{name}.tar", members)
+                    except Exception as error:
+                        unit.record(document_id, "validation_failure", stage="commit", error=f"{type(error).__name__}: {error}",
+                                    trace=traceback.format_exc()[-2000:])
+                        failed += 1
+                        continue
+                    rows.append(document_row(document, sources, assets, unit.unit_id))
+                    provenance_rows.extend({"document_id": document_id, "work_unit": unit.unit_id, "duplicate": False,
+                                            **source} for source in sources)
+                    ok_ids.append(document_id)
+                segment_duplicates = duplicates if batch_index == 0 else []
+                for document_id in segment_duplicates:
+                    provenance_rows.extend({"document_id": document_id, "work_unit": unit.unit_id, "duplicate": True,
+                                            **source} for source in plan[document_id]["sources"])
+                if not ok_ids and not segment_duplicates:
                     continue
-                rows.append(document_row(document, sources, assets, unit.unit_id))
-                provenance_rows.extend({"document_id": document_id, "work_unit": unit.unit_id, "duplicate": False,
-                                        **source} for source in sources)
-                ok_ids.append(document_id)
-            segment_duplicates = duplicates if batch_index == 0 else []
-            for document_id in segment_duplicates:
-                provenance_rows.extend({"document_id": document_id, "work_unit": unit.unit_id, "duplicate": True,
-                                        **source} for source in plan[document_id]["sources"])
-            if not ok_ids and not segment_duplicates:
-                continue
-            manifest = write_segment(unit.folder / "segments", name, rows, members, provenance_rows)
-            manifest["duplicate_ids"] = segment_duplicates
-            write_json(unit.folder / "segments" / f"{name}.json", manifest)
-            unit.record_many((doc, "complete", {"segment": name, "assembly_status": row["assembly_status"]})
-                             for doc, row in zip(ok_ids, rows))
-            for document_id in ok_ids:
-                shutil.rmtree(unit.scratch / document_id, ignore_errors=True)
-            committed += len(ok_ids)
-            segment_number += 1
+                manifest = write_segment(unit.folder / "segments", name, rows, members, provenance_rows)
+                manifest["duplicate_ids"] = segment_duplicates
+                write_json(unit.folder / "segments" / f"{name}.json", manifest)
+                unit.record_many((doc, "complete", {"segment": name, "assembly_status": row["assembly_status"]})
+                                 for doc, row in zip(ok_ids, rows))
+                for document_id in ok_ids:
+                    cleanup(unit.scratch / document_id)
+                    Admission(unit.root).release(unit,document_id)
+                committed += len(ok_ids)
+                segment_number += 1
         summary = unit.summary()
         nonterminal = {state: count for state, count in summary.items()
-                       if state in ("pending", "running", "transient_failure", "resource_failure")}
-        if not unit.workable() and not unit.is_committed():
+                       if state in ("pending", "running", "resource_paused", "transient_failure", "resource_failure")}
+        if not unit.workable() and not unit.is_committed() and not Admission(unit.root).has_claims(unit):
             _write_commit(unit, plan)
         unit.event("commit_pass", committed=committed, failed=failed, seconds=round(time.time() - started, 1),
                    nonterminal=nonterminal)
@@ -483,7 +610,7 @@ def _write_commit(unit: WorkUnit, plan: dict[str, dict[str, Any]]) -> None:
     failures = [{"document_id": doc, "state": entry["state"], "error": entry.get("error"),
                  "sources": plan[doc]["sources"]}
                 for doc, entry in sorted(states.items()) if entry["state"] not in ("complete", "duplicate")]
-    write_json(unit.folder / "commit.json", {
+    commit = {
         "unit": unit.unit_id,
         "documents": len(plan),
         "states": unit.summary(),
@@ -492,8 +619,17 @@ def _write_commit(unit: WorkUnit, plan: dict[str, dict[str, Any]]) -> None:
                      for segment in segments],
         "failures": failures,
         "committed_epoch": int(time.time()),
-    })
-    shutil.rmtree(unit.scratch, ignore_errors=True)
+    }
+    payload = (json.dumps(commit,indent=1,ensure_ascii=False)+'\n').encode()
+    # The run lock closes the finalization/new-document-claim race. The outer
+    # artifact reserves the exact commit bytes before nested atomic writing.
+    with artifact(unit.folder/'commit.json',len(payload)):
+        state = json.loads((unit.root/'admission.json').read_text())
+        if unit.workable() or any(x['unit_id']==unit.unit_id and x.get('claim') for x in state['active'].values()):
+            return
+        write_json(unit.folder/'commit.json',commit)
+        cleanup(unit.scratch)
+    Admission(unit.root).release_terminal(unit)
 
 
 def main() -> None:

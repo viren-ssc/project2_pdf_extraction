@@ -25,13 +25,14 @@ import os
 import socket
 import threading
 import time
+from resource_admission import artifact, artifact_limit, ResourcePaused, fsync_directory, mkdir, mutation
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 PLAN_SCHEMA = "s1-work-unit-plan-1.0"
 TERMINAL_STATES = {"complete", "duplicate", "invalid_input", "extraction_failure", "validation_failure"}
 RETRYABLE_STATES = {"transient_failure", "resource_failure"}
-STATES = TERMINAL_STATES | RETRYABLE_STATES | {"pending", "running"}
+STATES = TERMINAL_STATES | RETRYABLE_STATES | {"pending", "running", "resource_paused"}
 DEFAULT_MAX_ATTEMPTS = 3
 LEASE_SECONDS = 900
 
@@ -42,13 +43,18 @@ LEASE_SECONDS = 900
 
 
 def write_atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with temporary.open("wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    with artifact(path, len(data)):
+        mkdir(path.parent, parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            with temporary.open("wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+            fsync_directory(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -69,24 +75,27 @@ def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
 
 
 def append_jsonl(path: Path, entries: Iterable[dict[str, Any]]) -> None:
-    """Append complete lines and fsync, repairing a torn tail first."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and path.stat().st_size:
-        with path.open("rb") as handle:
-            handle.seek(-1, os.SEEK_END)
-            torn = handle.read(1) != b"\n"
-        if torn:
-            data = path.read_bytes()
-            with path.open("r+b") as handle:
-                handle.truncate(data.rfind(b"\n") + 1)
-    payload = "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries)
+    payload = "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries).encode()
     if not payload:
         return
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(payload)
-        handle.flush()
-        os.fsync(handle.fileno())
+    limit = artifact_limit(path)
+    if limit is not None and (path.stat().st_size if path.exists() else 0) + len(payload) > limit:
+        raise ResourcePaused("oversized_artifact", path=str(path))
+    with artifact(path, len(payload)):
+        mkdir(path.parent, parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size:
+            with path.open("rb") as handle:
+                handle.seek(-1, os.SEEK_END)
+                torn = handle.read(1) != b"\n"
+            if torn:
+                data = path.read_bytes()
+                with path.open("r+b") as handle:
+                    handle.truncate(data.rfind(b"\n") + 1)
+        with path.open("ab") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        fsync_directory(path.parent)
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +158,7 @@ class WorkUnit:
         result = []
         for document in self.documents():
             entry = states.get(document["document_id"])
-            if entry is None or entry["state"] in ("pending", "running"):
+            if entry is None or entry["state"] in ("pending", "running", "resource_paused"):
                 result.append(document)
             elif entry["state"] in RETRYABLE_STATES and entry["failures"] < max_attempts:
                 result.append(document)
@@ -227,14 +236,15 @@ class UnitLease:
         self._thread: threading.Thread | None = None
 
     def _create(self) -> bool:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            return False
-        with os.fdopen(descriptor, "w") as handle:
-            json.dump({"owner": self.owner, "acquired_epoch": int(time.time())}, handle)
-        return True
+        with artifact(self.path, 4096):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                return False
+            with os.fdopen(descriptor, "w") as handle:
+                json.dump({"owner": self.owner, "acquired_epoch": int(time.time())}, handle)
+            return True
 
     def acquire(self) -> None:
         if self._create():
@@ -273,11 +283,13 @@ class UnitLease:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=5)
-        try:
-            if json.loads(self.path.read_text()).get("owner") == self.owner:
-                self.path.unlink()
-        except (FileNotFoundError, json.JSONDecodeError):
-            pass
+        with mutation(self.path):
+            try:
+                if json.loads(self.path.read_text()).get("owner") == self.owner:
+                    self.path.unlink()
+                    fsync_directory(self.path.parent)
+            except (FileNotFoundError, json.JSONDecodeError):
+                pass
 
     def __enter__(self) -> "UnitLease":
         self.acquire()

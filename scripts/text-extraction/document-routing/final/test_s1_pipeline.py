@@ -150,6 +150,8 @@ class JournalAndLeaseTests(unittest.TestCase):
             unit.record("d2", "validation_failure")
             (unit.scratch / "d1").mkdir(parents=True)
             (unit.scratch / "d1" / "partial.json").write_text("{}")
+            from resource_admission import Admission
+            Admission(root).admit(unit)
             UNITS.append_jsonl(unit.folder / "models" / "granite.tasks.jsonl", [
                 {"key": "d1:granite:1:1", "doc": "d1", "task": {}}, {"key": "d0:granite:1:1", "doc": "d0", "task": {}}])
             UNITS.append_jsonl(unit.folder / "models" / "granite.results.jsonl", [
@@ -173,6 +175,10 @@ class JournalAndLeaseTests(unittest.TestCase):
 
         with workspace() as root:
             unit = UNITS.WorkUnit(root, "g0001-u00000")
+            plan = ''.join(json.dumps({'document_id':f'd{i}','sources':[]})+'\n' for i in range(3))
+            UNITS.write_atomic(unit.folder/'plan.jsonl.gz',gzip.compress(plan.encode()))
+            from resource_admission import Admission
+            Admission(root).admit(unit)
             tasks = [{"key": f"d{i}:chandra:1:0", "doc": f"d{i}", "task": {}} for i in range(3)]
             UNITS.append_jsonl(unit.folder / "models" / "chandra.tasks.jsonl", tasks)
             UNITS.append_jsonl(unit.folder / "models" / "chandra.results.jsonl", [
@@ -246,6 +252,8 @@ class CommitAndPublishTests(unittest.TestCase):
                 "filename": f"{index}.pdf", "zip_member": None, "size_bytes": 1, "sha256": document_id}]})
         UNITS.write_atomic(unit.folder / "plan.jsonl.gz",
                            gzip.compress("".join(json.dumps(p) + "\n" for p in plan).encode()))
+        from resource_admission import Admission
+        Admission(root).admit(unit)
         unit.record_many((document_id, "running", {"stage": "extracted"}) for document_id in ids)
         return unit, ids
 
