@@ -10,6 +10,7 @@ import re
 import time
 import urllib.request
 from collections import Counter
+from resource_admission import mkdir as resource_mkdir
 from pathlib import Path
 from typing import Any
 
@@ -738,7 +739,7 @@ def process_granite_endpoint_task(
     """Process one Granite endpoint task with the full language contract."""
 
     destination = output_folder or Path(task["output_folder"])
-    destination.mkdir(parents=True, exist_ok=True)
+    resource_mkdir(destination, parents=True, exist_ok=True)
     language, language_source = chart_output_language(
         task,
         tasks_path,

@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import time
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -123,50 +122,39 @@ def validate_output_tree(
     return resolved_candidate
 
 
+def write_bytes_secure(path: Path, data: bytes) -> None:
+    """Atomically write exact-length bytes under working-set admission."""
+    from resource_admission import artifact, mkdir, fsync_directory
+    with artifact(path, len(data)):
+        mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
+        if path.parent.is_symlink() or path.is_symlink():
+            raise ValueError(f"Output path cannot be a symlink: {path}")
+        temporary = path.with_name(f".{path.stem}.{os.getpid()}.partial{path.suffix}")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        try:
+            descriptor = os.open(temporary, flags, 0o600)
+            with os.fdopen(descriptor, "wb") as output:
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, path)
+            fsync_directory(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def write_text_secure(path: Path, text: str) -> None:
-    """Atomically write owner-only text without following a target symlink."""
-
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if path.parent.is_symlink() or path.is_symlink():
-        raise ValueError(f"Output path cannot be a symlink: {path}")
-
-    temporary_path = path.with_name(
-        f".{path.name}.{os.getpid()}.{time.time_ns()}.partial"
-    )
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    descriptor = os.open(temporary_path, flags, 0o600)
-
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as output:
-            output.write(text)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary_path, path)
-        os.chmod(path, 0o600)
-    except BaseException:
-        temporary_path.unlink(missing_ok=True)
-        raise
+    write_bytes_secure(path, text.encode("utf-8"))
 
 
 def replace_output_file(path: Path, writer: Any) -> None:
-    """Write through an owner-only sibling before atomically replacing a file."""
-
-    temporary_path = path.with_name(
-        f".{path.stem}.{os.getpid()}.partial{path.suffix}"
-    )
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    descriptor = os.open(temporary_path, flags, 0o600)
-    os.close(descriptor)
-    try:
-        writer(temporary_path)
-        os.chmod(temporary_path, 0o600)
-        os.replace(temporary_path, path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+    """Encode to a capped buffer, then reserve GPFS space before writing."""
+    from resource_admission import BoundedBuffer
+    with BoundedBuffer(path) as buffer:
+        writer(buffer)
+        write_bytes_secure(path, buffer.getvalue())
 
 
 def write_json(path: Path, data: Any) -> None:

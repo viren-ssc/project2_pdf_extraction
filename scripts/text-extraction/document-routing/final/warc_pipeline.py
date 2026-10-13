@@ -9,12 +9,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import sys
 import time
 from pathlib import Path
 
-from work_units import (RETRYABLE_STATES, TERMINAL_STATES, LeaseHeld, WorkUnit, append_jsonl, list_units,
+from resource_admission import Admission, AdmissionBlocked, ResourcePaused, cleanup, fsync_directory, mutation
+from work_units import (RETRYABLE_STATES, TERMINAL_STATES, LEASE_SECONDS, UnitLease, default_owner, LeaseHeld, WorkUnit, append_jsonl, list_units,
                         plan_generation, read_jsonl, write_json)
 
 ARCHIVE_ROOTS = [Path(f"/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_{name}") for name in ("10408", "3935", "7084", "test")]
@@ -75,9 +75,15 @@ def command_cpu(args: argparse.Namespace) -> None:
     from unit_runner import run_cpu
 
     root = checked_root(args.root)
+    blocked = False
     for unit in selected_units(root, args.unit):
         if not unit.is_committed():
-            print(json.dumps({"unit": unit.unit_id, **run_cpu(unit, protected_roots(), args.workers)}))
+            result = run_cpu(unit, protected_roots(), args.workers, getattr(args,"capacity_wait",0))
+            print(json.dumps({"unit": unit.unit_id, **result}))
+            blocked |= result.get('state') in ('admission_blocked', 'resource_paused') or result.get('paused',0) > 0
+            if result.get('state')=='admission_blocked':
+                break
+    return 3 if blocked else 0
 
 
 def endpoint_from(value: str) -> str:
@@ -130,6 +136,18 @@ def command_commit(args: argparse.Namespace) -> None:
 
 
 def command_publish(args: argparse.Namespace) -> None:
+    root = checked_root(args.root)
+    with UnitLease(root / 'publish.lease.json', default_owner(), LEASE_SECONDS):
+        _command_publish(args)
+    for unit in list_units(root):
+        if unit.is_committed():
+            # Recover interrupted terminal cleanup before attempting retirement.
+            if unit.scratch.exists():
+                cleanup(unit.scratch)
+            Admission(root).retire(unit)
+
+
+def _command_publish(args: argparse.Namespace) -> None:
     """Compact committed segments into large shards; delete their data files afterwards.
 
     Publication is tracked per segment (``unit/seg-NNNNN``) so that a unit
@@ -143,6 +161,12 @@ def command_publish(args: argparse.Namespace) -> None:
     dataset = root / "dataset"
     manifest_path = dataset / "published.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"shards": [], "assets": {}}
+    Admission(root).published(len(manifest['shards']))
+    # The publisher lease excludes other publishers; interrupted writer temps
+    # cannot be referenced by the durable manifest and may be safely retried.
+    for temporary in [*dataset.glob('*/*'), *dataset.glob('.*')]:
+        if temporary.is_file() and ('.partial' in temporary.name or temporary.name.endswith('.tmp')):
+            temporary.unlink()
     for shard in manifest["shards"]:
         if "segments" not in shard:  # shards published before per-segment tracking
             shard["segments"] = [f"{unit_id}/{segment['segment']}" for unit_id in shard["units"]
@@ -154,6 +178,7 @@ def command_publish(args: argparse.Namespace) -> None:
         segments = unit.folder / "segments"
         if not unit.is_committed():
             continue
+        Admission(root).ensure_unit(unit)
         commit = json.loads((unit.folder / "commit.json").read_text())
         for segment in commit["segments"]:
             if f"{unit.unit_id}/{segment['segment']}" in published:
@@ -175,9 +200,14 @@ def _first_commit(folder: Path) -> dict:
 
 
 def _delete_segment_data(folder: Path, segment: dict) -> None:
-    for key in ("documents_file", "provenance_file", "tar_file"):
-        if segment.get(key):
-            (folder / segment[key]).unlink(missing_ok=True)
+    with mutation(folder):
+        for key in ("documents_file", "provenance_file", "tar_file"):
+            if segment.get(key):
+                try:
+                    (folder / segment[key]).unlink(missing_ok=True)
+                    fsync_directory(folder)
+                except OSError as error:
+                    raise ResourcePaused('cleanup_incomplete', path=str(folder / segment[key]), error=str(error)) from error
 
 
 def _publish(dataset: Path, manifest: dict, manifest_path: Path, pending: list, publish_shard) -> None:
@@ -186,6 +216,7 @@ def _publish(dataset: Path, manifest: dict, manifest_path: Path, pending: list, 
     shard["segments"] = [f"{unit_id}/{segment['segment']}" for unit_id, _, segment in pending]
     manifest["shards"].append(shard)
     write_json(manifest_path, manifest)
+    Admission(dataset.parent).published(len(manifest["shards"]))
     for _, folder, segment in pending:
         _delete_segment_data(folder, segment)
     print(json.dumps(shard))
@@ -203,19 +234,30 @@ def command_retry(args: argparse.Namespace) -> None:
     for unit in selected_units(root, args.unit):
         if unit.is_committed() and not args.reopen:
             continue
+        if not any(entry['state'] in args.states for entry in unit.states().values()):
+            continue
+        requeued = 0
         with unit.lease():
+            plan = {d['document_id']:d for d in unit.documents()}
             states = unit.states()
-            chosen = [doc for doc, entry in sorted(states.items()) if entry["state"] in args.states]
-            if not chosen:
-                continue
-            if unit.is_committed():
-                os.replace(unit.folder / "commit.json", unit.folder / "commit.prev.json")
-            for document_id in chosen:
-                shutil.rmtree(unit.scratch / document_id, ignore_errors=True)
-            _reopen_model_tasks(unit, set(chosen))
-            unit.record_many((doc, "pending", {"retry_of": states[doc]["state"], "reason": args.reason})
-                             for doc in chosen)
-        print(json.dumps({"unit": unit.unit_id, "requeued": len(chosen)}))
+            selected = getattr(args,'document',None)
+            chosen = [doc for doc,entry in sorted(states.items()) if entry['state'] in args.states and (not selected or doc in selected)]
+            for doc in chosen:
+                try:
+                    with Admission(root).claim(unit,plan[doc],'retrying',reopen=args.reopen):
+                        if unit.is_committed():
+                            os.replace(unit.folder/'commit.json',unit.folder/'commit.prev.json')
+                            fsync_directory(unit.folder)
+                        cleanup(unit.scratch/doc)
+                        _reopen_model_tasks(unit,{doc})
+                        unit.record(doc,'pending',retry_of=states[doc]['state'],reason=args.reason)
+                        Admission(root).transition(unit,doc,'admitted')
+                        requeued += 1
+                except AdmissionBlocked as error:
+                    print(json.dumps({'unit':unit.unit_id,'document':doc,**error.detail}))
+                except LeaseHeld as error:
+                    print(json.dumps({'unit':unit.unit_id,'document':doc,'state':'admission_blocked','reason':'document_busy','detail':str(error)}))
+        print(json.dumps({'unit':unit.unit_id,'requeued':requeued}))
 
 
 def _reopen_model_tasks(unit: WorkUnit, documents: set[str]) -> None:
@@ -234,6 +276,17 @@ def _reopen_model_tasks(unit: WorkUnit, documents: set[str]) -> None:
             for item in tasks])
 
 
+def command_admission(args: argparse.Namespace) -> None:
+    controller = Admission(checked_root(args.root))
+    changes = {}
+    for item in args.set:
+        key, value = item.split('=', 1)
+        changes[key] = int(value)
+    if changes:
+        controller.configure(changes)
+    print(json.dumps(controller.snapshot(), indent=1))
+
+
 def command_status(args: argparse.Namespace) -> None:
     root = checked_root(args.root)
     totals: dict[str, int] = {}
@@ -245,7 +298,7 @@ def command_status(args: argparse.Namespace) -> None:
             totals[state] = totals.get(state, 0) + count
     files = sum(len(names) for _, _, names in os.walk(root))
     print(json.dumps({"units": len(units), "committed_units": committed, "documents": totals,
-                      "files_under_root": files}, indent=1))
+                      "files_under_root": files, "admission": Admission(root).snapshot()}, indent=1))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -264,6 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     cpu = sub.add_parser("cpu", help="Materialize, inspect and extract unit documents")
     cpu.add_argument("--unit", nargs="*")
     cpu.add_argument("--workers", type=int, default=4)
+    cpu.add_argument("--capacity-wait", type=float, default=5, help="Wait at most 0–60 seconds for document capacity before exiting blocked")
     models = sub.add_parser("models", help="Run one model kind over unit task batches")
     models.add_argument("--unit", nargs="*")
     models.add_argument("--kind", choices=("chandra", "granite"), required=True)
@@ -280,10 +334,13 @@ def build_parser() -> argparse.ArgumentParser:
     publish.add_argument("--flush", action="store_true", help="Also publish a final partial shard")
     retry = sub.add_parser("retry", help="Re-queue failed documents of uncommitted units")
     retry.add_argument("--unit", nargs="*")
+    retry.add_argument("--document", nargs="*", help="Reopen only selected document IDs")
     retry.add_argument("--states", nargs="+", default=["extraction_failure"],
-                       choices=sorted(TERMINAL_STATES - {"complete", "duplicate"} | RETRYABLE_STATES))
+                       choices=sorted(TERMINAL_STATES - {"complete", "duplicate"} | RETRYABLE_STATES | {"resource_paused"}))
     retry.add_argument("--reason", required=True)
     retry.add_argument("--reopen", action="store_true", help="Also reopen committed units")
+    admission = sub.add_parser('admission', help='Inspect ledger or configure run-local limits')
+    admission.add_argument('--set', nargs='*', default=[], metavar='NAME=INTEGER')
     sub.add_parser("status")
     return parser
 
@@ -292,8 +349,15 @@ def main() -> None:
     args = build_parser().parse_args()
     handlers = {"discover": command_discover, "plan": command_plan, "cpu": command_cpu,
                 "models": command_models, "commit": command_commit, "publish": command_publish,
-                "retry": command_retry, "status": command_status}
-    handlers[args.command](args)
+                "retry": command_retry, "status": command_status, "admission": command_admission}
+    try:
+        return handlers[args.command](args)
+    except (AdmissionBlocked, ResourcePaused) as error:
+        print(json.dumps(error.detail))
+        return 3
+    except LeaseHeld as error:
+        print(json.dumps({"state":"admission_blocked", "reason":"stage_busy", "detail":str(error)}))
+        return 3
 
 
 if __name__ == "__main__":

@@ -1,0 +1,585 @@
+"""Persistent working-set admission and serialized, bounded artifact writes.
+
+Only active unit trees are scanned, never historical units or the corpus. The
+run lock is held across each GPFS artifact write, including its capacity check.
+It is released by the OS on process death; admission is deliberately not.
+"""
+from __future__ import annotations
+
+import fcntl
+import io
+import json
+import os
+import shutil
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+DEFAULTS = {
+    # Emergency bookkeeping ceiling: twice the default document window.
+    "max_open_units": 200,
+    "max_staging_entries": 50_000,
+    "max_staging_bytes": 20_000_000_000,
+    "max_active_documents": 100,
+    "max_temp_entries": 200_000,
+    "max_temp_bytes": 100_000_000_000,
+    "reserve_entries_per_document": 1200,
+    "reserve_bytes_per_document": 300_000_000,
+    "safety_entries": 32,
+    "safety_bytes": 128 * 1024 * 1024,
+    "max_artifact_bytes": 512 * 1024 * 1024,
+    # Upper allowance per new/rewritten file for GPFS block rounding.
+    "allocation_quantum": 8 * 1024 * 1024,
+}
+SCHEMA = "work-admission-2"
+_local = threading.local()
+_thread_locks: dict[Path, threading.Lock] = {}
+_thread_locks_guard = threading.Lock()
+
+
+class AdmissionBlocked(Exception):
+    def __init__(self, reason: str, **detail: Any):
+        self.detail = {"state": "admission_blocked", "reason": reason, **detail}
+        super().__init__(json.dumps(self.detail))
+
+
+class ResourcePaused(BaseException):
+    """Control-flow pause: never swallowed as a PDF/model quality failure."""
+    def __init__(self, reason: str, **detail: Any):
+        self.detail = {"state": "resource_paused", "reason": reason, **detail}
+        super().__init__(json.dumps(self.detail))
+
+
+def fsync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _atomic(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    with tmp.open("w") as f:
+        json.dump(value, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    fsync_directory(path.parent)
+
+
+def census(paths: list[Path]) -> dict[str, int]:
+    counts = {"entries": 0, "logical_bytes": 0, "allocated_bytes": 0}
+    for path in paths:
+        if not path.exists():
+            continue
+        if path.is_symlink():
+            raise ValueError(f"Charged tree is a symlink: {path}")
+        for base, dirs, files in os.walk(path, followlinks=False):
+            for name in [*dirs, *files]:
+                entry = Path(base) / name
+                if entry.is_symlink():
+                    raise ValueError(f"Charged entry is a symlink: {entry}")
+                try:
+                    stat = entry.stat()
+                except FileNotFoundError:
+                    continue
+                counts["entries"] += 1
+                counts["logical_bytes"] += stat.st_size if entry.is_file() else 0
+                counts["allocated_bytes"] += stat.st_blocks * 512
+            counts["entries"] += int(Path(base) == path)
+            if Path(base) == path:
+                try:
+                    counts["allocated_bytes"] += path.stat().st_blocks * 512
+                except FileNotFoundError:
+                    pass
+    return counts
+
+
+class Admission:
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+        from warc_sources import ensure_outside
+        from warc_pipeline import protected_roots
+        ensure_outside(self.root, protected_roots())
+        self.path = self.root / "admission.json"
+        self.lock_path = self.root / ".admission.lock"
+
+    @contextmanager
+    def locked(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        with _thread_locks_guard:
+            process_lock = _thread_locks.setdefault(self.root, threading.Lock())
+        # POSIX record locks coordinate GPFS nodes; the mutex is also required
+        # because record locks are process-owned and do not exclude threads.
+        with process_lock, self.lock_path.open("a+b") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX)
+            try:
+                state = json.loads(self.path.read_text()) if self.path.exists() else {
+                    "schema": SCHEMA, "limits": dict(DEFAULTS), "active": {}, "units": {}, "released_documents": 0, "retirements": 0, "published_shards": 0,
+                }
+                if not self.path.exists():
+                    state["limits"]["allocation_quantum"] = max(DEFAULTS["allocation_quantum"], 2*os.statvfs(self.root).f_frsize)
+                if state.get("schema") != SCHEMA:
+                    raise ValueError("Unsupported admission ledger")
+                yield state
+            finally:
+                fcntl.lockf(lock, fcntl.LOCK_UN)
+
+    def configure(self, changes: dict[str, int]) -> None:
+        with self.locked() as state:
+            limits = dict(state['limits'])
+            for key, value in changes.items():
+                if key not in DEFAULTS or type(value) is not int or value < 0:
+                    raise ValueError(f'Invalid admission limit {key}={value}')
+                limits[key] = value
+            if limits['allocation_quantum'] < 2 * os.statvfs(self.root).f_frsize:
+                raise ValueError('Allocation allowance below filesystem minimum')
+            if any(limits[k] == 0 for k in DEFAULTS if not k.startswith('safety_')):
+                raise ValueError('Non-safety limits must be positive')
+            if limits['safety_bytes'] >= limits['max_temp_bytes'] or limits['safety_entries'] >= limits['max_temp_entries']:
+                raise ValueError('Safety reserve must be smaller than budget')
+            state['limits'] = limits
+            for item in state['active'].values():
+                item['reserved_bytes'] = max(item['reserved_bytes'], limits['reserve_bytes_per_document'])
+                item['reserved_entries'] = max(item['reserved_entries'], limits['reserve_entries_per_document'])
+            self._check_reservations(state)
+            _atomic(self.path, state)
+
+    def _paths(self, state):
+        return [p for unit in state['units'] for p in
+                (self.root/'scratch'/unit, self.root/'units'/unit)]
+
+    def _pools(self, state):
+        processing = census(self._paths(state))
+        staging = census([self.root/'units'/unit/'segments' for unit in state['units']])
+        for key in processing:
+            processing[key] -= staging[key]
+        for path in self._publication_files(state):
+            stat = path.stat()
+            staging['entries'] += 1
+            staging['logical_bytes'] += stat.st_size
+            staging['allocated_bytes'] += stat.st_blocks * 512
+        return processing, staging
+
+    def _usage(self, state):
+        processing, staging = self._pools(state)
+        return {key: processing[key]+staging[key] for key in processing}
+
+    def _publication_files(self, state):
+        dataset = self.root / 'dataset'
+        current = f"part-{state.get('published_shards', 0):05d}"
+        files = set(dataset.glob(f'*/{current}.*'))
+        files.update(p for p in dataset.glob('*/*') if '.partial' in p.name or p.name.endswith('.tmp'))
+        files.update(p for p in dataset.glob('.*') if '.partial' in p.name or p.name.endswith('.tmp'))
+        return [p for p in files if p.is_file()]
+
+    def published(self, count):
+        """Called only after the fsynced publication manifest is persisted."""
+        with self.locked() as state:
+            manifest = self.root / 'dataset' / 'published.json'
+            actual = len(json.loads(manifest.read_text())['shards']) if manifest.exists() else 0
+            if count != actual:
+                raise ValueError('Publication cursor must match durable manifest')
+            if state['published_shards'] == count:
+                return
+            state['published_shards'] = count
+            _atomic(self.path, state)
+
+    def _check_reservations(self, state, path=None, operation_bytes=0, operation_entries=0, new_document=False):
+        limits = state['limits']
+        processing, staging = self._pools(state)
+        # Separate document reservations from shared unit state and staging.
+        estimated = dict(processing)
+        doc_path = None
+        if path is not None:
+            for doc, item in state['active'].items():
+                candidate = self.root/'scratch'/item['unit_id']/doc
+                if path == candidate or candidate in path.parents:
+                    doc_path = doc
+                    break
+        for doc, item in state['active'].items():
+            actual = census([self.root/'scratch'/item['unit_id']/doc])
+            extra_bytes = operation_bytes if doc == doc_path else 0
+            extra_entries = operation_entries if doc == doc_path else 0
+            estimated['allocated_bytes'] += max(item['reserved_bytes'], actual['allocated_bytes']+extra_bytes)-actual['allocated_bytes']
+            estimated['entries'] += max(item['reserved_entries'], actual['entries']+extra_entries)-actual['entries']
+        if path is not None and doc_path is None:
+            target = staging if 'segments' in path.relative_to(self.root).parts or 'dataset' in path.relative_to(self.root).parts else estimated
+            target['allocated_bytes'] += operation_bytes
+            target['entries'] += operation_entries
+        tests = {
+            'open_units': (len(state['units']), limits['max_open_units']),
+            'active_documents': (len(state['active']), limits['max_active_documents']),
+            'staging_entries': (staging['entries'], limits['max_staging_entries']),
+            'staging_bytes': (staging['allocated_bytes'], limits['max_staging_bytes']),
+            'reserved_entries': (estimated['entries']+staging['entries']+limits['safety_entries'], limits['max_temp_entries']),
+            'reserved_bytes': (estimated['allocated_bytes']+staging['allocated_bytes']+limits['safety_bytes'], limits['max_temp_bytes']),
+        }
+        for key, (value, limit) in tests.items():
+            if value > limit or new_document and key in ('staging_entries','staging_bytes') and value >= limit:
+                raise AdmissionBlocked('active_work_budget', counter=key, proposed=value, limit=limit)
+
+    def _open(self, state, unit):
+        if unit.unit_id in state['units']:
+            return
+        # An incompatible/legacy backlog is never silently claimed as bounded.
+        if not self.path.exists():
+            untracked = [p.name for p in (self.root/'scratch').glob('*') if p.name != unit.unit_id]
+            untracked += [p.parent.name for p in (self.root/'units').glob('*/segments')
+                          if p.parent.name != unit.unit_id and any(x.suffix != '.json' for x in p.iterdir())]
+            if untracked:
+                raise AdmissionBlocked('unaccounted_existing_work', units=sorted(set(untracked)))
+        untracked = [p.name for p in (self.root/'scratch').glob('*') if p.name not in state['units'] and p.name != unit.unit_id]
+        if untracked:
+            raise AdmissionBlocked('unaccounted_existing_work', units=sorted(set(untracked)))
+        state['units'][unit.unit_id] = {'opened_at':int(time.time())}
+
+    def ensure_unit(self, unit):
+        with self.locked() as state:
+            if unit.unit_id in state['units']:
+                return {'state':'open'}
+            if unit.is_committed() and self._retirable(unit):
+                return {'state':'retired'}
+            self._open(state, unit)
+            self._check_reservations(state)
+            _atomic(self.path, state)
+            return {'state':'open'}
+
+    def admit(self, unit, document=None, *, reopen=False):
+        """Reserve one document. Bulk form is for bounded fixture/import setup only."""
+        documents = unit.documents() if document is None else [document]
+        with self.locked() as state:
+            if document is not None and document['document_id'] in state['active'] and state['active'][document['document_id']]['unit_id']==unit.unit_id:
+                return state['active'][document['document_id']]
+            if unit.is_committed() and not reopen and self._retirable(unit):
+                return {'state':'retired'}
+            self._open(state, unit)
+            result = None
+            added = False
+            for document in documents:
+                doc = document['document_id']
+                if document.get('duplicate_of_unit'):
+                    continue
+                if not reopen and unit.states().get(doc,{}).get('state')=='complete' and not (unit.scratch/doc).exists():
+                    continue
+                if doc in state['active']:
+                    if state['active'][doc]['unit_id'] != unit.unit_id:
+                        raise AdmissionBlocked('document_owned_by_another_unit', document=doc)
+                    result = state['active'][doc]
+                    continue
+                result = {'unit_id':unit.unit_id, 'state':'admitted',
+                          'reserved_entries':state['limits']['reserve_entries_per_document'],
+                          'reserved_bytes':state['limits']['reserve_bytes_per_document'],
+                          'observed_pages':0, 'observed_tasks':0, 'admitted_at':int(time.time())}
+                state['active'][doc] = result
+                added = True
+            self._check_reservations(state,new_document=added)
+            _atomic(self.path, state)
+            return result or {'state':'open'}
+
+    @contextmanager
+    def claim(self, unit, document, role, *, reopen=False):
+        """Exclusive document ownership in the bounded ledger, no lease file forest."""
+        from work_units import owner_is_alive, default_owner, LeaseHeld
+        import uuid
+        doc = document['document_id']; token = uuid.uuid4().hex
+        if not reopen:
+            from work_units import TERMINAL_STATES, RETRYABLE_STATES, DEFAULT_MAX_ATTEMPTS
+            latest = unit.states().get(doc,{})
+            if role in ('cpu_processing','model_running') and (unit.is_committed() or
+                    role=='cpu_processing' and (latest.get('state') in TERMINAL_STATES or
+                    latest.get('state') in RETRYABLE_STATES and latest.get('failures',0)>=DEFAULT_MAX_ATTEMPTS)):
+                raise LeaseHeld('Document is already terminal')
+        self.admit(unit, document, reopen=reopen)
+        with self.locked() as state:
+            item = state['active'].get(doc)
+            if item is None:
+                raise LeaseHeld('Document was released before claim')
+            holder = item.get('claim')
+            if holder and owner_is_alive(holder['owner']):
+                raise LeaseHeld(f'Document {doc} is owned by {holder["role"]}')
+            item['claim'] = {'owner':default_owner(), 'role':role, 'token':token}
+            item['state'] = role
+            _atomic(self.path, state)
+        try:
+            yield
+        finally:
+            with self.locked() as state:
+                item = state['active'].get(doc)
+                if item and item.get('claim',{}).get('token') == token:
+                    del item['claim']
+                    _atomic(self.path, state)
+
+    def transition(self, unit, doc, phase):
+        with self.locked() as state:
+            item = state['active'].get(doc)
+            if item and item['unit_id'] == unit.unit_id:
+                item['state'] = phase
+                _atomic(self.path, state)
+
+    def pause(self, unit, detail):
+        with self.locked() as state:
+            for doc,item in state['active'].items():
+                if item['unit_id'] == unit.unit_id and (not detail.get('document') or detail['document']==doc):
+                    item['state'] = 'resource_paused'; item['pause'] = detail
+            _atomic(self.path, state)
+
+    def release(self, unit, doc):
+        """Transfer verified output to staging only after durable scratch removal."""
+        from work_units import read_jsonl
+        with self.locked() as state:
+            item = state['active'].get(doc)
+            if not item or item['unit_id'] != unit.unit_id or (unit.scratch/doc).exists():
+                return False
+            entry = unit.states().get(doc, {})
+            if entry.get('state') != 'complete':
+                return False
+            # Verified segment manifest + durable complete journal is the proof.
+            manifest = unit.folder/'segments'/f'{entry["segment"]}.json'
+            if not manifest.exists() or doc not in json.loads(manifest.read_text())['document_ids']:
+                return False
+            del state['active'][doc]
+            state['released_documents'] += 1
+            _atomic(self.path, state)
+            return True
+
+    def has_claims(self, unit):
+        with self.locked() as state:
+            return any(x['unit_id']==unit.unit_id and x.get('claim') for x in state['active'].values())
+
+    def release_terminal(self, unit):
+        # Exhausted/terminal failures have no segment; the durable unit commit
+        # preserves their provenance. Never release a paused or live document.
+        with self.locked() as state:
+            if not unit.is_committed() or unit.scratch.exists() or unit.workable():
+                return
+            for doc,item in list(state['active'].items()):
+                if item['unit_id']==unit.unit_id and not item.get('claim'):
+                    del state['active'][doc]; state['released_documents'] += 1
+            _atomic(self.path,state)
+
+    def _retirable(self, unit):
+        state = json.loads(self.path.read_text()) if self.path.exists() else {'published_shards':0}
+        if self._publication_files(state):
+            return False
+        if not unit.is_committed() or unit.scratch.exists() or unit.workable():
+            return False
+        if any((unit.folder / name).exists() for name in ['lease.json','lease-chandra.json','lease-granite.json']):
+            return False
+        from work_units import read_jsonl
+        commit = json.loads((unit.folder / 'commit.json').read_text())
+        published_path = self.root / 'dataset' / 'published.json'
+        published = json.loads(published_path.read_text()) if published_path.exists() else {'shards': []}
+        keys = {k for shard in published['shards'] for k in shard.get('segments', [])}
+        for segment in commit['segments']:
+            if f"{unit.unit_id}/{segment['segment']}" not in keys:
+                return False
+        # Manifests transfer to permanent unit state; all other staged entries,
+        # including orphan partials, must have disappeared.
+        folder = unit.folder / 'segments'
+        return not folder.exists() or all(p.is_file() and p.name.startswith('seg-') and p.suffix == '.json' for p in folder.iterdir())
+
+    def retire(self, unit):
+        with self.locked() as state:
+            if unit.unit_id not in state['units'] or any(x['unit_id']==unit.unit_id for x in state['active'].values()) or not self._retirable(unit):
+                return False
+            item = state['units'].pop(unit.unit_id)
+            item.update(state='retired', retired_at=int(time.time()))
+            _atomic(unit.folder / 'admission-retired.json', item)
+            state['retirements'] += 1
+            _atomic(self.path, state)
+            return True
+
+    def snapshot(self):
+        with self.locked() as state:
+            from work_units import read_jsonl
+            pages = tasks = pending = 0
+            for doc,item in state['active'].items():
+                inspection = self.root/'scratch'/item['unit_id']/doc/'pymupdf_inspection.json'
+                if inspection.exists():
+                    count = int(json.loads(inspection.read_text()).get('page_count') or 0)
+                    pages += count; item['observed_pages'] = max(item['observed_pages'],count)
+                unit_tasks = unit_pending = 0
+                for kind in ('chandra','granite'):
+                    folder = self.root/'units'/item['unit_id']/'models'
+                    done = {r['key']:r for r in read_jsonl(folder/f'{kind}.results.jsonl')}
+                    batch = {r['key'] for r in read_jsonl(folder/f'{kind}.tasks.jsonl') if r['doc']==doc}
+                    unit_tasks += len(batch); unit_pending += sum(done.get(k,{}).get('final') is not True for k in batch)
+                item['observed_tasks'] = max(item['observed_tasks'],unit_tasks)
+                tasks += unit_tasks; pending += unit_pending
+            processing, staging = self._pools(state)
+            state['telemetry'] = {'active_units':len({v['unit_id'] for v in state['active'].values()}),
+                                  'open_units':len(state['units']), 'active_documents':len(state['active']),
+                                  'pages_in_scratch':pages, 'model_tasks':tasks, 'pending_tasks':pending,
+                                  'processing':processing,'staging':staging,'usage':self._usage(state)}
+            _atomic(self.path,state)
+            return state
+
+
+def charged_path(path: Path):
+    """Locate a production work-unit tree, without ambient/global run settings."""
+    path = path.absolute()
+    parts = path.parts
+    for i in range(len(parts)-2, 0, -1):
+        if parts[i] in ('scratch', 'units'):
+            root = Path(*parts[:i]); unit = parts[i+1]
+            if (root / 'units' / unit / 'plan.jsonl.gz').exists():
+                if parts[i] == 'units' and 'models' not in parts[i+2:] and 'segments' not in parts[i+2:]:
+                    if not (root / 'admission.json').exists() or unit not in json.loads((root / 'admission.json').read_text()).get('units',{}):
+                        return None  # Permanent plan/journal state is a separate future index milestone.
+                return Admission(root), unit
+    for i in range(len(parts)-2, 0, -1):
+        if parts[i] == 'dataset':
+            root = Path(*parts[:i])
+            if (root / 'admission.json').exists():
+                state = json.loads((root / 'admission.json').read_text())
+                unit = next(iter(state.get('units',{})), None)
+                if unit:
+                    return Admission(root), unit
+    return None
+
+
+@contextmanager
+def artifact(path: Path, logical_bytes: int, entries: int = 1):
+    """Serialize writes; reserve worst-case allocation before creating output.
+
+    The capacity census includes all active trees and orphan publication files.
+    A crashed writer leaves admission intact; the next operation scans actual
+    remnants. No volatile counter is trusted across job/process boundaries.
+    """
+    found = charged_path(path)
+    if found is None:
+        yield
+        return
+    controller, unit = found
+    if getattr(_local, 'root', None) == controller.root:
+        yield
+        return
+    with controller.locked() as state:
+        if unit not in state['units']:
+            raise ResourcePaused('unit_not_open', unit=unit)
+        limits = state['limits']
+        relative = path.absolute().relative_to(controller.root).parts
+        if len(relative)>=3 and relative[0]=='scratch':
+            doc = relative[2]
+            if doc not in state['active'] or state['active'][doc]['unit_id']!=unit:
+                raise ResourcePaused('document_not_admitted',unit=unit,document=doc)
+        if logical_bytes > limits['max_artifact_bytes'] * max(entries, 1):
+            raise ResourcePaused('oversized_artifact', unit=unit, bytes=logical_bytes, limit=limits['max_artifact_bytes'])
+        missing = sum(not p.exists() for p in [path.parent, *path.parent.parents] if p != controller.root and controller.root in p.parents)
+        usage = controller._usage(state)
+        reserve_entries = entries + missing
+        reserve_bytes = logical_bytes + reserve_entries * limits['allocation_quantum']
+        try:
+            controller._check_reservations(state, path.absolute(), reserve_bytes, reserve_entries)
+        except AdmissionBlocked as error:
+            raise ResourcePaused('inflight_high_water', unit=unit, usage=usage,
+                                 operation_bytes=reserve_bytes, operation_entries=reserve_entries,
+                                 **{k:v for k,v in error.detail.items() if k not in ('state','reason')}) from error
+        _local.root = controller.root
+        _local.limits = limits
+        try:
+            yield
+            after = controller._usage(state)
+            if after['entries'] > limits['max_temp_entries'] or after['allocated_bytes'] > limits['max_temp_bytes']:
+                raise ResourcePaused('allocation_allowance_exceeded', unit=unit, usage=after)
+        finally:
+            _local.root = None
+            _local.limits = None
+
+
+def artifact_limit(path: Path):
+    found = charged_path(path)
+    if not found:
+        return None
+    if getattr(_local, 'root', None) == found[0].root:
+        return _local.limits['max_artifact_bytes']
+    with found[0].locked() as state:
+        return state['limits']['max_artifact_bytes']
+
+
+class BoundedBuffer(io.BytesIO):
+    """Library encoders write to a capped RAM buffer before GPFS admission."""
+    def __init__(self, path: Path):
+        super().__init__()
+        self.name = str(path)
+        self.limit = artifact_limit(path)
+
+    def write(self, data):
+        end = self.tell() + len(data)
+        if self.limit is not None and end > self.limit:
+            raise ResourcePaused('oversized_artifact', path=self.name, bytes=end, limit=self.limit)
+        return super().write(data)
+
+
+def mkdir(path: Path, **kwargs):
+    if path.exists():
+        return
+    missing = [p for p in [path, *path.parents] if not p.exists()]
+    with artifact(path, 0, 1):
+        path.mkdir(**kwargs)
+        for p in missing:
+            fsync_directory(p)
+            fsync_directory(p.parent)
+
+
+@contextmanager
+def mutation(path: Path):
+    """Deletes share the writer lock so census/accounting cannot race cleanup."""
+    found = charged_path(path)
+    if found is None or getattr(_local,'root',None)==found[0].root:
+        yield
+        return
+    controller,_ = found
+    with controller.locked() as state:
+        _local.root = controller.root
+        _local.limits = state['limits']
+        try:
+            yield
+        finally:
+            _local.root = None
+            _local.limits = None
+
+
+def cleanup(path: Path):
+    with mutation(path):
+        _cleanup(path)
+
+
+def _cleanup(path: Path):
+    """Idempotent, observable cleanup; callers must retain admission on failure."""
+    if path.exists():
+        try:
+            shutil.rmtree(path)
+        except OSError as error:
+            raise ResourcePaused('cleanup_incomplete', path=str(path), error=str(error)) from error
+    if path.exists():
+        raise ResourcePaused('cleanup_incomplete', path=str(path))
+    if path.parent.exists():
+        fsync_directory(path.parent)
+
+
+def controlled_stage(function):
+    """Every production stage imports/reuses admission; pauses aren't failures."""
+    from functools import wraps
+    @wraps(function)
+    def run(unit, *args, **kwargs):
+        if function.__name__ == 'run_cpu':
+            from warc_sources import ensure_outside
+            ensure_outside(unit.root, args[0] if args else kwargs.get('protected', []))
+        controller = Admission(unit.root)
+        try:
+            admitted = {'state':'open'} if function.__name__=='run_cpu' else controller.ensure_unit(unit)
+            if admitted['state'] == 'retired':
+                return {'state':'retired'}
+            return function(unit, *args, **kwargs)
+        except AdmissionBlocked as error:
+            return error.detail
+        except ResourcePaused as error:
+            controller.pause(unit, error.detail)
+            return error.detail
+    return run

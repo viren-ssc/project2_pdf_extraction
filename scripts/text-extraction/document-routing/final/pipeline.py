@@ -13,6 +13,7 @@ import os
 import subprocess
 import time
 from collections import defaultdict
+from resource_admission import mkdir as resource_mkdir
 from pathlib import Path
 from typing import Any
 from text_quality import clean_page, load_config
@@ -403,7 +404,7 @@ def render_pdf_page_at_dpi(
             pixmap = page.get_pixmap(dpi=dpi, alpha=False)
             replace_output_file(
                 image_path,
-                lambda temporary_path: pixmap.save(str(temporary_path)),
+                lambda output: output.write(pixmap.tobytes("png")),
             )
             return {
                 "renderer": "pymupdf",
@@ -602,7 +603,7 @@ def run_docling_extraction(
         chandra_page_folder,
         chandra_results_folder,
     ):
-        folder.mkdir(parents=True, exist_ok=True)
+        resource_mkdir(folder, parents=True, exist_ok=True)
 
     inspection = read_json(inspection_path)
     document_is_scanned = bool(

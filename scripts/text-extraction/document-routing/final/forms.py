@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from resource_admission import mkdir as resource_mkdir
 from pathlib import Path
 from typing import Any
 
@@ -468,7 +469,7 @@ def run_form_processing(
     manifest = read_json(manifest_path)
     all_widgets = read_json(widgets_path)
     forms_folder = output_folder / "forms"
-    forms_folder.mkdir(parents=True, exist_ok=True)
+    resource_mkdir(forms_folder, parents=True, exist_ok=True)
 
     widgets_by_page: dict[int, list[dict[str, Any]]] = defaultdict(list)
 

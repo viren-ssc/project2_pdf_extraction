@@ -12,6 +12,9 @@ HOME. The source repository and small Slurm logs stay under HOME.
 
 ```text
 <root>/
+  admission.json                          bounded document reservations, open-unit/staging ownership, telemetry
+  .admission.lock                        cross-node POSIX resource lock
+  publish.lease.json                     exclusive publisher (while active)
   discovery/<label>/<archive dir>.jsonl     candidates + archive_done lines (append-only)
   plan/generation-NNNN.{json,ids,rejected.jsonl.gz}
   units/gNNNN-uNNNNN/
@@ -30,6 +33,8 @@ HOME. The source repository and small Slurm logs stay under HOME.
     published.json
 ```
 
-Scratch is shared GPFS because the CPU, model, and commit stages run in
-different jobs. It holds roughly 160-210 files per in-flight document, so
-bound it by the number of concurrently active units.
+Scratch is shared GPFS because CPU, model and commit stages run in different
+jobs. Temporary density varies greatly with pages/tasks; the historical 160–210
+entries/PDF heuristic is not an upper bound. Persistent admission and guarded
+artifact writes now bound the active working set through verified publication
+and cleanup. See [active-work-admission.md](active-work-admission.md).

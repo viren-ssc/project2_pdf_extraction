@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from resource_admission import mkdir as resource_mkdir
 from pathlib import Path
 from typing import Any
 
@@ -98,8 +99,8 @@ def run_inspection(
 
     native_text_folder = output_folder / "pages" / "native-text"
     forms_folder = output_folder / "forms"
-    native_text_folder.mkdir(parents=True, exist_ok=True)
-    forms_folder.mkdir(parents=True, exist_ok=True)
+    resource_mkdir(native_text_folder, parents=True, exist_ok=True)
+    resource_mkdir(forms_folder, parents=True, exist_ok=True)
 
     pages: list[dict[str, Any]] = []
     all_widgets: list[dict[str, Any]] = []

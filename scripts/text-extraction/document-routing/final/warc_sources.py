@@ -317,7 +317,7 @@ def directory_candidates(directory: Path) -> Iterator[dict[str, Any]]:
                     yield {**base, "zip_member": None, **candidate}
 
 
-def materialize_file(source: dict[str, Any], destination: Path) -> str:
+def materialize_file(source: dict[str, Any], destination: Path, limits: SourceLimits = SourceLimits()) -> str:
     """Materialize a plain-file source (validation inputs)."""
 
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -326,9 +326,9 @@ def materialize_file(source: dict[str, Any], destination: Path) -> str:
         with open_read_only(Path(source["archive"])) as stream, temporary.open("wb") as sink:
             if source.get("zip_member"):
                 with zipfile.ZipFile(io.BytesIO(stream.read())) as archive, archive.open(source["zip_member"]) as member:
-                    digest, _ = _hash_stream(member, b"", SourceLimits().max_payload_bytes, sink=sink)
+                    digest, _ = _hash_stream(member, b"", limits.max_payload_bytes, sink=sink)
             else:
-                digest, _ = _hash_stream(stream, b"", SourceLimits().max_payload_bytes, sink=sink)
+                digest, _ = _hash_stream(stream, b"", limits.max_payload_bytes, sink=sink)
         if digest != source["sha256"]:
             raise ValueError(f"source_hash_mismatch:{digest}")
         os.replace(temporary, destination)
