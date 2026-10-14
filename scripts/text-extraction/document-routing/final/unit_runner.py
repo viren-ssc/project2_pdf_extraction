@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from resource_admission import (Admission, AdmissionBlocked, ResourcePaused, artifact, artifact_limit, cleanup,
-                                controlled_stage, fsync_directory, mutation, mkdir as resource_mkdir)
+                                controlled_stage, fsync_directory, mutation, rename, mkdir as resource_mkdir)
 
 from work_units import (
     DEFAULT_MAX_ATTEMPTS,
@@ -202,7 +202,7 @@ def append_model_tasks(unit: WorkUnit, document_ids: list[str]) -> dict[str, int
             for task in read_jsonl(unit.scratch / document_id / filename):
                 key = task_key(document_id, kind, task)
                 if key not in known:
-                    new.append({"key": key, "doc": document_id, "task": task})
+                    new.append({"key": key, "doc": document_id, "task": task, "created_epoch": time.time()})
         append_jsonl(batch, new)
         counts[kind] = len(new)
     return counts
@@ -303,7 +303,10 @@ def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
         unit.event('cpu_done',**counts,model_tasks=task_counts,seconds=round(time.time()-started,1))
     result = {**counts,'model_tasks':task_counts}
     if blocked_detail: result.update(blocked_detail[-1])
-    elif paused_detail: result.update(paused_detail[-1])
+    if paused_detail:
+        detail = next((d for d in paused_detail if d.get('reason') not in
+                       ('inflight_high_water','active_work_budget')), paused_detail[-1])
+        result.update(detail)
     return result
 
 
@@ -372,16 +375,14 @@ def _run_granite_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
     resource_mkdir(temporary, parents=True, exist_ok=True)
     write_run_json(temporary / "granite_metadata.json", metadata)
     cleanup(output)
-    with mutation(output):
-        os.rename(temporary, output)
-        fsync_directory(output.parent)
+    rename(temporary, output)
     from content_coverage import compact_model_evidence
     return {"status": metadata.get("status"), "error": metadata.get("error"),
             "evidence": compact_model_evidence(metadata, "granite")}
 
 
 @controlled_stage
-def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurrency: int = 8,
+def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurrency: int = 1,
                retry_failed: bool = False) -> dict[str, int]:
     """Process all unresolved tasks of one model kind; one results line per task.
 
@@ -389,97 +390,133 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
     (e.g. after an infrastructure fault such as a wrong endpoint).
     """
 
+    if kind not in MODEL_KINDS or concurrency < 1:
+        raise ValueError("Expected a supported model kind and positive concurrency")
     runner = _run_chandra_task if kind == "chandra" else _run_granite_task
     known = _model_results(unit,kind)
     if all(known.get(task['key'],{}).get('final') is True and
            (not retry_failed or known[task['key']].get('status')=='success')
            for task in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl')):
         return {'processed':0,'failed':0,'transient':0}
-    with UnitLease(unit.folder / f"lease-{kind}.json", default_owner(), LEASE_SECONDS):
-        done = _model_results(unit, kind)
+    done = _model_results(unit, kind)
 
-        def unresolved(key: str) -> bool:
-            result = done.get(key, {})
-            return result.get("final") is not True or (retry_failed and result.get("status") != "success")
+    def unresolved(key: str, results) -> bool:
+        result = results.get(key, {})
+        return result.get("final") is not True or (retry_failed and result.get("status") != "success")
 
-        pending = [item for item in read_jsonl(unit.folder / "models" / f"{kind}.tasks.jsonl")
-                   if unresolved(item["key"])]
-        results_path = unit.folder / "models" / f"{kind}.results.jsonl"
-        lock = threading.Lock()
-        counts = {"processed": 0, "failed": 0, "transient": 0}
+    results_path = unit.folder / "models" / f"{kind}.results.jsonl"
+    lock = threading.Lock()
+    counts = {"processed": 0, "failed": 0, "transient": 0}
 
-        def process(item: dict[str, Any]) -> None:
-            started = time.perf_counter()
-            previous = done.get(item["key"], {})
-            attempt = int(previous.get("attempt", 0)) + 1
-            try:
-                outcome = runner(item, endpoint, model_id)
-                final = True
-            except Exception as error:
-                from content_coverage import compact_model_evidence
-                outcome = {"status": "transient_failure", "error": f"{type(error).__name__}: {error}"}
-                outcome["evidence"] = compact_model_evidence({**outcome,
-                    "model_requests": getattr(error, "model_requests", []),
-                    "output_warnings": getattr(error, "output_warnings", []),
-                    **getattr(error, "component_evidence", {})}, kind)
-                final = attempt - int(previous.get("retry_base", 0)) >= DEFAULT_MAX_ATTEMPTS
-            entry = {"key": item["key"], "doc": item["doc"], "attempt": attempt, "final": final,
-                     "seconds": round(time.perf_counter() - started, 3), **outcome}
-            if previous.get("final") is True:
-                entry["retry_base"] = attempt - 1
-            elif "retry_base" in previous:
-                entry["retry_base"] = previous["retry_base"]
-            with lock:
-                append_jsonl(results_path, [entry])
-                counts["processed"] += 1
-                counts["failed"] += outcome.get("status") != "success"
-                counts["transient"] += not final
+    def process(item: dict[str, Any]) -> None:
+        started = time.perf_counter()
+        previous = done.get(item["key"], {})
+        attempt = int(previous.get("attempt", 0)) + 1
+        try:
+            outcome = runner(item, endpoint, model_id)
+            final = True
+        except Exception as error:
+            from content_coverage import compact_model_evidence
+            outcome = {"status": "transient_failure", "error": f"{type(error).__name__}: {error}"}
+            outcome["evidence"] = compact_model_evidence({**outcome,
+                "model_requests": getattr(error, "model_requests", []),
+                "output_warnings": getattr(error, "output_warnings", []),
+                **getattr(error, "component_evidence", {})}, kind)
+            final = attempt - int(previous.get("retry_base", 0)) >= DEFAULT_MAX_ATTEMPTS
+        entry = {"key": item["key"], "doc": item["doc"], "attempt": attempt, "final": final,
+                 "seconds": round(time.perf_counter() - started, 3),
+                 "endpoint": endpoint, "owner": default_owner(),
+                 "started_epoch": time.time() - (time.perf_counter() - started),
+                 "finished_epoch": time.time(),
+                 "task_wait_seconds": (round(time.time()-float(item["created_epoch"])-(time.perf_counter()-started),3)
+                                       if item.get("created_epoch") else None), **outcome}
+        if previous.get("final") is True:
+            entry["retry_base"] = attempt - 1
+        elif "retry_base" in previous:
+            entry["retry_base"] = previous["retry_base"]
+        with lock:
+            append_jsonl(results_path, [entry])
+            done[item["key"]] = entry
+            counts["processed"] += 1
+            counts["failed"] += outcome.get("status") != "success"
+            counts["transient"] += not final
 
-        documents = {d['document_id']:d for d in unit.documents()}
-        def process_document(pair):
-            doc, batch = pair
-            # Completed/released documents never resurrect from historical tasks.
-            if unit.states().get(doc,{}).get('state') == 'complete':
-                return True
-            try:
-                with Admission(unit.root).claim(unit,documents[doc],'model_running'):
-                    for item in batch: process(item)
-                    all_final = all(
-                        _model_results(unit,k).get(task['key'],{}).get('final') is True
-                        for k in MODEL_KINDS for task in read_jsonl(unit.folder/'models'/f'{k}.tasks.jsonl')
-                        if task['doc']==doc)
-                    Admission(unit.root).transition(unit,doc,'ready_to_commit' if all_final else 'waiting_models')
-                return True
-            except LeaseHeld:
-                return False
-        # Refill while this pass has in-flight model requests. Newly CPU-ready
-        # siblings must not wait for one slow request's original task snapshot.
-        seen = set()
-        running = {}
-        with ThreadPoolExecutor(max_workers=concurrency) as executor:
-            while True:
-                groups = {}
-                for item in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl'):
-                    if item['key'] not in seen and unresolved(item['key']):
-                        groups.setdefault(item['doc'],[]).append(item)
-                for doc,batch in groups.items():
-                    if doc not in running.values() and len(running)<concurrency:
-                        seen.update(item['key'] for item in batch)
-                        future=executor.submit(process_document,(doc,batch))
-                        running[future]=doc
-                        future.batch_keys={item['key'] for item in batch}
-                if not running:
-                    break
-                finished,_=wait(running,timeout=.1,return_when=FIRST_COMPLETED)
-                for future in finished:
-                    processed=future.result()
-                    del running[future]
-                    if not processed and running:
-                        # CPU may still hold its claim between durable task append
-                        # and final result/journal writes. Retry while other model
-                        # requests run; never keep a job alive solely for busy PDFs.
-                        seen.difference_update(future.batch_keys)
+    documents = {d['document_id']:d for d in unit.documents()}
+    def process_document(pair):
+        doc, batch = pair
+        # Completed/released documents never resurrect from historical tasks.
+        if unit.states().get(doc,{}).get('state') == 'complete':
+            return True
+        try:
+            with Admission(unit.root).claim(unit,documents[doc],'model_running',
+                                            model_kind=kind,endpoint=endpoint):
+                # The claim, not the initial task snapshot, is final-result
+                # authority. Another endpoint may have completed this PDF while
+                # we were choosing it. Never repeat an already final task.
+                current = _model_results(unit, kind)
+                for item in batch:
+                    previous = current.get(item['key'], {})
+                    if previous.get('final') is True:
+                        original = known.get(item['key'], {})
+                        if (not retry_failed or previous.get('status') == 'success' or
+                                previous.get('attempt') != original.get('attempt')):
+                            continue
+                    done[item['key']] = previous
+                    process(item)
+                    current[item['key']] = done[item['key']]
 
+                all_final = all(
+                    _model_results(unit,k).get(task['key'],{}).get('final') is True
+                    for k in MODEL_KINDS for task in read_jsonl(unit.folder/'models'/f'{k}.tasks.jsonl')
+                    if task['doc']==doc)
+                Admission(unit.root).transition(unit,doc,'ready_to_commit' if all_final else 'waiting_models')
+            return True
+        except LeaseHeld:
+            return False
+    # Refill while this pass has in-flight model requests. Newly CPU-ready
+    # siblings must not wait for one slow request's original task snapshot.
+    seen = set()
+    running = {}
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        while True:
+            # Advisory skip avoids repeatedly contending for the first owned
+            # PDF. Liveness queries stay outside global admission ownership;
+            # claim() still arbitrates every race and is final authority.
+            from work_units import owner_is_alive
+            active = json.loads((unit.root/'admission.json').read_text())['active']
+            owners = {}
+            busy = set()
+            for doc, state in active.items():
+                holder = state.get('claim')
+                if state['unit_id'] != unit.unit_id or not holder:
+                    continue
+                owner = holder['owner']
+                if owner not in owners:
+                    owners[owner] = owner_is_alive(owner)
+                if owners[owner]:
+                    busy.add(doc)
+            latest = _model_results(unit, kind)
+            groups = {}
+            for item in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl'):
+                if item['doc'] not in busy and item['key'] not in seen and unresolved(item['key'], latest):
+                    groups.setdefault(item['doc'],[]).append(item)
+            for doc,batch in groups.items():
+                if doc not in running.values() and len(running)<concurrency:
+                    seen.update(item['key'] for item in batch)
+                    future=executor.submit(process_document,(doc,batch))
+                    running[future]=doc
+                    future.batch_keys={item['key'] for item in batch}
+            if not running:
+                break
+            finished,_=wait(running,timeout=.1,return_when=FIRST_COMPLETED)
+            for future in finished:
+                processed=future.result()
+                del running[future]
+                if not processed and running:
+                    # CPU may still hold its claim between durable task append
+                    # and final result/journal writes. Retry while other model
+                    # requests run; never keep a job alive solely for busy PDFs.
+                    seen.difference_update(future.batch_keys)
     return counts
 
 

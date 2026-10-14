@@ -93,11 +93,20 @@ def selected_units(root: Path, values: list[str] | None) -> list[WorkUnit]:
     return units
 
 
+def stage_exit(result):
+    """Capacity is resumable (3); accounting/durability faults need review (4)."""
+    if (result.get('state') == 'resource_paused' and
+            result.get('reason') not in ('inflight_high_water', 'active_work_budget')):
+        return 4
+    return 3 if (result.get('state') in ('admission_blocked','resource_paused') or
+                 result.get('paused',0)) else 0
+
+
 def command_cpu(args: argparse.Namespace) -> None:
     from unit_runner import run_cpu
 
     root = checked_root(args.root)
-    blocked = False
+    exit_code = 0
     from generation_plan import materialize_unit, next_planned_unit
     def admitted_units():
         seen = set()
@@ -120,16 +129,18 @@ def command_cpu(args: argparse.Namespace) -> None:
             if not unit.is_committed():
                 result = run_cpu(unit, protected_roots(), args.workers, getattr(args,"capacity_wait",0))
                 print(json.dumps({"unit": unit.unit_id, **result}))
-                blocked |= result.get('state') in ('admission_blocked', 'resource_paused') or result.get('paused',0) > 0
+                exit_code = max(exit_code, stage_exit(result))
+                if exit_code == 4:
+                    break
                 if result.get('state')=='admission_blocked':
                     break
     except AdmissionBlocked as error:
         print(json.dumps(error.detail))
-        blocked = True
+        exit_code = 3
     except ResourcePaused as error:
         print(json.dumps(error.detail))
-        blocked = True
-    return 3 if blocked else 0
+        exit_code = stage_exit(error.detail)
+    return exit_code
 
 
 def endpoint_from(value: str) -> str:
@@ -161,6 +172,7 @@ def command_models(args: argparse.Namespace) -> None:
     root = checked_root(args.root)
     endpoint = endpoint_from(args.endpoint)
     verify_endpoint_model(endpoint, args.model_id)
+    exit_code = 0
     for unit in selected_units(root, args.unit):
         if unit.is_committed() or not (unit.folder / "models" / f"{args.kind}.tasks.jsonl").exists():
             continue
@@ -170,15 +182,25 @@ def command_models(args: argparse.Namespace) -> None:
             print(json.dumps({"unit": unit.unit_id, "kind": args.kind, "skipped": str(error)}))
             continue
         print(json.dumps({"unit": unit.unit_id, "kind": args.kind, **result}))
+        exit_code = max(exit_code, stage_exit(result))
+        if exit_code == 4:
+            break
+    return exit_code
 
 
 def command_commit(args: argparse.Namespace) -> None:
     from unit_runner import run_commit
 
     root = checked_root(args.root)
+    exit_code = 0
     for unit in selected_units(root, args.unit):
         if not unit.is_committed():
-            print(json.dumps({"unit": unit.unit_id, **run_commit(unit, args.segment_size)}))
+            result = run_commit(unit, args.segment_size)
+            print(json.dumps({"unit": unit.unit_id, **result}))
+            exit_code = max(exit_code, stage_exit(result))
+            if exit_code == 4:
+                break
+    return exit_code
 
 
 def command_publish(args: argparse.Namespace) -> None:
@@ -213,11 +235,17 @@ def command_compact(args):
     from unit_compaction import compact_available, compact_unit
     from control_state import checked_run
     root = checked_root(str(checked_run(args.root)))
+    failed = False
     if args.unit:
         for unit in args.unit:
-            print(json.dumps(compact_unit(root, unit)))
+            result = compact_unit(root, unit)
+            print(json.dumps(result))
+            failed |= bool(result.get('failed')) or result.get('state') == 'compaction_failed'
     else:
-        print(json.dumps(compact_available(root, args.limit)))
+        result = compact_available(root, args.limit)
+        print(json.dumps(result))
+        failed = bool(result.get('failed'))
+    return 1 if failed else 0
 
 
 def _command_publish(args: argparse.Namespace) -> None:
@@ -449,7 +477,8 @@ def build_parser() -> argparse.ArgumentParser:
     models.add_argument("--kind", choices=("chandra", "granite"), required=True)
     models.add_argument("--endpoint", required=True, help="host:port, URL, or endpoint.ready file")
     models.add_argument("--model-id", required=True)
-    models.add_argument("--concurrency", type=int, default=8)
+    models.add_argument("--concurrency", type=int, default=1,
+                        help="Concurrent PDFs per endpoint (use 1 for a distributed endpoint pool)")
     models.add_argument("--retry-failed", action="store_true",
                         help="Also re-run tasks whose final result was a failure")
     commit = sub.add_parser("commit", help="Assemble and durably commit ready documents")
@@ -485,7 +514,7 @@ def main() -> None:
         return handlers[args.command](args)
     except (AdmissionBlocked, ResourcePaused) as error:
         print(json.dumps(error.detail))
-        return 3
+        return stage_exit(error.detail)
     except LeaseHeld as error:
         print(json.dumps({"state":"admission_blocked", "reason":"stage_busy", "detail":str(error)}))
         return 3

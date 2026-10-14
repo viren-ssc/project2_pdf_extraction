@@ -91,7 +91,7 @@ cd scripts/text-extraction/document-routing/final
 * Unreadable PDFs are reported as `extraction_failure` rather than `invalid_input`.
 * `models --retry-failed` retries content failures as well as infrastructure failures.
 * Work units are sized by document count; very long documents dominate unit wall time.
-* Model passes must be resubmitted when new tasks appear after a pass.
+* Bounded CPU/model/downstream refill is supported; see `docs/bounded-pipeline-refill.md`.
 * Small shards produced by reopened units are not compacted.
 * Legacy assembly marks a chart with rejected CSV as `missing`. Q2 separately
   preserves validated descriptions, structured-data outcomes and conservative

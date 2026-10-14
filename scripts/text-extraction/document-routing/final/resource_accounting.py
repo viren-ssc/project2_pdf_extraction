@@ -14,6 +14,7 @@ the same scope lock may reconcile it; elapsed time never revokes ownership.
 from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 
 KEYS = ('entries', 'logical_bytes', 'allocated_bytes')
@@ -125,6 +126,87 @@ def _guard(controller, scope):
             raise LeaseHeld('Unit control state is compacted; use compact retry')
 
 
+def dirty_file(handle):
+    """Keep stream capacity charged until GPFS allocation is durable.
+
+    A nested encoder can close its own handle before outer reconciliation.
+    Duplicate once per inode, batching nested row-group encoder callbacks.
+    """
+    from resource_admission import _local
+    dirty = getattr(_local, 'dirty_files', None)
+    if dirty is not None:
+        info = os.fstat(handle.fileno())
+        key = info.st_dev, info.st_ino
+        if key not in dirty:
+            dirty[key] = os.dup(handle.fileno())
+
+
+def sync_dirty_files():
+    from resource_admission import _local
+    dirty = getattr(_local, 'dirty_files', {})
+    try:
+        for fd in dirty.values():
+            os.fsync(fd)
+    except OSError as error:
+        from resource_admission import ResourcePaused
+        raise ResourcePaused('durability_incomplete', scope=list(_local.scope),
+                             error=str(error)) from error
+    finally:
+        for fd in dirty.values():
+            os.close(fd)
+        _local.dirty_files = {}
+
+
+def recover_pending(controller, view, scope):
+    """Flush a dead writer's scope before trusting st_blocks on GPFS.
+
+    Scope ownership, never elapsed time, proves the writer cannot still run.
+    This rare recovery walk is bounded to the abandoned scope, outside global
+    ownership. Normal operations and status do not perform this walk.
+    """
+    if scope[0] == 'document':
+        item = view['active'].get(scope[2], {})
+        paths = [controller.root/'scratch'/scope[1]/scope[2]]
+    elif scope[0] == 'unit':
+        item = view['units'].get(scope[1], {})
+        paths = [controller.root/'units'/scope[1]]
+    else:
+        item = view.get('accounting', {}).get('system', {})
+        paths = [controller.root/'q3c-staging', *controller._publication_files(view)]
+        pending = controller.root/'q3c-staging'
+        for marker in pending.glob('*/plan-commit.json'):
+            transaction = json.loads(marker.read_text())
+            generation = transaction['generation']
+            if not (controller.root/'plan'/f'generation-{generation:04d}.json').exists():
+                paths.extend(controller.root/'plan'/f'generation-{generation:04d}.{suffix}'
+                             for suffix in ('ids','hashes','rejected.jsonl.gz','plans.gz','locators.sqlite'))
+                if not transaction.get('unit_plan'):
+                    paths.extend(controller.root/'units'/unit for unit in transaction['units'])
+    if not item.get('write_in_progress'):
+        return
+    def flush(path):
+        if path.is_symlink():
+            raise ValueError(f'Charged entry is a symlink: {path}')
+        if not path.exists():
+            return
+        if path.is_dir():
+            with os.scandir(path) as children:
+                for child in children:
+                    flush(Path(child.path))
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    try:
+        for path in paths:
+            flush(path)
+    except OSError as error:
+        from resource_admission import ResourcePaused
+        raise ResourcePaused('durability_incomplete', scope=list(scope),
+                             error=str(error)) from error
+
+
 @contextmanager
 def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, exclusive=False):
     from resource_admission import (_atomic, _local, AdmissionBlocked, ResourcePaused)
@@ -133,6 +215,7 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
         # A prior operation may have died after persisting its reservation.
         # Scope ownership excludes its writer before any reservation is reduced.
         view = json.loads(controller.path.read_text())
+        recover_pending(controller, view, scope)
         actual = measure(controller, view, scope)
         with controller.locked() as state:
             _guard(controller, scope)
@@ -142,22 +225,40 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
             limits = state['limits']
             if not deleting and logical_bytes > limits['max_artifact_bytes'] * max(entries, 1):
                 raise ResourcePaused('oversized_artifact', bytes=logical_bytes, limit=limits['max_artifact_bytes'])
-            missing = sum(not p.exists() for p in [path.parent, *path.parent.parents]
-                          if p != controller.root and controller.root in p.parents)
-            reserve_entries = 0 if deleting else entries + missing
-            reserve_bytes = 0 if deleting else logical_bytes + reserve_entries * limits['allocation_quantum']
+            missing = [p for p in [path.parent, *path.parent.parents]
+                       if p != controller.root and controller.root in p.parents and not p.exists()]
+            allowance = pair()
             pool = _pool(scope, path, controller.root)
-            charged = item['usage'] if scope[0] == 'document' else item['usage'][pool]
-            charged['entries'] += reserve_entries
-            charged['allocated_bytes'] += reserve_bytes
-            charged['logical_bytes'] += logical_bytes if not deleting else 0
+            if not deleting:
+                allowance[pool]['entries'] += entries
+                allowance[pool]['logical_bytes'] += logical_bytes
+                allowance[pool]['allocated_bytes'] += logical_bytes + entries * limits['allocation_quantum']
+                for parent in missing:
+                    target = allowance[_pool(scope, parent, controller.root)]
+                    target['entries'] += 1
+                    target['allocated_bytes'] += limits['allocation_quantum']
+                # Existing parent metadata can grow too. A segments directory
+                # is staging, but its unit parent belongs to processing.
+                parent_pool = _pool(scope, path.parent, controller.root)
+                allowance[parent_pool]['allocated_bytes'] += limits['allocation_quantum']
+            reserve_entries = sum(a['entries'] for a in allowance.values())
+            reserve_bytes = sum(a['allocated_bytes'] for a in allowance.values())
+            if scope[0] == 'document':
+                for key in KEYS:
+                    item['usage'][key] += sum(a[key] for a in allowance.values())
+            else:
+                for name in allowance:
+                    for key in KEYS:
+                        item['usage'][name][key] += allowance[name][key]
             if not deleting:
                 try:
                     controller._check_reservations(state, new_document=False)
                 except AdmissionBlocked as error:
                     raise ResourcePaused('inflight_high_water', **{k:v for k,v in error.detail.items()
                                                                if k not in ('state', 'reason')}) from error
-            item['write_in_progress'] = {'scope':list(scope), 'bytes':reserve_bytes, 'entries':reserve_entries}
+            item['write_in_progress'] = {'scope':list(scope), 'bytes':reserve_bytes, 'entries':reserve_entries,
+                                         'path':str(path), 'logical_bytes':logical_bytes,
+                                         'upper':json.loads(json.dumps(item['usage']))}
             _atomic(controller.path, state)
         # The global lock has been released. The persisted upper bound covers
         # every byte/entry this operation may create, including atomic temps.
@@ -177,23 +278,28 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
                         active['usage'] = measure(controller, state, ('document', scope[1], doc))
             _atomic(controller.path, state)
             if over:
-                raise ResourcePaused('allocation_allowance_exceeded', scope=list(scope), usage=measured)
+                raise ResourcePaused('allocation_allowance_exceeded', scope=list(scope),
+                                     path=str(path), upper=upper, usage=measured)
         try:
             if exclusive:
                 with controller.locked() as state:
                     _local.root, _local.limits = controller.root, limits
                     _local.scope, _local.exclusive = scope, True
+                    _local.dirty_files = {}
                     try:
                         yield
                     finally:
+                        sync_dirty_files()
                         _local.root = _local.limits = None
                         finish(state, measure(controller, state, scope))
             else:
                 _local.root, _local.limits = controller.root, limits
                 _local.scope, _local.exclusive = scope, False
+                _local.dirty_files = {}
                 try:
                     yield
                 finally:
+                    sync_dirty_files()
                     _local.root = _local.limits = None
                     view = json.loads(controller.path.read_text())
                     measured = measure(controller, view, scope)
@@ -203,3 +309,4 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
             _local.root = _local.limits = None
             _local.scope = None
             _local.exclusive = False
+            _local.dirty_files = None

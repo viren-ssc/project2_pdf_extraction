@@ -323,7 +323,7 @@ class Admission:
             return result or {'state':'open'}
 
     @contextmanager
-    def claim(self, unit, document, role, *, reopen=False):
+    def claim(self, unit, document, role, *, reopen=False, model_kind=None, endpoint=None):
         """Exclusive document ownership in the bounded ledger, no lease file forest."""
         from work_units import owner_is_alive, default_owner, LeaseHeld
         import uuid
@@ -343,7 +343,10 @@ class Admission:
             holder = item.get('claim')
             if holder and owner_is_alive(holder['owner']):
                 raise LeaseHeld(f'Document {doc} is owned by {holder["role"]}')
-            item['claim'] = {'owner':default_owner(), 'role':role, 'token':token}
+            item['claim'] = {'owner':default_owner(), 'role':role, 'token':token,
+                             'claimed_epoch':time.time()}
+            if model_kind is not None:
+                item['claim'].update(model_kind=model_kind, endpoint=endpoint)
             item['state'] = role
             _atomic(self.path, state)
         try:
@@ -613,6 +616,22 @@ def mutation(path: Path, *, historical_unit=None):
         yield
 
 
+def rename(source: Path, destination: Path):
+    """Rename within one scope, reserving parent-directory allocation first."""
+    from resource_accounting import scope_for
+    source, destination = Path(source), Path(destination)
+    found = charged_path(destination)
+    if found and scope_for(found[0].root, source) != scope_for(found[0].root, destination):
+        raise ValueError('Rename escapes its reserved accounting scope')
+    # One metadata entry allowance covers directory block growth; the source
+    # inode/data are already charged. No payload is written or duplicated.
+    with artifact(destination, 0):
+        os.rename(source, destination)
+        fsync_directory(destination.parent)
+        if source.parent != destination.parent:
+            fsync_directory(source.parent)
+
+
 def cleanup(path: Path):
     with mutation(path):
         _cleanup(path)
@@ -670,6 +689,9 @@ class ChargedFile(io.FileIO):
         if self.limit is not None and end > self.limit:
             raise ResourcePaused('oversized_artifact', path=str(self.path), bytes=end, limit=self.limit)
         with artifact(self.path, len(data)):
+            from resource_accounting import dirty_file
+            # Register before write: partial writes/exceptions need durability too.
+            dirty_file(self)
             return super().write(data)
 
     def durable(self):

@@ -25,7 +25,7 @@ class ExactHashIndex:
     def __init__(self, path: Path):
         self.path = Path(path)
         mkdir(self.path.parent, parents=True, exist_ok=True)
-        with artifact(self.path, 65536):
+        with artifact(self.path, 65536, entries=2):
             self.db = sqlite3.connect(self.path, timeout=60)
             self.db.execute("PRAGMA cache_size=-8192")
             self.db.execute("PRAGMA temp_store=FILE")

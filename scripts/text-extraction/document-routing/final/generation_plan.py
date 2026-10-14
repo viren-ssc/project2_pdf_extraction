@@ -19,7 +19,7 @@ import re
 import sqlite3
 
 from exact_hash_index import dataset_lock
-from resource_admission import Admission, ChargedFile, artifact, fsync_directory, mkdir
+from resource_admission import Admission, ChargedFile, artifact, fsync_directory, mkdir, rename
 
 
 class UnitIds(Sequence):
@@ -252,8 +252,7 @@ def materialize_unit(root, unit_id, checkpoint=lambda stage: None):
                 for block in member_blocks(pack, row):
                     handle.write(block)
                 handle.durable()
-            os.replace(temporary, final)
-            fsync_directory(folder)
+            rename(temporary, final)
             checkpoint('unit_plan_renamed')
             with artifact(root/'plan'/manifest['unit_plan']['index'], 65536):
                 db.execute("UPDATE units SET phase='materialized' WHERE number=?", (number,))
