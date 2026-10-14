@@ -628,9 +628,9 @@ def _write_commit(unit: WorkUnit, plan: dict[str, dict[str, Any]]) -> None:
     payload = (json.dumps(commit,indent=1,ensure_ascii=False)+'\n').encode()
     # The run lock closes the finalization/new-document-claim race. The outer
     # artifact reserves the exact commit bytes before nested atomic writing.
-    with artifact(unit.folder/'commit.json',len(payload)):
+    with artifact(unit.folder/'commit.json',len(payload),exclusive=True):
         state = json.loads((unit.root/'admission.json').read_text())
-        if unit.workable() or any(x['unit_id']==unit.unit_id and x.get('claim') for x in state['active'].values()):
+        if unit.workable() or any(x['unit_id']==unit.unit_id and (x.get('claim') or x.get('write_in_progress')) for x in state['active'].values()):
             return
         write_json(unit.folder/'commit.json',commit)
         cleanup(unit.scratch)

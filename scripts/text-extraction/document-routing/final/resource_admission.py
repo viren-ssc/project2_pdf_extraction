@@ -1,8 +1,8 @@
-"""Persistent working-set admission and serialized, bounded artifact writes.
+"""Persistent admission with durable, scoped artifact reservations.
 
-Only active unit trees are scanned, never historical units or the corpus. The
-run lock is held across each GPFS artifact write, including its capacity check.
-It is released by the OS on process death; admission is deliberately not.
+The run lock protects capacity transfers, not document I/O. Physical usage is
+reconciled under a bounded scope lock; unfinished writes retain their durable
+upper bound after process death. See resource_accounting for the protocol.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import stat as stat_mode
 import threading
 import time
 from contextlib import contextmanager
@@ -35,7 +36,7 @@ DEFAULTS = {
     # Upper allowance per new/rewritten file for GPFS block rounding.
     "allocation_quantum": 8 * 1024 * 1024,
 }
-SCHEMA = "work-admission-2"
+SCHEMA = "work-admission-3"
 _local = threading.local()
 _thread_locks: dict[Path, threading.Lock] = {}
 _thread_locks_guard = threading.Lock()
@@ -76,28 +77,32 @@ def _atomic(path: Path, value: Any) -> None:
 def census(paths: list[Path]) -> dict[str, int]:
     counts = {"entries": 0, "logical_bytes": 0, "allocated_bytes": 0}
     for path in paths:
-        if not path.exists():
+        try:
+            initial = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
             continue
-        if path.is_symlink():
+        if stat_mode.S_ISLNK(initial.st_mode):
             raise ValueError(f"Charged tree is a symlink: {path}")
-        for base, dirs, files in os.walk(path, followlinks=False):
-            for name in [*dirs, *files]:
-                entry = Path(base) / name
-                if entry.is_symlink():
-                    raise ValueError(f"Charged entry is a symlink: {entry}")
-                try:
-                    stat = entry.stat()
-                except FileNotFoundError:
-                    continue
-                counts["entries"] += 1
-                counts["logical_bytes"] += stat.st_size if entry.is_file() else 0
-                counts["allocated_bytes"] += stat.st_blocks * 512
-            counts["entries"] += int(Path(base) == path)
-            if Path(base) == path:
-                try:
-                    counts["allocated_bytes"] += path.stat().st_blocks * 512
-                except FileNotFoundError:
-                    pass
+        counts['entries'] += 1
+        counts['allocated_bytes'] += initial.st_blocks * 512
+        pending = [path] if stat_mode.S_ISDIR(initial.st_mode) else []
+        if stat_mode.S_ISREG(initial.st_mode):
+            counts['logical_bytes'] += initial.st_size
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    try:
+                        measured = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if stat_mode.S_ISLNK(measured.st_mode):
+                        raise ValueError(f'Charged entry is a symlink: {entry.path}')
+                    counts['entries'] += 1
+                    counts['allocated_bytes'] += measured.st_blocks * 512
+                    if stat_mode.S_ISREG(measured.st_mode):
+                        counts['logical_bytes'] += measured.st_size
+                    elif stat_mode.S_ISDIR(measured.st_mode):
+                        pending.append(Path(entry.path))
     return counts
 
 
@@ -156,10 +161,11 @@ class Admission:
                 (self.root/'scratch'/unit, self.root/'units'/unit)]
 
     def _pools(self, state):
-        processing = census(self._paths(state))
-        staging = census([self.root/'units'/unit/'segments' for unit in state['units']])
-        for key in processing:
-            processing[key] -= staging[key]
+        from resource_accounting import pools
+        return pools(self, state)
+
+    def _system_staging(self, state):
+        """Planning/publication scope; never walk document or unit trees."""
         index_staging = census([self.root / 'q3c-staging'])
         for pending in (self.root / 'q3c-staging').glob('*/plan-commit.json'):
             transaction = json.loads(pending.read_text())
@@ -176,14 +182,12 @@ class Admission:
                         index_staging['entries'] += 1
                         index_staging['logical_bytes'] += stat.st_size
                         index_staging['allocated_bytes'] += stat.st_blocks * 512
-        for key in staging:
-            staging[key] += index_staging[key]
         for path in self._publication_files(state):
             stat = path.stat()
-            staging['entries'] += 1
-            staging['logical_bytes'] += stat.st_size
-            staging['allocated_bytes'] += stat.st_blocks * 512
-        return processing, staging
+            index_staging['entries'] += 1
+            index_staging['logical_bytes'] += stat.st_size
+            index_staging['allocated_bytes'] += stat.st_blocks * 512
+        return index_staging
 
     def _usage(self, state):
         processing, staging = self._pools(state)
@@ -201,7 +205,7 @@ class Admission:
 
     def published(self, count):
         """Called only after the fsynced publication manifest is persisted."""
-        with self.locked() as state:
+        with mutation(self.root/'dataset'/'published.json'), self.locked() as state:
             manifest = self.root / 'dataset' / 'published.json'
             actual = len(load_publication_manifest(manifest)['shards']) if manifest.exists() else 0
             if count != actual:
@@ -224,7 +228,7 @@ class Admission:
                     doc_path = doc
                     break
         for doc, item in state['active'].items():
-            actual = census([self.root/'scratch'/item['unit_id']/doc])
+            actual = item['usage']
             extra_bytes = operation_bytes if doc == doc_path else 0
             extra_entries = operation_entries if doc == doc_path else 0
             estimated['allocated_bytes'] += max(item['reserved_bytes'], actual['allocated_bytes']+extra_bytes)-actual['allocated_bytes']
@@ -369,7 +373,7 @@ class Admission:
         from work_units import read_jsonl
         with self.locked() as state:
             item = state['active'].get(doc)
-            if not item or item['unit_id'] != unit.unit_id or (unit.scratch/doc).exists():
+            if not item or item['unit_id'] != unit.unit_id or item.get('write_in_progress') or (unit.scratch/doc).exists():
                 return False
             entry = unit.states().get(doc, {})
             if entry.get('state') != 'complete':
@@ -394,12 +398,14 @@ class Admission:
             if not unit.is_committed() or unit.scratch.exists() or unit.workable():
                 return
             for doc,item in list(state['active'].items()):
-                if item['unit_id']==unit.unit_id and not item.get('claim'):
+                if item['unit_id']==unit.unit_id and not item.get('claim') and not item.get('write_in_progress'):
                     del state['active'][doc]; state['released_documents'] += 1
             _atomic(self.path,state)
 
     def _retirable(self, unit):
         state = json.loads(self.path.read_text()) if self.path.exists() else {'published_shards':0}
+        if state.get('units', {}).get(unit.unit_id, {}).get('write_in_progress'):
+            return False
         if self._publication_files(state):
             return False
         if not unit.is_committed() or unit.scratch.exists() or unit.workable():
@@ -434,27 +440,51 @@ class Admission:
             return True
 
     def snapshot(self):
+        # Read observational page/task metadata without admission ownership.
+        # Capacity itself comes from durable usage/reservations under the lock.
+        from work_units import read_jsonl
+        with self.locked() as view:
+            pass
+        observed = {}
+        batches = {}
+        for unit in {item['unit_id'] for item in view['active'].values()}:
+            folder = self.root/'units'/unit/'models'
+            for kind in ('chandra','granite'):
+                try:
+                    done = {r['key']:r for r in read_jsonl(folder/f'{kind}.results.jsonl')}
+                    by_doc = {}
+                    for row in read_jsonl(folder/f'{kind}.tasks.jsonl'):
+                        by_doc.setdefault(row['doc'],set()).add(row['key'])
+                except FileNotFoundError:
+                    done, by_doc = {}, {}
+                batches[unit,kind] = done, by_doc
+        for doc,item in view['active'].items():
+            inspection = self.root/'scratch'/item['unit_id']/doc/'pymupdf_inspection.json'
+            try:
+                pages = int(json.loads(inspection.read_text()).get('page_count') or 0)
+            except FileNotFoundError:
+                pages = 0
+            tasks = pending = 0
+            for kind in ('chandra','granite'):
+                done, by_doc = batches[item['unit_id'],kind]
+                keys = by_doc.get(doc,())
+                tasks += len(keys)
+                pending += sum(done.get(key,{}).get('final') is not True for key in keys)
+            observed[doc] = pages,tasks,pending
         with self.locked() as state:
-            from work_units import read_jsonl
             pages = tasks = pending = 0
             for doc,item in state['active'].items():
-                inspection = self.root/'scratch'/item['unit_id']/doc/'pymupdf_inspection.json'
-                if inspection.exists():
-                    count = int(json.loads(inspection.read_text()).get('page_count') or 0)
-                    pages += count; item['observed_pages'] = max(item['observed_pages'],count)
-                unit_tasks = unit_pending = 0
-                for kind in ('chandra','granite'):
-                    folder = self.root/'units'/item['unit_id']/'models'
-                    done = {r['key']:r for r in read_jsonl(folder/f'{kind}.results.jsonl')}
-                    batch = {r['key'] for r in read_jsonl(folder/f'{kind}.tasks.jsonl') if r['doc']==doc}
-                    unit_tasks += len(batch); unit_pending += sum(done.get(k,{}).get('final') is not True for k in batch)
-                item['observed_tasks'] = max(item['observed_tasks'],unit_tasks)
-                tasks += unit_tasks; pending += unit_pending
+                p,t,n = observed.get(doc,(0,0,0))
+                pages += p; tasks += t; pending += n
+                item['observed_pages'] = max(item['observed_pages'],p)
+                item['observed_tasks'] = max(item['observed_tasks'],t)
             processing, staging = self._pools(state)
             state['telemetry'] = {'active_units':len({v['unit_id'] for v in state['active'].values()}),
                                   'open_units':len(state['units']), 'active_documents':len(state['active']),
                                   'pages_in_scratch':pages, 'model_tasks':tasks, 'pending_tasks':pending,
-                                  'processing':processing,'staging':staging,'usage':self._usage(state)}
+                                  'processing':processing,'staging':staging,
+                                  'usage':{k:processing[k]+staging[k] for k in processing},
+                                  'usage_basis':'durable upper bounds; in-flight writes remain reserved'}
             _atomic(self.path,state)
             return state
 
@@ -485,56 +515,26 @@ def charged_path(path: Path):
 
 
 @contextmanager
-def artifact(path: Path, logical_bytes: int, entries: int = 1):
-    """Serialize writes; reserve worst-case allocation before creating output.
+def artifact(path: Path, logical_bytes: int, entries: int = 1, *, exclusive=False):
+    """Persist capacity before I/O; reconcile only this writer's scope after it.
 
-    The capacity census includes all active trees and orphan publication files.
-    A crashed writer leaves admission intact; the next operation scans actual
-    remnants. No volatile counter is trusted across job/process boundaries.
+    Exclusive mode is reserved for terminal commit's claim/finalization barrier.
+    Ordinary document, unit and publication writes release the admission lock.
     """
+    path = Path(path)
     held_root = getattr(_local, 'root', None)
     if held_root is not None and path.absolute().is_relative_to(held_root):
+        from resource_accounting import check_nested
+        check_nested(path)
         yield
         return
     found = charged_path(path)
     if found is None:
         yield
         return
-    controller, unit = found
-    if getattr(_local, 'root', None) == controller.root:
+    from resource_accounting import operation
+    with operation(found[0], path, logical_bytes, entries, exclusive=exclusive):
         yield
-        return
-    with controller.locked() as state:
-        if unit is not None and unit not in state['units']:
-            raise ResourcePaused('unit_not_open', unit=unit)
-        limits = state['limits']
-        relative = path.absolute().relative_to(controller.root).parts
-        if len(relative)>=3 and relative[0]=='scratch':
-            doc = relative[2]
-            if doc not in state['active'] or state['active'][doc]['unit_id']!=unit:
-                raise ResourcePaused('document_not_admitted',unit=unit,document=doc)
-        if logical_bytes > limits['max_artifact_bytes'] * max(entries, 1):
-            raise ResourcePaused('oversized_artifact', unit=unit, bytes=logical_bytes, limit=limits['max_artifact_bytes'])
-        missing = sum(not p.exists() for p in [path.parent, *path.parent.parents] if p != controller.root and controller.root in p.parents)
-        usage = controller._usage(state)
-        reserve_entries = entries + missing
-        reserve_bytes = logical_bytes + reserve_entries * limits['allocation_quantum']
-        try:
-            controller._check_reservations(state, path.absolute(), reserve_bytes, reserve_entries)
-        except AdmissionBlocked as error:
-            raise ResourcePaused('inflight_high_water', unit=unit, usage=usage,
-                                 operation_bytes=reserve_bytes, operation_entries=reserve_entries,
-                                 **{k:v for k,v in error.detail.items() if k not in ('state','reason')}) from error
-        _local.root = controller.root
-        _local.limits = limits
-        try:
-            yield
-            after = controller._usage(state)
-            if after['entries'] > limits['max_temp_entries'] or after['allocated_bytes'] > limits['max_temp_bytes']:
-                raise ResourcePaused('allocation_allowance_exceeded', unit=unit, usage=after)
-        finally:
-            _local.root = None
-            _local.limits = None
 
 
 def artifact_limit(path: Path):
@@ -543,8 +543,7 @@ def artifact_limit(path: Path):
         return None
     if getattr(_local, 'root', None) == found[0].root:
         return _local.limits['max_artifact_bytes']
-    with found[0].locked() as state:
-        return state['limits']['max_artifact_bytes']
+    return json.loads(found[0].path.read_text())['limits']['max_artifact_bytes']
 
 
 class BoundedBuffer(io.BytesIO):
@@ -574,34 +573,43 @@ def mkdir(path: Path, **kwargs):
 
 @contextmanager
 def mutation(path: Path, *, historical_unit=None):
-    """Deletes share the writer lock so census/accounting cannot race cleanup."""
+    """Serialize deletion with its scope's writer, without blocking other PDFs."""
     found = charged_path(path)
-    if historical_unit is not None:
-        root, unit = historical_unit
-        from control_state import ControlState
-        store = ControlState(root)
-        if store.path.exists():
-            found = (Admission(root), unit)
     def guard():
         if historical_unit is not None:
             from control_state import ControlState
             if ControlState(historical_unit[0]).get(historical_unit[1]):
                 from work_units import LeaseHeld
                 raise LeaseHeld('Unit control state is compacted; use compact retry')
-    if found is None or getattr(_local,'root',None)==found[0].root:
+    if found is None or getattr(_local, 'root', None) == found[0].root:
+        if historical_unit is not None and found is None:
+            # Historical journal mutation must still exclude compaction's final
+            # authority transaction, even after active accounting was retired.
+            with Admission(historical_unit[0]).locked():
+                guard()
+                yield
+        else:
+            if found is not None:
+                from resource_accounting import check_nested
+                check_nested(Path(path))
+            guard()
+            yield
+        return
+    from resource_accounting import operation
+    # Terminal unit cleanup needs the same new-claim barrier as final commit.
+    relative = Path(path).absolute().relative_to(found[0].root).parts
+    if relative[0] == 'units':
+        with found[0].locked() as state:
+            if relative[1] not in state['units']:
+                # Idempotent removal of already-published segment data after
+                # retirement. New artifact writes to a retired unit are refused.
+                guard()
+                yield
+                return
+    exclusive = relative[0] == 'scratch' and len(relative) == 2
+    with operation(found[0], Path(path), deleting=True, exclusive=exclusive):
         guard()
         yield
-        return
-    controller,_ = found
-    with controller.locked() as state:
-        guard()
-        _local.root = controller.root
-        _local.limits = state['limits']
-        try:
-            yield
-        finally:
-            _local.root = None
-            _local.limits = None
 
 
 def cleanup(path: Path):

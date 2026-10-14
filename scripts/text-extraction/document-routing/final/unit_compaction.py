@@ -95,9 +95,9 @@ def remove_tree(root, unit, checkpoint=lambda stage: None):
 
 
 def control_fingerprint(unit):
-    # Writers share admission ownership. Capture identity while holding that
-    # lock and compare again there, so sources, attempts and failure details
-    # cannot change unnoticed during the bounded staging transactions.
+    # Eligibility excludes registered artifact writers under admission ownership.
+    # Capture identity there and recheck eligibility/fingerprints before sealing,
+    # so concurrent source/attempt/failure changes cannot go unnoticed.
     result = {}
     for base, _, files in os.walk(unit.folder, followlinks=False):
         for name in files:
@@ -165,6 +165,8 @@ def _validate_pdf_recovery(root,generation,manifest):
 
 def eligibility(unit, admission):
     """Recheck production truth under dataset, plan and admission ownership."""
+    if admission.get('units', {}).get(unit.unit_id, {}).get('write_in_progress'):
+        raise NotCompactable('artifact_writer_in_progress')
     if not (unit.folder / 'commit.json').is_file():
         raise NotCompactable('unit_nonterminal')
     if unit.scratch.exists() or unit.scratch.is_symlink():

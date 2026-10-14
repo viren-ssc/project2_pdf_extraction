@@ -2,8 +2,10 @@
 
 Deterministic work units remain planning/provenance/journal/model-grouping and
 segment-numbering containers. Processing admission belongs to individual PDFs.
-`admission.json` (`work-admission-2`) is authoritative, independent of Slurm.
-Schema 1 is intentionally rejected; use a fresh root, never an old Q3B root.
+`admission.json` (`work-admission-3`) is authoritative, independent of Slurm.
+Schemas 1 and 2 are intentionally rejected. Use a fresh root; do not migrate or
+resume a canceled schema-2 run with these writers. Mixed writer versions cannot
+share a run root safely.
 
 A worker reserves and claims a PDF before materialization. Its persistent Docling
 process receives one PDF at a time, then asks for another. CPU exit and model
@@ -38,25 +40,52 @@ or permanent per-document status files. Planning/journals remain existing durabl
 unit files. An optional bulk `admit(unit)` supports bounded fixture/import setup;
 production CPU/model/commit/retry claims always identify one document.
 
-Physical census is authoritative. Each admission and artifact check charges the
-greater of estimated reservation and measured document scratch, plus all shared
-open-unit state, all segment staging, interrupted/renamed unpublished shards, and
-safety. File and directory entries count; allocated bytes use `st_blocks * 512`.
-Processing telemetry includes document scratch and shared unit files. Staging has
-separate telemetry/caps and is also included in the global envelope. A full
-staging pool stops new admission even when document slots are free.
+Physical usage is measured per writer scope: one PDF scratch directory, one
+unit's shared files/segments, or planning/publication staging. The ledger stores
+these bounded measurements. Before artifact I/O, a writer atomically persists
+an upper allowance for its bytes, temporary entries and allocation rounding.
+Admission charges the greater of each PDF's estimate and measured/reserved
+scratch, plus shared unit state, unpublished staging, every in-flight allowance,
+and safety. The shared scratch parent is conservatively charged one entry and
+one allocation quantum per open unit, including before it exists.
+
+Usage telemetry is therefore a durable **upper bound**, including unfinished
+writes; it is not a live physical census. It remains conservative if a writer is
+killed. No volatile cache or elapsed-time lease may release that allowance. A
+subsequent holder of the same scope lock measures its physical remnants before
+reconciling the allowance. A full staging pool still stops new admission even
+when document slots are free. This is a cooperative writer protocol, not a quota
+for unrelated external writers.
 
 ## Writers, locks and overlap
 
-A run-wide POSIX record lock and thread mutex serialize brief ledger/journal
-mutations, cleanup and capacity-checked GPFS writes. Deletes share the lock so
-physical census cannot race document/staging reclamation. Encoded image/CSV/Parquet/TAR bytes are
-capped before writing (default max artifact 512 MiB). Streaming sources reserve
-bounded capacity before writing. Allocation allowance is at least twice the
-filesystem allocation block (8 MiB on measured GPFS). Post-write census detects
-unexpected allocator excess and pauses further work; this is not an external-writer
-filesystem quota. Active-tree census per operation is conservative but potentially
-expensive; historical index/publisher costs remain Q3C work.
+The run-wide POSIX record lock/thread mutex protects brief capacity transfers
+and document claims. Artifact encoding, source materialization, writes, fsync,
+cleanup and scope census occur outside it. Writers on independent documents can
+therefore progress concurrently, including within the same unit. Shared
+unit journals/model batches/segments serialize only within their unit; planning
+and publication share a staging scope. Status reads page/task metadata outside
+the admission lock and reads each unit's model batches once per snapshot.
+
+Scope ownership uses cross-host POSIX locks and thread mutexes over **256 fixed
+lock stripes** under `control/.artifact-NNN.lock`, bounding lock files and mutexes
+independently of corpus size. Collisions can serialize a pair of unrelated
+scopes. Lock order is scope → admission → control state; permanent lock inodes
+are never unlinked. An abandoned writer's allowance is reclaimed only after
+acquiring its scope lock, which excludes live writers and is released by the OS
+on process death. No global active-tree census runs on the normal write or
+admission path; writes measure only their own scope, outside admission ownership.
+The first initialization of a newly opened scope records its physical baseline.
+
+Encoded image/CSV/Parquet/TAR bytes remain capped before writing (default
+max artifact 512 MiB). Streaming sources reserve bounded capacity before I/O.
+Allocation allowance remains at least twice the filesystem allocation block
+(8 MiB on measured GPFS). Scope census after writing detects allocator excess
+and pauses further work. A nested write cannot escape the outer operation's
+reserved scope. Terminal unit commit retains a brief exclusive admission barrier
+for its final claim check, durable marker and terminal scratch deletion;
+compaction/retirement refuse an in-flight unit writer. All production safety
+limits and quality/routing rules are unchanged.
 
 Document claims live only in the bounded ledger, with owner/role/token. Live
 process/Slurm ownership prevents competing CPU/model/commit/retry operations on
