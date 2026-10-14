@@ -16,6 +16,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from posix_locks import acquire_exclusive
 
 from resource_admission import fsync_directory
 
@@ -78,7 +79,7 @@ def record_lock(root, name):
             if created:
                 os.fsync(handle.fileno())
                 fsync_directory(control)
-            fcntl.lockf(handle, fcntl.LOCK_EX)
+            acquire_exclusive(handle)
             _local.held = held | {path}
             try:
                 yield

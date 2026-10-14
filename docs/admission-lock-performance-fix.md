@@ -42,6 +42,8 @@ Validation:
 
 Evidence: `/gpfs/fs7/ssc/ssc_dsai/.cache/project2-admission-lock-fix-validation-20261014T141003Z/validation-report.json`
 and `full-tests.log`, alongside the two-host harness and raw Slurm logs.
-These synthetic safety/concurrency checks establish removal of the observed
-serialization. End-to-end extraction throughput still needs measurement in a
-fresh commissioning run.
+These synthetic checks validated scoped I/O overlap and crash safety. Attempt 2
+subsequently exposed process-level POSIX deadlock detection and long admission
+waits under production concurrency; removal of the production serialization has
+not been established. See [posix-lock-acquisition-fix.md](posix-lock-acquisition-fix.md)
+for the follow-up correction and validation limits.

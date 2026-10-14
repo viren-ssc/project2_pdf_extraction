@@ -16,6 +16,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from posix_locks import acquire_exclusive
 from publication_manifest import load_publication_manifest
 from typing import Any
 
@@ -123,7 +124,7 @@ class Admission:
         # POSIX record locks coordinate GPFS nodes; the mutex is also required
         # because record locks are process-owned and do not exclude threads.
         with process_lock, self.lock_path.open("a+b") as lock:
-            fcntl.lockf(lock, fcntl.LOCK_EX)
+            acquire_exclusive(lock)
             try:
                 state = json.loads(self.path.read_text()) if self.path.exists() else {
                     "schema": SCHEMA, "limits": dict(DEFAULTS), "active": {}, "units": {}, "released_documents": 0, "retirements": 0, "published_shards": 0,

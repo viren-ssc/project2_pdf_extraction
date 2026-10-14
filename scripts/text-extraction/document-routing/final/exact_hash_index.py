@@ -13,6 +13,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from posix_locks import acquire_exclusive
 from resource_admission import artifact, mkdir, fsync_directory
 
 FORMAT = "exact-hash-index-1"
@@ -364,7 +365,7 @@ def dataset_lock(dataset: Path):
         with (dataset / ".publisher.lock").open("a+b") as handle:
             os.fsync(handle.fileno())
             fsync_directory(dataset)
-            fcntl.lockf(handle, fcntl.LOCK_EX)
+            acquire_exclusive(handle)
             _publisher_local.held = held | {dataset}
             try:
                 yield
