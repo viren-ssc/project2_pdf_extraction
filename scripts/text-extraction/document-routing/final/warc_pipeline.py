@@ -16,7 +16,7 @@ from publication_manifest import load_publication_manifest
 
 from resource_admission import Admission, AdmissionBlocked, ResourcePaused, cleanup, fsync_directory, mutation
 from work_units import (RETRYABLE_STATES, TERMINAL_STATES, LEASE_SECONDS, UnitLease, default_owner, LeaseHeld, WorkUnit, append_jsonl, list_units,
-                        plan_generation, read_jsonl, write_json)
+                        plan_generation, read_jsonl, write_json, unit_ids)
 
 ARCHIVE_ROOTS = [Path(f"/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_{name}") for name in ("10408", "3935", "7084", "test")]
 
@@ -69,11 +69,27 @@ def command_plan(args: argparse.Namespace) -> None:
     print(json.dumps(plan_generation(root, args.generation, shards, args.unit_size), indent=1))
 
 
+def command_units(args):
+    """Stream logical unit IDs for existing Slurm selectors without materialization."""
+    root = checked_root(args.root)
+    from exact_hash_index import dataset_lock
+    with dataset_lock(root/'plan'):
+        for path in sorted((root/'plan').glob('generation-*.json')):
+            manifest = json.loads(path.read_text())
+            if args.generation is None or manifest['generation'] == args.generation:
+                for name in unit_ids(manifest):
+                    print(name)
+
+
 def selected_units(root: Path, values: list[str] | None) -> list[WorkUnit]:
     units = list_units(root)
     if values:
         wanted = set(values)
-        units = [unit for unit in units if unit.unit_id in wanted]
+        def selected(unit):
+            marker = unit.folder / '.q3d-retry.json'
+            origin = json.loads(marker.read_text())['unit'] if marker.exists() else None
+            return unit.unit_id in wanted or origin in wanted
+        units = [unit for unit in units if selected(unit)]
     return units
 
 
@@ -82,13 +98,37 @@ def command_cpu(args: argparse.Namespace) -> None:
 
     root = checked_root(args.root)
     blocked = False
-    for unit in selected_units(root, args.unit):
-        if not unit.is_committed():
-            result = run_cpu(unit, protected_roots(), args.workers, getattr(args,"capacity_wait",0))
-            print(json.dumps({"unit": unit.unit_id, **result}))
-            blocked |= result.get('state') in ('admission_blocked', 'resource_paused') or result.get('paused',0) > 0
-            if result.get('state')=='admission_blocked':
-                break
+    from generation_plan import materialize_unit, next_planned_unit
+    def admitted_units():
+        seen = set()
+        for unit in selected_units(root, args.unit):
+            seen.add(unit.unit_id)
+            yield unit
+        if args.unit:
+            for name in args.unit:
+                if name not in seen:
+                    unit = materialize_unit(root, name)
+                    if unit is not None:
+                        yield unit
+        else:
+            while name := next_planned_unit(root):
+                unit = materialize_unit(root, name)
+                if unit is not None:
+                    yield unit
+    try:
+        for unit in admitted_units():
+            if not unit.is_committed():
+                result = run_cpu(unit, protected_roots(), args.workers, getattr(args,"capacity_wait",0))
+                print(json.dumps({"unit": unit.unit_id, **result}))
+                blocked |= result.get('state') in ('admission_blocked', 'resource_paused') or result.get('paused',0) > 0
+                if result.get('state')=='admission_blocked':
+                    break
+    except AdmissionBlocked as error:
+        print(json.dumps(error.detail))
+        blocked = True
+    except ResourcePaused as error:
+        print(json.dumps(error.detail))
+        blocked = True
     return 3 if blocked else 0
 
 
@@ -144,14 +184,40 @@ def command_commit(args: argparse.Namespace) -> None:
 def command_publish(args: argparse.Namespace) -> None:
     root = checked_root(args.root)
     from exact_hash_index import dataset_lock
-    with dataset_lock(root / 'dataset'):
-        _command_publish(args)
-    for unit in list_units(root):
-        if unit.is_committed():
-            # Recover interrupted terminal cleanup before attempting retirement.
-            if unit.scratch.exists():
-                cleanup(unit.scratch)
-            Admission(root).retire(unit)
+    from control_state import compactor_lock
+    # Publication's incremental reclamation uses the same outer ownership order
+    # as maintenance/retry; never take compactor ownership inside a dataset lock.
+    with compactor_lock(root):
+        with dataset_lock(root / 'dataset'):
+            _command_publish(args)
+        for unit in list_units(root):
+            if unit.is_committed():
+                if unit.scratch.exists():
+                    cleanup(unit.scratch)
+                Admission(root).retire(unit)
+        _automatic_compaction(root)
+
+
+def _automatic_compaction(root):
+    from unit_compaction import compact_available
+    try:
+        result = compact_available(root)
+    except (Exception, ResourcePaused) as error:
+        print(json.dumps({'compaction': {'failed': True, 'reason': str(error)}}))
+        return
+    if result['compacted'] or result['failed'] or result['skipped']:
+        print(json.dumps({'compaction': result}))
+
+
+def command_compact(args):
+    from unit_compaction import compact_available, compact_unit
+    from control_state import checked_run
+    root = checked_root(str(checked_run(args.root)))
+    if args.unit:
+        for unit in args.unit:
+            print(json.dumps(compact_unit(root, unit)))
+    else:
+        print(json.dumps(compact_available(root, args.limit)))
 
 
 def _command_publish(args: argparse.Namespace) -> None:
@@ -257,9 +323,19 @@ def _publish(dataset: Path, manifest: dict, manifest_path: Path, pending: list, 
     for _, folder, segment in pending:
         _delete_segment_data(folder, segment)
     print(json.dumps(shard))
+    _automatic_compaction(dataset.parent)
 
 
 def command_retry(args: argparse.Namespace) -> None:
+    from control_state import compactor_lock
+    from unit_compaction import retry_compacted
+    root = checked_root(args.root)
+    with compactor_lock(root):
+        retry_compacted(root, args)
+        _retry_legacy(args)
+
+
+def _retry_legacy(args: argparse.Namespace) -> None:
     """Re-queue terminal failures (e.g. after a code fix).
 
     Committed units are skipped unless ``--reopen``; reopening moves
@@ -327,15 +403,26 @@ def command_admission(args: argparse.Namespace) -> None:
 def command_status(args: argparse.Namespace) -> None:
     root = checked_root(args.root)
     totals: dict[str, int] = {}
+    from control_state import ControlState
+    compact = ControlState(root).snapshot()
+    totals.update(compact['documents'])
     units = list_units(root)
-    committed = 0
+    committed = compact.get('committed_original_units', 0)
+    legacy_terminal = sum(unit.is_committed() for unit in units)
+    compact['terminal_uncompacted'] = legacy_terminal
     for unit in units:
+        if (unit.folder / '.q3d-retry.json').exists():
+            continue
         committed += unit.is_committed()
         for state, count in unit.summary().items():
             totals[state] = totals.get(state, 0) + count
+    from generation_plan import planning_snapshot
+    planning = planning_snapshot(root)
+    if planning['unmaterialized_documents']:
+        totals['pending'] = totals.get('pending', 0) + planning['unmaterialized_documents']
     files = sum(len(names) for _, _, names in os.walk(root))
-    print(json.dumps({"units": len(units), "committed_units": committed, "documents": totals,
-                      "files_under_root": files, "admission": Admission(root).snapshot()}, indent=1))
+    print(json.dumps({"units": len(units) + compact.get("original_units", 0) + planning["unmaterialized_units"], "committed_units": committed, "documents": totals,
+                      "files_under_root": files, "planning": planning, "compaction": compact, "active_or_legacy_units": len(units), "admission": Admission(root).snapshot()}, indent=1))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -351,6 +438,8 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--generation", type=int, required=True)
     plan.add_argument("--shards", nargs="+", required=True, help="Glob(s) relative to the root")
     plan.add_argument("--unit-size", type=int, default=500)
+    names = sub.add_parser('units', help='Stream logically planned unit IDs, including future units')
+    names.add_argument('--generation', type=int)
     cpu = sub.add_parser("cpu", help="Materialize, inspect and extract unit documents")
     cpu.add_argument("--unit", nargs="*")
     cpu.add_argument("--workers", type=int, default=4)
@@ -380,6 +469,9 @@ def build_parser() -> argparse.ArgumentParser:
     retry.add_argument("--reopen", action="store_true", help="Also reopen committed units")
     admission = sub.add_parser('admission', help='Inspect ledger or configure run-local limits')
     admission.add_argument('--set', nargs='*', default=[], metavar='NAME=INTEGER')
+    compact = sub.add_parser('compact', help='Recover/reclaim safely published terminal unit control state')
+    compact.add_argument('--unit', nargs='*')
+    compact.add_argument('--limit', type=int, default=512)
     sub.add_parser("status")
     return parser
 
@@ -387,8 +479,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = build_parser().parse_args()
     handlers = {"discover": command_discover, "plan": command_plan, "cpu": command_cpu,
-                "models": command_models, "commit": command_commit, "publish": command_publish,
-                "retry": command_retry, "status": command_status, "admission": command_admission}
+                "units": command_units, "models": command_models, "commit": command_commit, "publish": command_publish,
+                "retry": command_retry, "status": command_status, "admission": command_admission, "compact": command_compact}
     try:
         return handlers[args.command](args)
     except (AdmissionBlocked, ResourcePaused) as error:

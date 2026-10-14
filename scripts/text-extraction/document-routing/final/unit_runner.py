@@ -214,6 +214,11 @@ def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
     """Incrementally claim documents; never materialize a backlog before workers."""
     if capacity_wait < 0 or capacity_wait > 60:
         raise ValueError('capacity_wait must be between 0 and 60 seconds')
+    from generation_plan import materialize_unit
+    try:
+        materialize_unit(unit.root, unit.unit_id)
+    except (AdmissionBlocked, ResourcePaused) as error:
+        return error.detail
     started = time.time(); controller = Admission(unit.root)
     plan = {d['document_id']:d for d in unit.workable()}
     counts = {'extracted':0,'failed':0,'paused':0,'busy':0,'blocked':0}
@@ -630,6 +635,8 @@ def _write_commit(unit: WorkUnit, plan: dict[str, dict[str, Any]]) -> None:
         write_json(unit.folder/'commit.json',commit)
         cleanup(unit.scratch)
     Admission(unit.root).release_terminal(unit)
+    from control_state import ControlState
+    ControlState(unit.root).mark_terminal(unit.unit_id)
 
 
 def main() -> None:

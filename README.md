@@ -22,6 +22,7 @@ immutable WARC/ARC archives (opened O_RDONLY, never written)
              -> Parquet document segment + TAR asset segment, verified
              -> journal "complete" -> scratch deleted
   -> publish: ~25k-document Parquet/TAR dataset shards
+  -> compact: durable unit summaries and sparse exceptions; reclaim legacy control files
 ```
 
 * One Parquet row per PDF (`document_id` = SHA-256 of the exact PDF bytes),
@@ -32,7 +33,11 @@ immutable WARC/ARC archives (opened O_RDONLY, never written)
 * Work-unit state is a compressed plan, an append-only fsync'd journal, leases
   with dead-owner takeover, batched model task/result JSONL, segment
   manifests, and a commit record. There are no per-PDF marker files and no
-  per-document database. Exact PDF/image membership uses bounded SQLite
+  per-successful-document control database rows. Fully terminal, durably
+  published units move into `control/state.sqlite`; failures retain ordered
+  source locators and retry counters. Automatic compaction and a configurable
+  backlog high-water bound completed history (see [Q3D report](docs/q3d-control-state-compaction.md)).
+  Exact PDF/image membership uses bounded SQLite
   indexes under the run/dataset root; final publication streams independent
   row groups and TAR buffers (see [Q3C report](docs/q3c-bounded-index-publication.md)).
 
@@ -42,9 +47,10 @@ immutable WARC/ARC archives (opened O_RDONLY, never written)
 
 | Module | Role |
 |---|---|
-| `warc_pipeline.py` | CLI: `discover`, `plan`, `cpu`, `models`, `commit`, `publish`, `retry`, `status` |
+| `warc_pipeline.py` | CLI: `discover`, `plan`, `cpu`, `models`, `commit`, `publish`, `compact`, `retry`, `status` |
 | `warc_sources.py` | Read-only archive scanning, payload sniffing, safe ZIP members, materialization |
-| `work_units.py` | Disk-backed deterministic planning, journal, leases |
+| `work_units.py`, `generation_plan.py` | Disk-backed deterministic planning, admitted lazy unit plans, journal, leases |
+| `control_state.py`, `unit_compaction.py` | Legacy/compact historical state, sparse retry provenance, safe reclamation |
 | `exact_hash_index.py` | Binary exact-hash indexes and publisher ownership |
 | `publication_manifest.py` | Streaming legacy/current publication metadata |
 | `unit_runner.py` | CPU, model, and commit stages for one work unit |
@@ -73,9 +79,11 @@ Source `$HOME/shared_cache_env.sh` first; `DOCLING_ARTIFACTS_PATH` is required.
 ## Tests
 
 ```bash
+source "$HOME/shared_cache_env.sh"
+umask 0077
 cd scripts/text-extraction/document-routing/final
 /gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python -m unittest test_s1_pipeline
-/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python -m unittest discover -p 'test_*.py'
+/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python -m unittest discover -p 'test_*.py'
 ```
 
 ## Known limitations and deferred work
@@ -90,3 +98,8 @@ cd scripts/text-extraction/document-routing/final
   core coverage; see [content coverage](docs/content-coverage.md).
 * Page-selective OCR for mixed digital/scanned documents, degraded scans,
   handwriting, and borderless multi-page tables remain difficult.
+
+New generation plans retain future units in a compact generation pack/index.
+`warc_pipeline.py units --generation N` streams logical IDs; CPU workers create
+unit directories only after admission. See the
+[Q3D lazy planning review](docs/q3d-lazy-unit-materialization.md).

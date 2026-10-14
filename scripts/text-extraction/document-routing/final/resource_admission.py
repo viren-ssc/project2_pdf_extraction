@@ -21,6 +21,7 @@ from typing import Any
 DEFAULTS = {
     # Emergency bookkeeping ceiling: twice the default document window.
     "max_open_units": 200,
+    "max_uncompacted_units": 1000,
     "max_staging_entries": 50_000,
     "max_staging_bytes": 20_000_000_000,
     "max_active_documents": 100,
@@ -132,7 +133,7 @@ class Admission:
 
     def configure(self, changes: dict[str, int]) -> None:
         with self.locked() as state:
-            limits = dict(state['limits'])
+            limits = {**DEFAULTS, **state['limits']}
             for key, value in changes.items():
                 if key not in DEFAULTS or type(value) is not int or value < 0:
                     raise ValueError(f'Invalid admission limit {key}={value}')
@@ -164,11 +165,11 @@ class Admission:
             transaction = json.loads(pending.read_text())
             manifest = self.root / 'plan' / f"generation-{transaction['generation']:04d}.json"
             if not manifest.exists():
-                partial_units = census([self.root / 'units' / unit for unit in transaction['units']])
+                partial_units = census([] if transaction.get('unit_plan') else [self.root / 'units' / unit for unit in transaction['units']])
                 for key in index_staging:
                     index_staging[key] += partial_units[key]
                 generation = transaction['generation']
-                for suffix in ('ids', 'hashes', 'rejected.jsonl.gz'):
+                for suffix in ('ids', 'hashes', 'rejected.jsonl.gz', 'plans.gz', 'locators.sqlite'):
                     path = self.root / 'plan' / f'generation-{generation:04d}.{suffix}'
                     if path.exists():
                         stat = path.stat()
@@ -229,7 +230,7 @@ class Admission:
             estimated['allocated_bytes'] += max(item['reserved_bytes'], actual['allocated_bytes']+extra_bytes)-actual['allocated_bytes']
             estimated['entries'] += max(item['reserved_entries'], actual['entries']+extra_entries)-actual['entries']
         if path is not None and doc_path is None:
-            target = staging if 'segments' in path.relative_to(self.root).parts or 'dataset' in path.relative_to(self.root).parts or 'q3c-staging' in path.relative_to(self.root).parts or path.name.startswith('pdf-exact.sqlite') else estimated
+            target = staging if 'segments' in path.relative_to(self.root).parts or 'dataset' in path.relative_to(self.root).parts or 'q3c-staging' in path.relative_to(self.root).parts or path.name.startswith('pdf-exact.sqlite') or path.name.endswith('locators.sqlite') else estimated
             target['allocated_bytes'] += operation_bytes
             target['entries'] += operation_entries
         tests = {
@@ -257,21 +258,33 @@ class Admission:
         untracked = [p.name for p in (self.root/'scratch').glob('*') if p.name not in state['units'] and p.name != unit.unit_id]
         if untracked:
             raise AdmissionBlocked('unaccounted_existing_work', units=sorted(set(untracked)))
+        from control_state import ControlState
+        ControlState(self.root).reserve(unit.unit_id, state['limits'].get('max_uncompacted_units', DEFAULTS['max_uncompacted_units']), create_ticket=False)
         state['units'][unit.unit_id] = {'opened_at':int(time.time())}
 
-    def ensure_unit(self, unit):
+    def ensure_unit(self, unit, *, materializing=False):
+        from control_state import HistoricalUnitState
+        if HistoricalUnitState(self.root, unit.unit_id).compact:
+            return {'state': 'retired'}
         with self.locked() as state:
             if unit.unit_id in state['units']:
                 return {'state':'open'}
             if unit.is_committed() and self._retirable(unit):
                 return {'state':'retired'}
+            if materializing and len(state['active']) >= state['limits']['max_active_documents']:
+                raise AdmissionBlocked('active_work_budget', counter='active_documents', proposed=len(state['active'])+1, limit=state['limits']['max_active_documents'])
             self._open(state, unit)
-            self._check_reservations(state)
+            self._check_reservations(state, new_document=materializing)
+            from control_state import ControlState
+            ControlState(self.root).reserve(unit.unit_id, state['limits'].get('max_uncompacted_units', DEFAULTS['max_uncompacted_units']))
             _atomic(self.path, state)
             return {'state':'open'}
 
     def admit(self, unit, document=None, *, reopen=False):
         """Reserve one document. Bulk form is for bounded fixture/import setup only."""
+        from control_state import HistoricalUnitState
+        if HistoricalUnitState(self.root, unit.unit_id).compact:
+            raise AdmissionBlocked('unit_compacted', unit=unit.unit_id)
         documents = unit.documents() if document is None else [document]
         with self.locked() as state:
             if document is not None and document['document_id'] in state['active'] and state['active'][document['document_id']]['unit_id']==unit.unit_id:
@@ -299,6 +312,8 @@ class Admission:
                 state['active'][doc] = result
                 added = True
             self._check_reservations(state,new_document=added)
+            from control_state import ControlState
+            ControlState(self.root).reserve(unit.unit_id, state['limits'].get('max_uncompacted_units', DEFAULTS['max_uncompacted_units']))
             _atomic(self.path, state)
             return result or {'state':'open'}
 
@@ -392,6 +407,9 @@ class Admission:
         if any((unit.folder / name).exists() for name in ['lease.json','lease-chandra.json','lease-granite.json']):
             return False
         from work_units import read_jsonl
+        from control_state import HistoricalUnitState
+        if HistoricalUnitState(self.root, unit.unit_id).compact:
+            return True
         commit = json.loads((unit.folder / 'commit.json').read_text())
         published_path = self.root / 'dataset' / 'published.json'
         published = load_publication_manifest(published_path)
@@ -448,13 +466,13 @@ def charged_path(path: Path):
     for i in range(len(parts)-2, 0, -1):
         if parts[i] in ('scratch', 'units'):
             root = Path(*parts[:i]); unit = parts[i+1]
-            if (root / 'units' / unit / 'plan.jsonl.gz').exists():
+            if (root / 'units' / unit / 'plan.jsonl.gz').exists() or ((root / 'admission.json').exists() and unit in json.loads((root / 'admission.json').read_text()).get('units', {})):
                 if parts[i] == 'units' and 'models' not in parts[i+2:] and 'segments' not in parts[i+2:]:
                     if not (root / 'admission.json').exists() or unit not in json.loads((root / 'admission.json').read_text()).get('units',{}):
                         return None  # Permanent plan/journal state is a separate future index milestone.
                 return Admission(root), unit
     for i in range(len(parts)-1, 0, -1):
-        if parts[i] == 'q3c-staging' or (parts[i] == 'plan' and path.name.startswith('pdf-exact.sqlite')):
+        if parts[i] == 'q3c-staging' or (parts[i] == 'plan' and (path.name.startswith('pdf-exact.sqlite') or path.name.endswith('locators.sqlite'))):
             root = Path(*parts[:i])
             if (root / 'admission.json').exists():
                 return Admission(root), None
@@ -555,14 +573,28 @@ def mkdir(path: Path, **kwargs):
 
 
 @contextmanager
-def mutation(path: Path):
+def mutation(path: Path, *, historical_unit=None):
     """Deletes share the writer lock so census/accounting cannot race cleanup."""
     found = charged_path(path)
+    if historical_unit is not None:
+        root, unit = historical_unit
+        from control_state import ControlState
+        store = ControlState(root)
+        if store.path.exists():
+            found = (Admission(root), unit)
+    def guard():
+        if historical_unit is not None:
+            from control_state import ControlState
+            if ControlState(historical_unit[0]).get(historical_unit[1]):
+                from work_units import LeaseHeld
+                raise LeaseHeld('Unit control state is compacted; use compact retry')
     if found is None or getattr(_local,'root',None)==found[0].root:
+        guard()
         yield
         return
     controller,_ = found
     with controller.locked() as state:
+        guard()
         _local.root = controller.root
         _local.limits = state['limits']
         try:

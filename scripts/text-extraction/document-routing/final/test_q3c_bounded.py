@@ -20,6 +20,7 @@ from exact_hash_index import ExactHashIndex, PublicationAssetIndex, dataset_lock
 from publication_manifest import load_publication_manifest
 from work_units import (
     WorkUnit,
+    unit_ids,
     list_units,
     plan_generation,
     previously_planned,
@@ -236,7 +237,7 @@ class PlanningTests(unittest.TestCase):
             ]
             write_candidates(shard, entries)
             first = plan_generation(root, 1, [shard], 1)
-            docs = [d for unit in list_units(root) for d in unit.documents()]
+            docs = [d for name in unit_ids(first) for d in WorkUnit(root, name).documents()]
             self.assertEqual(first["source_occurrences"], 3)
             doc = next(d for d in docs if d["document_id"] == hash_of(1))
             self.assertEqual(
@@ -245,14 +246,16 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(doc["sources"][0]["url"], "https://last")
             owner = next(
                 u
-                for u in list_units(root)
+                for u in (WorkUnit(root, name) for name in unit_ids(first))
                 if any(d["document_id"] == hash_of(1) for d in u.documents())
             )
+            from generation_plan import materialize_unit
+            materialize_unit(root, owner.unit_id)
             owner.record(hash_of(1), "validation_failure")
             second_shard = root / "discovery/y.jsonl"
             write_candidates(second_shard, [candidate(1, 8, "late.pdf")])
             second = plan_generation(root, 2, [second_shard], 1)
-            duplicate = WorkUnit(root, second["units"][0]).documents()[0]
+            duplicate = WorkUnit(root, unit_ids(second)[0]).documents()[0]
             self.assertEqual(duplicate["duplicate_of_unit"], owner.unit_id)
             with previously_planned(root, 3) as history:
                 self.assertEqual(
@@ -264,9 +267,9 @@ class PlanningTests(unittest.TestCase):
             other = root / "other"
             write_candidates(other / "discovery/x.jsonl", entries)
             repeat = plan_generation(other, 1, [other / "discovery/x.jsonl"], 1)
-            self.assertEqual(first["units"], repeat["units"])
+            self.assertEqual(list(unit_ids(first)), list(unit_ids(repeat)))
             self.assertEqual(
-                docs, [d for u in list_units(other) for d in u.documents()]
+                docs, [d for name in unit_ids(repeat) for d in WorkUnit(other, name).documents()]
             )
 
     def test_planner_process_death_visibility_and_recovery(self):
@@ -285,19 +288,8 @@ class PlanningTests(unittest.TestCase):
                 child.start()
                 child.join(20)
                 self.assertEqual(child.exitcode, 17)
-                self.assertEqual(
-                    len(list_units(root)) > 0,
-                    stage
-                    not in {"pdf_delta_written", "plans_verified", "unit_plan_renamed"},
-                )
-                if stage == "unit_plan_renamed":
-                    from resource_admission import Admission, census
-
-                    measured = Admission(root).snapshot()["telemetry"]["staging"]
-                    partial = census([root / "units"])
-                    self.assertGreaterEqual(
-                        measured["allocated_bytes"], partial["allocated_bytes"]
-                    )
+                self.assertEqual(list_units(root), [])
+                self.assertFalse(any((root / "units").glob("*")))
                 with previously_planned(root, 2) as history:
                     self.assertEqual(
                         history.contains(hash_of(0)),
@@ -310,7 +302,7 @@ class PlanningTests(unittest.TestCase):
                     )
                 plan = plan_generation(root, 1, [shard], 2)
                 self.assertEqual(plan["new_documents"], 5)
-                self.assertEqual(sum(len(u.documents()) for u in list_units(root)), 5)
+                self.assertEqual(sum(len(WorkUnit(root, name).documents()) for name in unit_ids(plan)), 5)
                 self.assertFalse((root / "q3c-staging/plan-1").exists())
 
     def test_legacy_membership_does_not_decode_large_provenance(self):
