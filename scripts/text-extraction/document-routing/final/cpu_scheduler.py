@@ -5,7 +5,9 @@ alone installs units. No new persistent state or document ownership is created.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import threading
 import time
 
@@ -17,16 +19,26 @@ from work_units import LeaseHeld, list_units, owner_is_alive
 
 
 class CPUScheduler:
-    def __init__(self, root, protected, capacity_wait=0, units=None, emit=None):
+    def __init__(self, root, protected, capacity_wait=0, units=None, emit=None, *, lane_hint=None):
         if not 0 <= capacity_wait <= 60:
             raise ValueError('capacity_wait must be between 0 and 60 seconds')
         self.root, self.protected = root, protected
         self.controller = Admission(root)
         self.capacity_wait = capacity_wait
         self.units = tuple(dict.fromkeys(units or ()))
+        # Advisory only. Array allocations each have task rank zero, so prefer
+        # their array ordinal. Separate arrays may supply an explicit ordinal.
+        if lane_hint is None:
+            lane_hint = next((os.environ[k] for k in ('S1_CPU_LANE_HINT',
+                             'SLURM_ARRAY_TASK_ID', 'SLURM_PROCID') if k in os.environ), 0)
+        self.lane_hint = int(lane_hint)
+        if self.lane_hint < 0:
+            raise ValueError('lane_hint must be nonnegative')
         self.emit = emit or (lambda row: print(json.dumps(row), flush=True))
         self.lock = threading.Condition()
         self.stages = {}
+        self.orders = {}
+        self.cursors = {}
         self.attempted = {}
         self.assigned = set()
         self.deferred = set()
@@ -45,6 +57,8 @@ class CPUScheduler:
     def _finish(self, name):
         stage = self.stages.pop(name)
         self.attempted.pop(name)
+        self.orders.pop(name)
+        self.cursors.pop(name)
         try:
             row = stage.finish()
         except (AdmissionBlocked, LeaseHeld):
@@ -60,6 +74,9 @@ class CPUScheduler:
     def _candidate(self, state):
         """Inspect only physical Q3D/open-window state, never logical history."""
         units = list_units(self.root)
+        if units:
+            start = self.lane_hint % len(units)
+            units = units[start:] + units[:start]
         present = {unit.unit_id for unit in units}
         for name in list(self.stages):
             if name not in present and not any(n == name for n, _ in self.assigned):
@@ -75,9 +92,18 @@ class CPUScheduler:
                 if name not in self.stages:
                     self.stages[name] = _cpu_stage(unit, self.protected, 0)
                     self.attempted[name] = set()
+                    order = tuple(self.stages[name].plan)
+                    if self.lane_hint:
+                        order = tuple(sorted(order, key=lambda doc: hashlib.sha256(
+                            f'{self.lane_hint}:{doc}'.encode()).digest()))
+                    self.orders[name] = order
+                    self.cursors[name] = 0
                 stage = self.stages[name]
                 states = unit.states()
-            for doc in stage.plan:
+            order = self.orders[name]
+            for step in range(len(order)):
+                index = (self.cursors[name] + step) % len(order)
+                doc = order[index]
                 if doc in self.attempted[name] or (name, doc) in self.assigned or (name, doc) in self.deferred:
                     continue
                 current = states.get(doc, {})
@@ -94,6 +120,9 @@ class CPUScheduler:
                 if doc not in state['active'] and len(state['active']) >= state['limits']['max_active_documents']:
                     continue
                 self.assigned.add((name, doc))
+                # Advance on selection, including a subsequent lost claim race.
+                # This changes preference, never authority or fallback access.
+                self.cursors[name] = (index + 1) % len(order)
                 return stage, doc
         # Retire advisory memory as the existing authorities retire physical work.
         # A live local job always retains its stage until its claim is released.
@@ -214,11 +243,11 @@ class CPUScheduler:
         return dict(**self.totals, **self.detail)
 
 
-def run_cpu_pool(root, protected, workers=4, capacity_wait=0, units=None, emit=None):
+def run_cpu_pool(root, protected, workers=4, capacity_wait=0, units=None, emit=None, *, lane_hint=None):
     from warc_sources import ensure_outside
     ensure_outside(root, protected)
     if workers < 1:
         raise ValueError('workers must be positive')
-    scheduler = CPUScheduler(root, protected, capacity_wait, units, emit)
+    scheduler = CPUScheduler(root, protected, capacity_wait, units, emit, lane_hint=lane_hint)
     _extract_jobs(scheduler.next_job, workers)
     return scheduler.finish()

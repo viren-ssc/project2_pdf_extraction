@@ -1,4 +1,8 @@
 """P3A long tails, bounded supply, claims, retries and crash recovery."""
+import os
+from generation_plan import materialize_unit
+from test_rolling_admission import fixture_extract, fixture_materialize
+from work_units import WorkUnit, unit_ids
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import argparse
@@ -355,6 +359,215 @@ class CPUSchedulerTests(unittest.TestCase):
             finally:
                 gate.set()
                 materializer.result(timeout=10)
+
+
+def claim_until_killed(root, ready):
+    scheduler = CPUScheduler(Path(root), [], lane_hint=5, emit=lambda row: None)
+    with patch('unit_runner._materialize_and_inspect', fixture_materialize):
+        _, doc, prepare, _, _ = scheduler.next_job()
+        with ExitStack() as ownership:
+            assert prepare(doc, ownership)
+            ready.set()
+            time.sleep(60)
+
+
+
+class DiversificationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def concurrent_rounds(self, root, count, size, hints):
+        """Freeze each advisory round, then hold winners through all attempts.
+
+        Common front orders collide deterministically; real claims and CPU
+        callbacks execute without random inputs or fake ownership.
+        """
+        names = list(unit_ids(make_plan(root, count, size)))
+        before = {n: WorkUnit(root, n).documents() for n in names}
+        for name in names:
+            materialize_unit(root, name)
+        schedulers = [CPUScheduler(root, [], lane_hint=h, emit=lambda row: None) for h in hints]
+        barrier = threading.Barrier(len(hints), timeout=30)
+        selected = [None] * len(hints)
+        seen, tokens = [], []
+        progress = [0] * len(hints)
+        mutex = threading.Lock()
+        def lane(index):
+            scheduler = schedulers[index]
+            for _ in range(count + 1):
+                with scheduler.lock:
+                    selected[index] = scheduler._candidate(scheduler.controller.read_state())
+                barrier.wait()
+                if not any(selected):
+                    break
+                job = selected[index]
+                with ExitStack() as ownership:
+                    prepared = job is not None and job[0].prepare(job[1], ownership)
+                    barrier.wait()
+                    if prepared:
+                        stage, doc = job
+                        token = Admission(root).read_state()['active'][doc]['claim']['token']
+                        with mutex:
+                            self.assertNotIn(doc, seen)
+                            seen.append(doc)
+                            tokens.append(token)
+                            progress[index] += 1
+                        fixture_extract(stage.unit, doc)
+                        stage.on_result(dict(doc=doc, ok=True, seconds=0))
+                    barrier.wait()
+                if job:
+                    scheduler._release(*job)
+                barrier.wait()
+            else:
+                self.fail('bounded cohort did not drain')
+            return scheduler.finish()
+        with patch('unit_runner._materialize_and_inspect', fixture_materialize):
+            with ThreadPoolExecutor(max_workers=len(hints)) as pool:
+                results = list(pool.map(lane, range(len(hints))))
+        self.assertEqual(len(seen), count)
+        self.assertEqual(len(set(tokens)), count)
+        self.assertFalse(any(v.get('claim') for v in Admission(root).read_state()['active'].values()))
+        self.assertEqual({n: WorkUnit(root, n).documents() for n in names}, before)
+        self.assertTrue(all(not s.orders and not s.cursors for s in schedulers))
+        return sum(r['busy'] for r in results), progress
+
+    def test_six_simultaneous_lanes_reduce_front_order_races(self):
+        with tempfile.TemporaryDirectory() as control:
+            baseline, _ = self.concurrent_rounds(Path(control), 36, 12, [0] * 6)
+        candidate, progress = self.concurrent_rounds(self.root, 36, 12, list(range(6)))
+        self.assertEqual(baseline, 36 * 5)
+        self.assertLess(candidate, baseline / 3)
+        self.assertTrue(all(progress), progress)
+
+    def test_six_lanes_fallback_to_one_remaining_unit(self):
+        collisions, progress = self.concurrent_rounds(self.root, 24, 24, list(range(6)))
+        self.assertLess(collisions, 24 * 5 / 2)
+        self.assertTrue(all(progress), progress)
+
+    def test_single_lane_nonzero_hint_consumes_all_units(self):
+        names = list(unit_ids(make_plan(self.root, 20, 4)))
+        before = {n: WorkUnit(self.root, n).documents() for n in names}
+        seen = []
+        with patch('unit_runner._materialize_and_inspect', fixture_materialize), \
+             patch('cpu_scheduler._extract_jobs', simulated_jobs(lambda u, d: seen.append(d))):
+            result = run_cpu_pool(self.root, [], 3, lane_hint=17, emit=lambda row: None)
+        self.assertEqual(result['extracted'], 20)
+        self.assertEqual(len(set(seen)), 20)
+        self.assertEqual({n: WorkUnit(self.root, n).documents() for n in names}, before)
+
+    def test_lane_hint_precedence_and_safe_single_lane_default(self):
+        cases = [({}, 0), ({'SLURM_PROCID': '4'}, 4),
+                 ({'SLURM_PROCID': '0', 'SLURM_ARRAY_TASK_ID': '3'}, 3),
+                 ({'S1_CPU_LANE_HINT': '8', 'SLURM_ARRAY_TASK_ID': '3'}, 8)]
+        for env, expected in cases:
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                self.assertEqual(CPUScheduler(self.root, []).lane_hint, expected)
+                self.assertEqual(CPUScheduler(self.root, [], lane_hint=11).lane_hint, 11)
+        with self.assertRaises(ValueError):
+            CPUScheduler(self.root, [], lane_hint=-1)
+
+    def test_hint_order_is_repeatable_and_selection_advances_cursor(self):
+        materialize_unit(self.root, next(iter(unit_ids(make_plan(self.root, 16, 16)))))
+        schedulers = [CPUScheduler(self.root, [], lane_hint=3) for _ in range(2)]
+        first = [s._candidate(s.controller.read_state()) for s in schedulers]
+        self.assertEqual(first[0][1], first[1][1])
+        for scheduler, job in zip(schedulers, first):
+            scheduler._release(*job)
+        second = [s._candidate(s.controller.read_state()) for s in schedulers]
+        self.assertEqual(second[0][1], second[1][1])
+        self.assertNotEqual(first[0][1], second[0][1])
+        for scheduler, job in zip(schedulers, second):
+            scheduler._release(*job)
+            scheduler.finish()
+
+    def test_killed_preferred_lane_survivors_drain_and_restart_skips_completed(self):
+        names = list(unit_ids(make_plan(self.root, 24, 12)))
+        before = {n: WorkUnit(self.root, n).documents() for n in names}
+        for name in names:
+            materialize_unit(self.root, name)
+        context = multiprocessing.get_context('spawn')
+        ready = context.Event()
+        child = context.Process(target=claim_until_killed, args=(str(self.root), ready))
+        child.start()
+        try:
+            self.assertTrue(ready.wait(15))
+            self.assertTrue(any(v.get('claim') for v in Admission(self.root).read_state()['active'].values()))
+            child.kill()
+            child.join(10)
+            self.assertEqual(child.exitcode, -signal.SIGKILL)
+            seen = []
+            mutex = threading.Lock()
+            def extract(unit, doc):
+                with mutex:
+                    self.assertNotIn(doc, seen)
+                    seen.append(doc)
+            with patch('unit_runner._materialize_and_inspect', fixture_materialize), \
+                 patch('cpu_scheduler._extract_jobs', simulated_jobs(extract)):
+                with ThreadPoolExecutor(max_workers=5) as pool:
+                    futures = [pool.submit(run_cpu_pool, self.root, [], 2,
+                                           lane_hint=i, emit=lambda row: None) for i in range(5)]
+                    self.assertEqual(sum(f.result(timeout=30)['extracted'] for f in futures), 24)
+                self.assertEqual(run_cpu_pool(self.root, [], 2, lane_hint=5,
+                                             emit=lambda row: None)['extracted'], 0)
+            self.assertEqual(len(seen), 24)
+            self.assertFalse(any(v.get('claim') for v in Admission(self.root).read_state()['active'].values()))
+            self.assertEqual({n: WorkUnit(self.root, n).documents() for n in names}, before)
+        finally:
+            if child.is_alive():
+                child.kill()
+                child.join(10)
+
+    def test_long_pdf_in_each_preferred_unit_does_not_strand_other_workers(self):
+        names = list(unit_ids(make_plan(self.root, 24, 4)))
+        for name in names:
+            materialize_unit(self.root, name)
+        slow = set()
+        for hint in range(6):
+            scheduler = CPUScheduler(self.root, [], lane_hint=hint)
+            stage, doc = scheduler._candidate(scheduler.controller.read_state())
+            slow.add(doc)
+            scheduler._release(stage, doc)
+            scheduler.finish()
+        self.assertEqual(len(slow), 6)
+        gate, all_slow, all_fast = threading.Event(), threading.Event(), threading.Event()
+        seen_slow, seen_fast = set(), set()
+        mutex = threading.Lock()
+        def extract(unit, doc):
+            with mutex:
+                (seen_slow if doc in slow else seen_fast).add(doc)
+                if len(seen_slow) == 6:
+                    all_slow.set()
+                if len(seen_fast) == 18:
+                    all_fast.set()
+            if doc in slow:
+                self.assertTrue(gate.wait(30))
+        with patch('unit_runner._materialize_and_inspect', fixture_materialize), \
+             patch('cpu_scheduler._extract_jobs', simulated_jobs(extract)):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                futures = [pool.submit(run_cpu_pool, self.root, [], 2,
+                                       lane_hint=i, emit=lambda row: None) for i in range(6)]
+                try:
+                    self.assertTrue(all_slow.wait(15))
+                    self.assertTrue(all_fast.wait(15))
+                finally:
+                    gate.set()
+                self.assertEqual(sum(f.result(timeout=30)['extracted'] for f in futures), 24)
+
+
+    def test_busy_preferred_unit_falls_back_without_claim_theft(self):
+        names = list(unit_ids(make_plan(self.root, 8, 4)))
+        units = [materialize_unit(self.root, n) for n in names]
+        scheduler = CPUScheduler(self.root, [], lane_hint=1, emit=lambda row: None)
+        with ExitStack() as ownership:
+            for document in units[1].documents():
+                ownership.enter_context(Admission(self.root).claim(units[1], document, 'cpu_processing'))
+            stage, doc = scheduler._candidate(scheduler.controller.read_state())
+            self.assertEqual(stage.unit.unit_id, units[0].unit_id)
+            scheduler._release(stage, doc)
+            scheduler.finish()
+        self.assertFalse(any(v.get('claim') for v in Admission(self.root).read_state()['active'].values()))
 
 
 
