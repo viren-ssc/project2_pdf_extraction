@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from resource_admission import (Admission, AdmissionBlocked, ResourcePaused, artifact, artifact_limit, cleanup,
-                                controlled_stage, fsync_directory, mutation, mkdir as resource_mkdir)
+                                controlled_stage, fsync_directory, mutation, rename, mkdir as resource_mkdir)
 
 from work_units import (
     DEFAULT_MAX_ATTEMPTS,
@@ -100,42 +100,51 @@ DOCLING_MIN_TIMEOUT = 600
 DOCLING_SECONDS_PER_PAGE = 60
 
 
-def _extract(unit: WorkUnit, document_ids: list[str], workers: int,
-             on_result: Any, prepare: Any = None) -> None:
-    """Persistent JIT workers: claim/materialize only when a worker is available."""
+def _extract_jobs(next_job, workers: int, *, unit_jobs=True) -> None:
+    """Persistent CPU slots; each advisory job retains its own logical unit."""
     if workers < 1:
         raise ValueError('workers must be positive')
-    queue = iter(document_ids)
-    lock = threading.Lock()
+    result_lock = threading.Lock()
 
     def drive():
         process = None
         try:
             while True:
-                with lock:
-                    document_id = next(queue, None)
-                if document_id is None:
+                job = next_job()
+                if job is None:
                     break
-                with ExitStack() as ownership:
-                    if prepare is not None and not prepare(document_id, ownership):
-                        continue
-                    if process is None or process.poll() is not None:
-                        process = subprocess.Popen(
-                            [DOCLING_PYTHON, str(Path(__file__).resolve()), 'extract-worker', '--scratch', str(unit.scratch)],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                            env={**os.environ, 'PYTHONDONTWRITEBYTECODE':'1'})
-                    assert process.stdin and process.stdout
-                    process.stdin.write(document_id+'\n'); process.stdin.flush()
-                    result = None
-                    for line in process.stdout:
-                        if line.startswith(RESULT_PREFIX):
-                            result = json.loads(line[len(RESULT_PREFIX):]); break
-                    if result is None:
-                        code = process.wait()
-                        result = {'doc':document_id,'ok':False,'state':'resource_failure',
-                                  'error':f'extraction worker exited with {code}'}
-                    with lock:
-                        on_result(result)
+                unit, document_id, prepare, on_result, release = job
+                try:
+                    with ExitStack() as ownership:
+                        if prepare is not None and not prepare(document_id, ownership):
+                            continue
+                        if process is None or process.poll() is not None:
+                            if process is not None:
+                                if process.stdin:
+                                    process.stdin.close()
+                                if process.stdout:
+                                    process.stdout.close()
+                                process.wait()
+                            process = subprocess.Popen(
+                                [DOCLING_PYTHON, str(Path(__file__).resolve()), 'extract-worker', '--scratch', str(unit.scratch)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                env={**os.environ, 'PYTHONDONTWRITEBYTECODE':'1'})
+                        assert process.stdin and process.stdout
+                        payload = json.dumps(dict(doc=document_id, scratch=str(unit.scratch))) if unit_jobs else document_id
+                        process.stdin.write(payload+'\n')
+                        process.stdin.flush()
+                        result = None
+                        for line in process.stdout:
+                            if line.startswith(RESULT_PREFIX):
+                                result = json.loads(line[len(RESULT_PREFIX):]); break
+                        if result is None:
+                            code = process.wait()
+                            result = {'doc':document_id,'ok':False,'state':'resource_failure',
+                                      'error':f'extraction worker exited with {code}'}
+                        with result_lock:
+                            on_result(result)
+                finally:
+                    release()
         finally:
             if process is not None:
                 if process.stdin and not process.stdin.closed:
@@ -145,7 +154,24 @@ def _extract(unit: WorkUnit, document_ids: list[str], workers: int,
                 process.wait()
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        list(executor.map(lambda _:drive(), range(min(workers,len(document_ids)))))
+        futures = [executor.submit(drive) for _ in range(workers)]
+        for future in futures:
+            future.result()
+
+
+def _extract(unit: WorkUnit, document_ids: list[str], workers: int,
+             on_result: Any, prepare: Any = None) -> None:
+    """Single-unit compatibility wrapper around the same persistent CPU slots."""
+    if workers < 1:
+        raise ValueError('workers must be positive')
+    queue = iter(document_ids)
+    lock = threading.Lock()
+    def next_job():
+        with lock:
+            doc = next(queue, None)
+        return None if doc is None else (unit, doc, prepare, on_result, lambda: None)
+    if document_ids:
+        _extract_jobs(next_job, min(workers, len(document_ids)), unit_jobs=False)
 
 
 def extract_worker(scratch: Path) -> None:
@@ -156,10 +182,13 @@ def extract_worker(scratch: Path) -> None:
 
     converters: dict[tuple[bool, int], Any] = {}
     for line in sys.stdin:
-        document_id = line.strip()
-        if not document_id:
+        value = line.strip()
+        if not value:
             continue
-        folder = scratch / document_id
+        # Legacy single-unit callers may still send a bare document ID.
+        job = json.loads(value) if value.startswith('{') else dict(doc=value, scratch=str(scratch))
+        document_id = job['doc']
+        folder = Path(job['scratch']) / document_id
         started = time.perf_counter()
         try:
             inspection = folder / "pymupdf_inspection.json"
@@ -202,42 +231,43 @@ def append_model_tasks(unit: WorkUnit, document_ids: list[str]) -> dict[str, int
             for task in read_jsonl(unit.scratch / document_id / filename):
                 key = task_key(document_id, kind, task)
                 if key not in known:
-                    new.append({"key": key, "doc": document_id, "task": task})
+                    new.append({"key": key, "doc": document_id, "task": task, "created_epoch": time.time()})
         append_jsonl(batch, new)
         counts[kind] = len(new)
     return counts
 
 
-@controlled_stage
-def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
-            capacity_wait: float = 0) -> dict[str, Any]:
-    """Incrementally claim documents; never materialize a backlog before workers."""
+def _cpu_stage(unit: WorkUnit, protected: list[Path], capacity_wait: float = 0):
+    """The existing per-unit CPU behavior, shared by both dispatchers."""
+    from types import SimpleNamespace
     if capacity_wait < 0 or capacity_wait > 60:
         raise ValueError('capacity_wait must be between 0 and 60 seconds')
-    from generation_plan import materialize_unit
-    try:
-        materialize_unit(unit.root, unit.unit_id)
-    except (AdmissionBlocked, ResourcePaused) as error:
-        return error.detail
     started = time.time(); controller = Admission(unit.root)
-    plan = {d['document_id']:d for d in unit.workable()}
+    from control_state import HistoricalUnitState
+    with HistoricalUnitState(unit.root, unit.unit_id).read() as logical:
+        plan = {} if logical.compact else {d['document_id']:d for d in unit.workable()}
     counts = {'extracted':0,'failed':0,'paused':0,'busy':0,'blocked':0}
     task_counts = {kind:0 for kind in MODEL_KINDS}
     summary_lock = threading.Lock()
     blocked_detail = []
     paused_detail = []
+    dispatch_blocked = set()
     # One bounded wait budget for the whole invocation, not per pending PDF.
     wait_deadline = [None]
     started_event = [False]
 
     def prepare(doc, ownership):
+        dispatch_blocked.discard(doc)
         document = plan[doc]
         if document.get('duplicate_of_unit'):
             unit.record(doc,'duplicate',duplicate_of_unit=document['duplicate_of_unit'])
             return False
-        current = unit.states().get(doc)
-        if document_stage(current) == 'extracted':
-            return False
+        with HistoricalUnitState(unit.root, unit.unit_id).read() as logical:
+            if logical.compact:
+                return False
+            current = unit.states().get(doc)
+            if document_stage(current) == 'extracted':
+                return False
         while True:
             try:
                 ownership.enter_context(controller.claim(unit,document,'cpu_processing'))
@@ -250,7 +280,7 @@ def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
                 if time.monotonic() < deadline:
                     time.sleep(max(0,min(.25, deadline-time.monotonic()))); continue
                 with summary_lock:
-                    counts['blocked'] += 1; blocked_detail.append(error.detail)
+                    counts['blocked'] += 1; blocked_detail[:] = [error.detail]; dispatch_blocked.add(doc)
                 return False
             except LeaseHeld:
                 with summary_lock: counts['busy'] += 1
@@ -298,13 +328,35 @@ def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
         controller.transition(unit,doc,'waiting_models' if any(added_tasks.values()) else 'ready_to_commit')
         counts['extracted'] += 1
 
-    _extract(unit,list(plan),workers,on_result,prepare)
-    if started_event[0]:
-        unit.event('cpu_done',**counts,model_tasks=task_counts,seconds=round(time.time()-started,1))
-    result = {**counts,'model_tasks':task_counts}
-    if blocked_detail: result.update(blocked_detail[-1])
-    elif paused_detail: result.update(paused_detail[-1])
-    return result
+    def finish():
+        if started_event[0]:
+            unit.event('cpu_done',**counts,model_tasks=task_counts,seconds=round(time.time()-started,1))
+        result = {**counts,'model_tasks':task_counts}
+        if blocked_detail: result.update(blocked_detail[-1])
+        if paused_detail:
+            detail = next((d for d in paused_detail if d.get('reason') not in
+                           ('inflight_high_water','active_work_budget')), paused_detail[-1])
+            result.update(detail)
+        return result
+    return SimpleNamespace(unit=unit, plan=plan, prepare=prepare, on_result=on_result,
+                           finish=finish, counts=counts, blocked_detail=blocked_detail,
+                           paused_detail=paused_detail, dispatch_blocked=dispatch_blocked)
+
+
+@controlled_stage
+def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
+            capacity_wait: float = 0) -> dict[str, Any]:
+    """Single-unit entry point; claim and content semantics are shared unchanged."""
+    if capacity_wait < 0 or capacity_wait > 60:
+        raise ValueError('capacity_wait must be between 0 and 60 seconds')
+    from generation_plan import materialize_unit
+    try:
+        materialize_unit(unit.root, unit.unit_id)
+    except (AdmissionBlocked, ResourcePaused) as error:
+        return error.detail
+    stage = _cpu_stage(unit, protected, capacity_wait)
+    _extract(unit, list(stage.plan), workers, stage.on_result, stage.prepare)
+    return stage.finish()
 
 
 # ---------------------------------------------------------------------------
@@ -372,16 +424,14 @@ def _run_granite_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
     resource_mkdir(temporary, parents=True, exist_ok=True)
     write_run_json(temporary / "granite_metadata.json", metadata)
     cleanup(output)
-    with mutation(output):
-        os.rename(temporary, output)
-        fsync_directory(output.parent)
+    rename(temporary, output)
     from content_coverage import compact_model_evidence
     return {"status": metadata.get("status"), "error": metadata.get("error"),
             "evidence": compact_model_evidence(metadata, "granite")}
 
 
 @controlled_stage
-def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurrency: int = 8,
+def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurrency: int = 1,
                retry_failed: bool = False) -> dict[str, int]:
     """Process all unresolved tasks of one model kind; one results line per task.
 
@@ -389,97 +439,146 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
     (e.g. after an infrastructure fault such as a wrong endpoint).
     """
 
+    if kind not in MODEL_KINDS or concurrency < 1:
+        raise ValueError("Expected a supported model kind and positive concurrency")
     runner = _run_chandra_task if kind == "chandra" else _run_granite_task
-    known = _model_results(unit,kind)
-    if all(known.get(task['key'],{}).get('final') is True and
-           (not retry_failed or known[task['key']].get('status')=='success')
-           for task in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl')):
-        return {'processed':0,'failed':0,'transient':0}
-    with UnitLease(unit.folder / f"lease-{kind}.json", default_owner(), LEASE_SECONDS):
+    from control_state import HistoricalUnitState
+    logical = HistoricalUnitState(unit.root, unit.unit_id)
+    with logical.read():
+        if logical.compact:
+            return {'processed':0,'failed':0,'transient':0}
+        known = _model_results(unit,kind)
+        if all(known.get(task['key'],{}).get('final') is True and
+               (not retry_failed or known[task['key']].get('status')=='success')
+               for task in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl')):
+            return {'processed':0,'failed':0,'transient':0}
         done = _model_results(unit, kind)
-
-        def unresolved(key: str) -> bool:
-            result = done.get(key, {})
-            return result.get("final") is not True or (retry_failed and result.get("status") != "success")
-
-        pending = [item for item in read_jsonl(unit.folder / "models" / f"{kind}.tasks.jsonl")
-                   if unresolved(item["key"])]
-        results_path = unit.folder / "models" / f"{kind}.results.jsonl"
-        lock = threading.Lock()
-        counts = {"processed": 0, "failed": 0, "transient": 0}
-
-        def process(item: dict[str, Any]) -> None:
-            started = time.perf_counter()
-            previous = done.get(item["key"], {})
-            attempt = int(previous.get("attempt", 0)) + 1
-            try:
-                outcome = runner(item, endpoint, model_id)
-                final = True
-            except Exception as error:
-                from content_coverage import compact_model_evidence
-                outcome = {"status": "transient_failure", "error": f"{type(error).__name__}: {error}"}
-                outcome["evidence"] = compact_model_evidence({**outcome,
-                    "model_requests": getattr(error, "model_requests", []),
-                    "output_warnings": getattr(error, "output_warnings", []),
-                    **getattr(error, "component_evidence", {})}, kind)
-                final = attempt - int(previous.get("retry_base", 0)) >= DEFAULT_MAX_ATTEMPTS
-            entry = {"key": item["key"], "doc": item["doc"], "attempt": attempt, "final": final,
-                     "seconds": round(time.perf_counter() - started, 3), **outcome}
-            if previous.get("final") is True:
-                entry["retry_base"] = attempt - 1
-            elif "retry_base" in previous:
-                entry["retry_base"] = previous["retry_base"]
-            with lock:
-                append_jsonl(results_path, [entry])
-                counts["processed"] += 1
-                counts["failed"] += outcome.get("status") != "success"
-                counts["transient"] += not final
-
         documents = {d['document_id']:d for d in unit.documents()}
-        def process_document(pair):
-            doc, batch = pair
-            # Completed/released documents never resurrect from historical tasks.
-            if unit.states().get(doc,{}).get('state') == 'complete':
+
+    def unresolved(key: str, results) -> bool:
+        result = results.get(key, {})
+        return result.get("final") is not True or (retry_failed and result.get("status") != "success")
+
+    results_path = unit.folder / "models" / f"{kind}.results.jsonl"
+    lock = threading.Lock()
+    counts = {"processed": 0, "failed": 0, "transient": 0}
+
+    def process(item: dict[str, Any]) -> None:
+        started = time.perf_counter()
+        previous = done.get(item["key"], {})
+        attempt = int(previous.get("attempt", 0)) + 1
+        try:
+            outcome = runner(item, endpoint, model_id)
+            final = True
+        except Exception as error:
+            from content_coverage import compact_model_evidence
+            outcome = {"status": "transient_failure", "error": f"{type(error).__name__}: {error}"}
+            outcome["evidence"] = compact_model_evidence({**outcome,
+                "model_requests": getattr(error, "model_requests", []),
+                "output_warnings": getattr(error, "output_warnings", []),
+                **getattr(error, "component_evidence", {})}, kind)
+            final = attempt - int(previous.get("retry_base", 0)) >= DEFAULT_MAX_ATTEMPTS
+        entry = {"key": item["key"], "doc": item["doc"], "attempt": attempt, "final": final,
+                 "seconds": round(time.perf_counter() - started, 3),
+                 "endpoint": endpoint, "owner": default_owner(),
+                 "started_epoch": time.time() - (time.perf_counter() - started),
+                 "finished_epoch": time.time(),
+                 "task_wait_seconds": (round(time.time()-float(item["created_epoch"])-(time.perf_counter()-started),3)
+                                       if item.get("created_epoch") else None), **outcome}
+        if previous.get("final") is True:
+            entry["retry_base"] = attempt - 1
+        elif "retry_base" in previous:
+            entry["retry_base"] = previous["retry_base"]
+        with lock:
+            append_jsonl(results_path, [entry])
+            done[item["key"]] = entry
+            counts["processed"] += 1
+            counts["failed"] += outcome.get("status") != "success"
+            counts["transient"] += not final
+
+    def process_document(pair):
+        doc, batch = pair
+        # Completed/released documents never resurrect from historical tasks.
+        with HistoricalUnitState(unit.root, unit.unit_id).read() as current_unit:
+            if current_unit.compact or unit.states().get(doc,{}).get('state') == 'complete':
                 return True
-            try:
-                with Admission(unit.root).claim(unit,documents[doc],'model_running'):
-                    for item in batch: process(item)
-                    all_final = all(
-                        _model_results(unit,k).get(task['key'],{}).get('final') is True
-                        for k in MODEL_KINDS for task in read_jsonl(unit.folder/'models'/f'{k}.tasks.jsonl')
-                        if task['doc']==doc)
-                    Admission(unit.root).transition(unit,doc,'ready_to_commit' if all_final else 'waiting_models')
+        try:
+            with Admission(unit.root).claim(unit,documents[doc],'model_running',
+                                            model_kind=kind,endpoint=endpoint):
+                # The claim, not the initial task snapshot, is final-result
+                # authority. Another endpoint may have completed this PDF while
+                # we were choosing it. Never repeat an already final task.
+                current = _model_results(unit, kind)
+                for item in batch:
+                    previous = current.get(item['key'], {})
+                    if previous.get('final') is True:
+                        original = known.get(item['key'], {})
+                        if (not retry_failed or previous.get('status') == 'success' or
+                                previous.get('attempt') != original.get('attempt')):
+                            continue
+                    done[item['key']] = previous
+                    process(item)
+                    current[item['key']] = done[item['key']]
+
+                all_final = all(
+                    _model_results(unit,k).get(task['key'],{}).get('final') is True
+                    for k in MODEL_KINDS for task in read_jsonl(unit.folder/'models'/f'{k}.tasks.jsonl')
+                    if task['doc']==doc)
+                Admission(unit.root).transition(unit,doc,'ready_to_commit' if all_final else 'waiting_models')
+            return True
+        except AdmissionBlocked as error:
+            if error.detail.get('reason') == 'unit_compacted':
                 return True
-            except LeaseHeld:
-                return False
-        # Refill while this pass has in-flight model requests. Newly CPU-ready
-        # siblings must not wait for one slow request's original task snapshot.
-        seen = set()
-        running = {}
-        with ThreadPoolExecutor(max_workers=concurrency) as executor:
-            while True:
+            raise
+        except LeaseHeld:
+            return False
+    # Refill while this pass has in-flight model requests. Newly CPU-ready
+    # siblings must not wait for one slow request's original task snapshot.
+    seen = set()
+    running = {}
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        while True:
+            # Advisory skip avoids repeatedly contending for the first owned
+            # PDF. Liveness queries stay outside global admission ownership;
+            # claim() still arbitrates every race and is final authority.
+            from work_units import owner_is_alive
+            active = json.loads((unit.root/'admission.json').read_text())['active']
+            owners = {}
+            busy = set()
+            for doc, state in active.items():
+                holder = state.get('claim')
+                if state['unit_id'] != unit.unit_id or not holder:
+                    continue
+                owner = holder['owner']
+                if owner not in owners:
+                    owners[owner] = owner_is_alive(owner)
+                if owners[owner]:
+                    busy.add(doc)
+            with HistoricalUnitState(unit.root, unit.unit_id).read() as current_unit:
+                if current_unit.compact:
+                    break
+                latest = _model_results(unit, kind)
                 groups = {}
                 for item in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl'):
-                    if item['key'] not in seen and unresolved(item['key']):
+                    if item['doc'] not in busy and item['key'] not in seen and unresolved(item['key'], latest):
                         groups.setdefault(item['doc'],[]).append(item)
-                for doc,batch in groups.items():
-                    if doc not in running.values() and len(running)<concurrency:
-                        seen.update(item['key'] for item in batch)
-                        future=executor.submit(process_document,(doc,batch))
-                        running[future]=doc
-                        future.batch_keys={item['key'] for item in batch}
-                if not running:
-                    break
-                finished,_=wait(running,timeout=.1,return_when=FIRST_COMPLETED)
-                for future in finished:
-                    processed=future.result()
-                    del running[future]
-                    if not processed and running:
-                        # CPU may still hold its claim between durable task append
-                        # and final result/journal writes. Retry while other model
-                        # requests run; never keep a job alive solely for busy PDFs.
-                        seen.difference_update(future.batch_keys)
-
+            for doc,batch in groups.items():
+                if doc not in running.values() and len(running)<concurrency:
+                    seen.update(item['key'] for item in batch)
+                    future=executor.submit(process_document,(doc,batch))
+                    running[future]=doc
+                    future.batch_keys={item['key'] for item in batch}
+            if not running:
+                break
+            finished,_=wait(running,timeout=.1,return_when=FIRST_COMPLETED)
+            for future in finished:
+                processed=future.result()
+                del running[future]
+                if not processed and running:
+                    # CPU may still hold its claim between durable task append
+                    # and final result/journal writes. Retry while other model
+                    # requests run; never keep a job alive solely for busy PDFs.
+                    seen.difference_update(future.batch_keys)
     return counts
 
 
@@ -628,9 +727,9 @@ def _write_commit(unit: WorkUnit, plan: dict[str, dict[str, Any]]) -> None:
     payload = (json.dumps(commit,indent=1,ensure_ascii=False)+'\n').encode()
     # The run lock closes the finalization/new-document-claim race. The outer
     # artifact reserves the exact commit bytes before nested atomic writing.
-    with artifact(unit.folder/'commit.json',len(payload)):
+    with artifact(unit.folder/'commit.json',len(payload),exclusive=True):
         state = json.loads((unit.root/'admission.json').read_text())
-        if unit.workable() or any(x['unit_id']==unit.unit_id and x.get('claim') for x in state['active'].values()):
+        if unit.workable() or any(x['unit_id']==unit.unit_id and (x.get('claim') or x.get('write_in_progress')) for x in state['active'].values()):
             return
         write_json(unit.folder/'commit.json',commit)
         cleanup(unit.scratch)

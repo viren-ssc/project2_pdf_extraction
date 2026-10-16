@@ -57,4 +57,4 @@ export PYTHONDONTWRITEBYTECODE=1 NO_PROXY="127.0.0.1,localhost,${HOSTNAME}" no_p
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 mapfile -t units < "$UNITS_FILE"
 "$CLIENT_PYTHON" "$CLI" --root "$S1_ROOT" models --kind "$MODEL_KIND" --unit "${units[@]}" \
-    --endpoint "$ready" --model-id "$MODEL_ID" --concurrency "${CLIENT_CONCURRENCY:-16}" ${MODEL_ARGS:-}
+    --endpoint "$ready" --model-id "$MODEL_ID" --concurrency "${CLIENT_CONCURRENCY:-1}" ${MODEL_ARGS:-}

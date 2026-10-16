@@ -249,7 +249,7 @@ def _write_row_group(writer, path, rows, schema):
     from resource_admission import artifact
     table = pa.Table.from_pylist(rows, schema=schema)
     # Reserve a bounded group once. Encoder callbacks stay inside the same
-    # admission lock; census need not be repeated for every column buffer.
+    # scoped reservation; accounting need not be repeated for every column buffer.
     reserve = 2 * table.nbytes + len(schema) * 65536
     with artifact(path, reserve):
         writer.write_table(table)

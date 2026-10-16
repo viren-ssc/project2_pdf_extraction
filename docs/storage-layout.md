@@ -12,14 +12,16 @@ HOME. The source repository and small Slurm logs stay under HOME.
 
 ```text
 <root>/
-  admission.json                          bounded document reservations, open-unit/staging ownership, telemetry
+  admission.json                          bounded claims, open units, materialization intents, durable progress
   .admission.lock                        cross-node POSIX resource lock
   control/state.sqlite                    durable compact summaries + sparse exceptions/sources/attempts
   control/.{compact,state}.lock           persistent cross-host POSIX record-lock inodes
+  control/.materialize-NNN.lock           256 fixed materializer ownership stripes
+  control/.artifact-NNN.lock              256 fixed artifact ownership stripes
   discovery/<label>/<archive dir>.jsonl     candidates + archive_done lines (append-only)
   plan/generation-NNNN.{json,ids,hashes,rejected.jsonl.gz}
   plan/generation-NNNN.plans.gz            immutable packed gzip unit plans
-  plan/generation-NNNN.locators.sqlite     bounded-cache byte offsets and materialization intents
+  plan/generation-NNNN.locators.sqlite     bounded-cache byte offsets and visibility phases
   plan/pdf-exact.sqlite                   rebuildable exact PDF membership
   plan/.publisher.lock                   cross-host planning/index ownership
   units/gNNNN-uNNNNN/
@@ -51,7 +53,7 @@ Their unit directories disappear only after compact state is authoritative.
 Successful PDF provenance and quality remain in the dataset; exceptions retain
 ordered source rows and retry counters in compact state. Generation deltas,
 publication manifests, exact indexes and final shards remain permanent.
-See [Q3D review and maintenance](q3d-control-state-compaction.md).
+See [compaction and maintenance](q3d-control-state-compaction.md).
 
 Future units remain logical rows inside the generation locator index; planning
 creates no future unit directories. Q3B reserves open/control capacity before
@@ -59,3 +61,8 @@ materializing one gzip member into `units/U/plan.jsonl.gz`. The existing rolling
 PDF, publication and Q3D reclamation lifecycle then applies. The manifest stores
 a numbered unit range, preserving every unit ID without a generation-wide array.
 See [lazy generation planning](q3d-lazy-unit-materialization.md).
+
+Materialization intents and locator-write reservations live in admission.json
+until visibility and marker cleanup settle. `heartbeat` reads one durable
+ledger version without worker locks or physical census; `status` adds bounded
+unit/task observations. See [active work](active-work-admission.md).

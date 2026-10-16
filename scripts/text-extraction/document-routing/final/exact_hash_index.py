@@ -13,6 +13,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from posix_locks import acquire_exclusive
 from resource_admission import artifact, mkdir, fsync_directory
 
 FORMAT = "exact-hash-index-1"
@@ -24,7 +25,7 @@ class ExactHashIndex:
     def __init__(self, path: Path):
         self.path = Path(path)
         mkdir(self.path.parent, parents=True, exist_ok=True)
-        with artifact(self.path, 65536):
+        with artifact(self.path, 65536, entries=2):
             self.db = sqlite3.connect(self.path, timeout=60)
             self.db.execute("PRAGMA cache_size=-8192")
             self.db.execute("PRAGMA temp_store=FILE")
@@ -364,7 +365,7 @@ def dataset_lock(dataset: Path):
         with (dataset / ".publisher.lock").open("a+b") as handle:
             os.fsync(handle.fileno())
             fsync_directory(dataset)
-            fcntl.lockf(handle, fcntl.LOCK_EX)
+            acquire_exclusive(handle)
             _publisher_local.held = held | {dataset}
             try:
                 yield

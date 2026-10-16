@@ -377,12 +377,8 @@ def list_units(root: Path) -> list[WorkUnit]:
     folder = root / "units"
     if not folder.is_dir():
         return []
-    from control_state import ControlState
-    store = ControlState(root)
-    def visible(path):
+    def visible_owned(path):
         if not (path / 'plan.jsonl.gz').is_file():
-            return False
-        if store.get(path.name):
             return False
         retry = path / '.q3d-retry.json'
         if retry.exists() and not json.loads(retry.read_text()).get('ready', False):
@@ -396,6 +392,10 @@ def list_units(root: Path) -> list[WorkUnit]:
         manifest = root / 'plan' / f'generation-{generation:04d}.json'
         from generation_plan import materialization_ready
         return manifest.exists() and path.name in unit_ids(json.loads(manifest.read_text())) and materialization_ready(root, path.name)
+    def visible(path):
+        from control_state import HistoricalUnitState
+        with HistoricalUnitState(root, path.name).read() as logical:
+            return not logical.compact and visible_owned(path)
     return [WorkUnit(root, path.name) for path in sorted(folder.iterdir()) if visible(path)]
 
 

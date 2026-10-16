@@ -85,51 +85,35 @@ def selected_units(root: Path, values: list[str] | None) -> list[WorkUnit]:
     units = list_units(root)
     if values:
         wanted = set(values)
-        def selected(unit):
+        def selected_owned(unit):
             marker = unit.folder / '.q3d-retry.json'
             origin = json.loads(marker.read_text())['unit'] if marker.exists() else None
             return unit.unit_id in wanted or origin in wanted
+        def selected(unit):
+            from control_state import HistoricalUnitState
+            with HistoricalUnitState(root, unit.unit_id).read() as logical:
+                return not logical.compact and selected_owned(unit)
         units = [unit for unit in units if selected(unit)]
     return units
 
 
+def stage_exit(result):
+    """Capacity is resumable (3); accounting/durability faults need review (4)."""
+    if (result.get('state') == 'resource_paused' and
+            result.get('reason') not in ('inflight_high_water', 'active_work_budget')):
+        return 4
+    return 3 if (result.get('state') in ('admission_blocked','resource_paused') or
+                 result.get('paused',0)) else 0
+
+
 def command_cpu(args: argparse.Namespace) -> None:
-    from unit_runner import run_cpu
+    from cpu_scheduler import run_cpu_pool
 
     root = checked_root(args.root)
-    blocked = False
-    from generation_plan import materialize_unit, next_planned_unit
-    def admitted_units():
-        seen = set()
-        for unit in selected_units(root, args.unit):
-            seen.add(unit.unit_id)
-            yield unit
-        if args.unit:
-            for name in args.unit:
-                if name not in seen:
-                    unit = materialize_unit(root, name)
-                    if unit is not None:
-                        yield unit
-        else:
-            while name := next_planned_unit(root):
-                unit = materialize_unit(root, name)
-                if unit is not None:
-                    yield unit
-    try:
-        for unit in admitted_units():
-            if not unit.is_committed():
-                result = run_cpu(unit, protected_roots(), args.workers, getattr(args,"capacity_wait",0))
-                print(json.dumps({"unit": unit.unit_id, **result}))
-                blocked |= result.get('state') in ('admission_blocked', 'resource_paused') or result.get('paused',0) > 0
-                if result.get('state')=='admission_blocked':
-                    break
-    except AdmissionBlocked as error:
-        print(json.dumps(error.detail))
-        blocked = True
-    except ResourcePaused as error:
-        print(json.dumps(error.detail))
-        blocked = True
-    return 3 if blocked else 0
+    result = run_cpu_pool(root, protected_roots(), args.workers,
+                          getattr(args, 'capacity_wait', 0), args.unit)
+    print(json.dumps(result))
+    return stage_exit(result)
 
 
 def endpoint_from(value: str) -> str:
@@ -161,6 +145,7 @@ def command_models(args: argparse.Namespace) -> None:
     root = checked_root(args.root)
     endpoint = endpoint_from(args.endpoint)
     verify_endpoint_model(endpoint, args.model_id)
+    exit_code = 0
     for unit in selected_units(root, args.unit):
         if unit.is_committed() or not (unit.folder / "models" / f"{args.kind}.tasks.jsonl").exists():
             continue
@@ -170,15 +155,25 @@ def command_models(args: argparse.Namespace) -> None:
             print(json.dumps({"unit": unit.unit_id, "kind": args.kind, "skipped": str(error)}))
             continue
         print(json.dumps({"unit": unit.unit_id, "kind": args.kind, **result}))
+        exit_code = max(exit_code, stage_exit(result))
+        if exit_code == 4:
+            break
+    return exit_code
 
 
 def command_commit(args: argparse.Namespace) -> None:
     from unit_runner import run_commit
 
     root = checked_root(args.root)
+    exit_code = 0
     for unit in selected_units(root, args.unit):
         if not unit.is_committed():
-            print(json.dumps({"unit": unit.unit_id, **run_commit(unit, args.segment_size)}))
+            result = run_commit(unit, args.segment_size)
+            print(json.dumps({"unit": unit.unit_id, **result}))
+            exit_code = max(exit_code, stage_exit(result))
+            if exit_code == 4:
+                break
+    return exit_code
 
 
 def command_publish(args: argparse.Namespace) -> None:
@@ -213,11 +208,17 @@ def command_compact(args):
     from unit_compaction import compact_available, compact_unit
     from control_state import checked_run
     root = checked_root(str(checked_run(args.root)))
+    failed = False
     if args.unit:
         for unit in args.unit:
-            print(json.dumps(compact_unit(root, unit)))
+            result = compact_unit(root, unit)
+            print(json.dumps(result))
+            failed |= bool(result.get('failed')) or result.get('state') == 'compaction_failed'
     else:
-        print(json.dumps(compact_available(root, args.limit)))
+        result = compact_available(root, args.limit)
+        print(json.dumps(result))
+        failed = bool(result.get('failed'))
+    return 1 if failed else 0
 
 
 def _command_publish(args: argparse.Namespace) -> None:
@@ -270,6 +271,9 @@ def _command_publish(args: argparse.Namespace) -> None:
     for unit in list_units(root):
         segments = unit.folder / "segments"
         if not unit.is_committed():
+            continue
+        from control_state import HistoricalUnitState
+        if HistoricalUnitState(root, unit.unit_id).compact:
             continue
         Admission(root).ensure_unit(unit)
         commit = json.loads((unit.folder / "commit.json").read_text())
@@ -404,18 +408,20 @@ def command_status(args: argparse.Namespace) -> None:
     root = checked_root(args.root)
     totals: dict[str, int] = {}
     from control_state import ControlState
-    compact = ControlState(root).snapshot()
-    totals.update(compact['documents'])
-    units = list_units(root)
-    committed = compact.get('committed_original_units', 0)
-    legacy_terminal = sum(unit.is_committed() for unit in units)
-    compact['terminal_uncompacted'] = legacy_terminal
-    for unit in units:
-        if (unit.folder / '.q3d-retry.json').exists():
-            continue
-        committed += unit.is_committed()
-        for state, count in unit.summary().items():
-            totals[state] = totals.get(state, 0) + count
+    from control_state import unit_read_lock
+    with unit_read_lock(root):
+        compact = ControlState(root).snapshot()
+        totals.update(compact['documents'])
+        units = list_units(root)
+        committed = compact.get('committed_original_units', 0)
+        legacy_terminal = sum(unit.is_committed() for unit in units)
+        compact['terminal_uncompacted'] = legacy_terminal
+        for unit in units:
+            if (unit.folder / '.q3d-retry.json').exists():
+                continue
+            committed += unit.is_committed()
+            for state, count in unit.summary().items():
+                totals[state] = totals.get(state, 0) + count
     from generation_plan import planning_snapshot
     planning = planning_snapshot(root)
     if planning['unmaterialized_documents']:
@@ -423,6 +429,10 @@ def command_status(args: argparse.Namespace) -> None:
     files = sum(len(names) for _, _, names in os.walk(root))
     print(json.dumps({"units": len(units) + compact.get("original_units", 0) + planning["unmaterialized_units"], "committed_units": committed, "documents": totals,
                       "files_under_root": files, "planning": planning, "compaction": compact, "active_or_legacy_units": len(units), "admission": Admission(root).snapshot()}, indent=1))
+
+
+def command_heartbeat(args: argparse.Namespace) -> None:
+    print(json.dumps(Admission(checked_root(args.root)).heartbeat()))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -449,7 +459,8 @@ def build_parser() -> argparse.ArgumentParser:
     models.add_argument("--kind", choices=("chandra", "granite"), required=True)
     models.add_argument("--endpoint", required=True, help="host:port, URL, or endpoint.ready file")
     models.add_argument("--model-id", required=True)
-    models.add_argument("--concurrency", type=int, default=8)
+    models.add_argument("--concurrency", type=int, default=1,
+                        help="Concurrent PDFs per endpoint (use 1 for a distributed endpoint pool)")
     models.add_argument("--retry-failed", action="store_true",
                         help="Also re-run tasks whose final result was a failure")
     commit = sub.add_parser("commit", help="Assemble and durably commit ready documents")
@@ -473,6 +484,7 @@ def build_parser() -> argparse.ArgumentParser:
     compact.add_argument('--unit', nargs='*')
     compact.add_argument('--limit', type=int, default=512)
     sub.add_parser("status")
+    sub.add_parser("heartbeat", help="Read durable progress without worker locks or census")
     return parser
 
 
@@ -480,12 +492,12 @@ def main() -> None:
     args = build_parser().parse_args()
     handlers = {"discover": command_discover, "plan": command_plan, "cpu": command_cpu,
                 "units": command_units, "models": command_models, "commit": command_commit, "publish": command_publish,
-                "retry": command_retry, "status": command_status, "admission": command_admission, "compact": command_compact}
+                "retry": command_retry, "status": command_status, "heartbeat": command_heartbeat, "admission": command_admission, "compact": command_compact}
     try:
         return handlers[args.command](args)
     except (AdmissionBlocked, ResourcePaused) as error:
         print(json.dumps(error.detail))
-        return 3
+        return stage_exit(error.detail)
     except LeaseHeld as error:
         print(json.dumps({"state":"admission_blocked", "reason":"stage_busy", "detail":str(error)}))
         return 3

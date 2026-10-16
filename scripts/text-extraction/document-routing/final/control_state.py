@@ -16,6 +16,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from posix_locks import acquire_exclusive
 
 from resource_admission import fsync_directory
 
@@ -54,7 +55,7 @@ def checked_unit(root, unit_id):
 
 
 @contextmanager
-def record_lock(root, name):
+def record_lock(root, name, *, blocking=True):
     root = checked_run(root)
     control = root / 'control'
     control.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -63,7 +64,9 @@ def record_lock(root, name):
         raise ValueError(f'Symlinked lock: {path}')
     with _mutex_guard:
         mutex = _mutexes.setdefault(path, threading.RLock())
-    with mutex:
+    if not mutex.acquire(blocking=blocking):
+        raise BlockingIOError('Record lock is busy')
+    try:
         held = getattr(_local, 'held', set())
         if path in held:
             yield
@@ -78,7 +81,10 @@ def record_lock(root, name):
             if created:
                 os.fsync(handle.fileno())
                 fsync_directory(control)
-            fcntl.lockf(handle, fcntl.LOCK_EX)
+            if blocking:
+                acquire_exclusive(handle)
+            else:
+                fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             _local.held = held | {path}
             try:
                 yield
@@ -86,9 +92,26 @@ def record_lock(root, name):
                 _local.held = held
                 fcntl.lockf(handle, fcntl.LOCK_UN)
 
+    finally:
+        mutex.release()
+
 
 def compactor_lock(root):
     return record_lock(root, '.compact.lock')
+
+
+@contextmanager
+def unit_read_lock(root):
+    """Freeze legacy/compact authority without waiting for compaction staging.
+
+    Q3D seals authority under plan -> admission -> state. Holding plan -> state
+    prevents that seal; once sealed, readers use compact authority exclusively,
+    so cleanup need not wait for them. Read contexts must not acquire admission
+    or do any work. Plan ownership also permits legacy logical-plan fallback.
+    """
+    from exact_hash_index import dataset_lock
+    with dataset_lock(checked_run(root) / 'plan'), record_lock(root, '.state.lock'):
+        yield
 
 
 class ControlState:
@@ -253,6 +276,11 @@ class ControlState:
             db.commit()
 
     def snapshot(self):
+        # Retry overlays may still use physical journals/ready markers.
+        with unit_read_lock(self.root):
+            return self._snapshot()
+
+    def _snapshot(self):
         with self.connection() as db:
             if db is None:
                 return dict(compacted_units=0, original_units=0,
@@ -330,6 +358,54 @@ class HistoricalUnitState:
         self.store = ControlState(root)
         self.unit = unit
         self.compact = self.store.get(unit)
+
+    @contextmanager
+    def read(self):
+        """Brief legacy/compact read ownership; never enclose work or inference.
+
+        Enumeration and this resolver's construction are advisory. Refresh after
+        acquiring ownership, then copy physical values before releasing it.
+        The existing plan/state locks exclude authority commit. Cleanup can
+        proceed after authority is visible; compact readers need no unit files.
+        """
+        with unit_read_lock(self.store.root):
+            self.compact = self.store.get(self.unit)
+            yield self
+
+    def commit(self):
+        """Logical commit receipt, valid even after legacy files are reclaimed.
+
+        Segment locators are deliberately absent: historical units have already
+        published. Callers needing active segment files must hold read ownership.
+        """
+        with self.read():
+            if self.compact:
+                return {key: self.compact[key] for key in
+                        ('unit', 'documents', 'states', 'committed_epoch')}
+            path = self.store.root / 'units' / self.unit / 'commit.json'
+            return json.loads(path.read_text()) if path.is_file() else None
+
+    def refill_snapshot(self):
+        """Copy one bounded unit's logical scheduling values under ownership."""
+        from work_units import WorkUnit, read_jsonl
+        with self.read():
+            if self.compact:
+                return dict(compacted=True, committed=self.committed(), states={},
+                            workable=[], models={}, unpublished_segments=0)
+            unit = WorkUnit(self.store.root, self.unit)
+            states = unit.states()
+            commit = self.commit()
+            models = {kind: dict(
+                tasks=list(read_jsonl(unit.folder / f'models/{kind}.tasks.jsonl')),
+                results=list(read_jsonl(unit.folder / f'models/{kind}.results.jsonl')))
+                for kind in ('chandra', 'granite')}
+            unpublished = sum(
+                any(segment.get(key) and (unit.folder / 'segments' / segment[key]).exists()
+                    for key in ('documents_file', 'provenance_file', 'tar_file'))
+                for segment in commit['segments']) if commit else 0
+            return dict(compacted=False, committed=commit is not None, states=states,
+                        workable=unit.workable(), models=models,
+                        unpublished_segments=unpublished)
 
     def summary(self):
         if self.compact:

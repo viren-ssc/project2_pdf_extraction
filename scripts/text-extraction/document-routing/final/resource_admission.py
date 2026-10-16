@@ -1,8 +1,8 @@
-"""Persistent working-set admission and serialized, bounded artifact writes.
+"""Persistent admission with durable, scoped artifact reservations.
 
-Only active unit trees are scanned, never historical units or the corpus. The
-run lock is held across each GPFS artifact write, including its capacity check.
-It is released by the OS on process death; admission is deliberately not.
+The run lock protects capacity transfers, not document I/O. Physical usage is
+reconciled under a bounded scope lock; unfinished writes retain their durable
+upper bound after process death. See resource_accounting for the protocol.
 """
 from __future__ import annotations
 
@@ -11,10 +11,12 @@ import io
 import json
 import os
 import shutil
+import stat as stat_mode
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from posix_locks import acquire_exclusive
 from publication_manifest import load_publication_manifest
 from typing import Any
 
@@ -35,7 +37,7 @@ DEFAULTS = {
     # Upper allowance per new/rewritten file for GPFS block rounding.
     "allocation_quantum": 8 * 1024 * 1024,
 }
-SCHEMA = "work-admission-2"
+SCHEMA = "work-admission-3"
 _local = threading.local()
 _thread_locks: dict[Path, threading.Lock] = {}
 _thread_locks_guard = threading.Lock()
@@ -76,28 +78,32 @@ def _atomic(path: Path, value: Any) -> None:
 def census(paths: list[Path]) -> dict[str, int]:
     counts = {"entries": 0, "logical_bytes": 0, "allocated_bytes": 0}
     for path in paths:
-        if not path.exists():
+        try:
+            initial = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
             continue
-        if path.is_symlink():
+        if stat_mode.S_ISLNK(initial.st_mode):
             raise ValueError(f"Charged tree is a symlink: {path}")
-        for base, dirs, files in os.walk(path, followlinks=False):
-            for name in [*dirs, *files]:
-                entry = Path(base) / name
-                if entry.is_symlink():
-                    raise ValueError(f"Charged entry is a symlink: {entry}")
-                try:
-                    stat = entry.stat()
-                except FileNotFoundError:
-                    continue
-                counts["entries"] += 1
-                counts["logical_bytes"] += stat.st_size if entry.is_file() else 0
-                counts["allocated_bytes"] += stat.st_blocks * 512
-            counts["entries"] += int(Path(base) == path)
-            if Path(base) == path:
-                try:
-                    counts["allocated_bytes"] += path.stat().st_blocks * 512
-                except FileNotFoundError:
-                    pass
+        counts['entries'] += 1
+        counts['allocated_bytes'] += initial.st_blocks * 512
+        pending = [path] if stat_mode.S_ISDIR(initial.st_mode) else []
+        if stat_mode.S_ISREG(initial.st_mode):
+            counts['logical_bytes'] += initial.st_size
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    try:
+                        measured = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if stat_mode.S_ISLNK(measured.st_mode):
+                        raise ValueError(f'Charged entry is a symlink: {entry.path}')
+                    counts['entries'] += 1
+                    counts['allocated_bytes'] += measured.st_blocks * 512
+                    if stat_mode.S_ISREG(measured.st_mode):
+                        counts['logical_bytes'] += measured.st_size
+                    elif stat_mode.S_ISDIR(measured.st_mode):
+                        pending.append(Path(entry.path))
     return counts
 
 
@@ -118,7 +124,7 @@ class Admission:
         # POSIX record locks coordinate GPFS nodes; the mutex is also required
         # because record locks are process-owned and do not exclude threads.
         with process_lock, self.lock_path.open("a+b") as lock:
-            fcntl.lockf(lock, fcntl.LOCK_EX)
+            acquire_exclusive(lock)
             try:
                 state = json.loads(self.path.read_text()) if self.path.exists() else {
                     "schema": SCHEMA, "limits": dict(DEFAULTS), "active": {}, "units": {}, "released_documents": 0, "retirements": 0, "published_shards": 0,
@@ -156,10 +162,11 @@ class Admission:
                 (self.root/'scratch'/unit, self.root/'units'/unit)]
 
     def _pools(self, state):
-        processing = census(self._paths(state))
-        staging = census([self.root/'units'/unit/'segments' for unit in state['units']])
-        for key in processing:
-            processing[key] -= staging[key]
+        from resource_accounting import pools
+        return pools(self, state)
+
+    def _system_staging(self, state):
+        """Planning/publication scope; never walk document or unit trees."""
         index_staging = census([self.root / 'q3c-staging'])
         for pending in (self.root / 'q3c-staging').glob('*/plan-commit.json'):
             transaction = json.loads(pending.read_text())
@@ -176,14 +183,20 @@ class Admission:
                         index_staging['entries'] += 1
                         index_staging['logical_bytes'] += stat.st_size
                         index_staging['allocated_bytes'] += stat.st_blocks * 512
-        for key in staging:
-            staging[key] += index_staging[key]
         for path in self._publication_files(state):
-            stat = path.stat()
-            staging['entries'] += 1
-            staging['logical_bytes'] += stat.st_size
-            staging['allocated_bytes'] += stat.st_blocks * 512
-        return processing, staging
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                if path.name.endswith(('-journal', '-wal', '-shm')):
+                    # An independently charged locator journal can disappear
+                    # during a detached census. The ticket epoch is revalidated
+                    # under admission before this measurement is authoritative.
+                    continue
+                raise
+            index_staging['entries'] += 1
+            index_staging['logical_bytes'] += stat.st_size
+            index_staging['allocated_bytes'] += stat.st_blocks * 512
+        return index_staging
 
     def _usage(self, state):
         processing, staging = self._pools(state)
@@ -196,12 +209,25 @@ class Admission:
         files.update(p for p in dataset.glob('*/*') if '.partial' in p.name or p.name.endswith('.tmp'))
         files.update(p for p in dataset.glob('.*') if '.partial' in p.name or p.name.endswith('.tmp'))
         files.update(p for p in dataset.glob('indexes/*') if p.name.endswith(('-journal', '-wal', '-shm')))
-        files.update(p for p in (self.root / 'plan').glob('*.sqlite-*'))
+        # Locator journals have independent durable tickets and may change
+        # without the system stripe. Counting them in this scope would make an
+        # unrelated system writer falsely exceed its own operation allowance.
+        # The ticket remains in _pools until FULL commit and journal cleanup.
+        covered = set()
+        for item in state.get('units', {}).values():
+            intent = item.get('materialization', {})
+            name = intent.get('identity', {}).get('index_name')
+            if name and intent.get('locator_reservation'):
+                index = self.root/'plan'/name
+                if index.parent != self.root/'plan':
+                    raise ValueError('Unsafe reserved locator index')
+                covered.update(str(index)+suffix for suffix in ('-journal','-wal','-shm'))
+        files.update(p for p in (self.root / 'plan').glob('*.sqlite-*') if str(p) not in covered)
         return [p for p in files if p.is_file()]
 
     def published(self, count):
         """Called only after the fsynced publication manifest is persisted."""
-        with self.locked() as state:
+        with mutation(self.root/'dataset'/'published.json'), self.locked() as state:
             manifest = self.root / 'dataset' / 'published.json'
             actual = len(load_publication_manifest(manifest)['shards']) if manifest.exists() else 0
             if count != actual:
@@ -224,7 +250,7 @@ class Admission:
                     doc_path = doc
                     break
         for doc, item in state['active'].items():
-            actual = census([self.root/'scratch'/item['unit_id']/doc])
+            actual = item['usage']
             extra_bytes = operation_bytes if doc == doc_path else 0
             extra_entries = operation_entries if doc == doc_path else 0
             estimated['allocated_bytes'] += max(item['reserved_bytes'], actual['allocated_bytes']+extra_bytes)-actual['allocated_bytes']
@@ -285,8 +311,13 @@ class Admission:
         from control_state import HistoricalUnitState
         if HistoricalUnitState(self.root, unit.unit_id).compact:
             raise AdmissionBlocked('unit_compacted', unit=unit.unit_id)
+        from generation_plan import materialization_ready
+        if not materialization_ready(self.root, unit.unit_id):
+            raise AdmissionBlocked('unit_materializing', unit=unit.unit_id)
         documents = unit.documents() if document is None else [document]
         with self.locked() as state:
+            if state['units'].get(unit.unit_id, {}).get('materialization'):
+                raise AdmissionBlocked('unit_materializing', unit=unit.unit_id)
             if document is not None and document['document_id'] in state['active'] and state['active'][document['document_id']]['unit_id']==unit.unit_id:
                 return state['active'][document['document_id']]
             if unit.is_committed() and not reopen and self._retirable(unit):
@@ -318,18 +349,20 @@ class Admission:
             return result or {'state':'open'}
 
     @contextmanager
-    def claim(self, unit, document, role, *, reopen=False):
+    def claim(self, unit, document, role, *, reopen=False, model_kind=None, endpoint=None):
         """Exclusive document ownership in the bounded ledger, no lease file forest."""
         from work_units import owner_is_alive, default_owner, LeaseHeld
         import uuid
         doc = document['document_id']; token = uuid.uuid4().hex
-        if not reopen:
-            from work_units import TERMINAL_STATES, RETRYABLE_STATES, DEFAULT_MAX_ATTEMPTS
-            latest = unit.states().get(doc,{})
-            if role in ('cpu_processing','model_running') and (unit.is_committed() or
-                    role=='cpu_processing' and (latest.get('state') in TERMINAL_STATES or
-                    latest.get('state') in RETRYABLE_STATES and latest.get('failures',0)>=DEFAULT_MAX_ATTEMPTS)):
-                raise LeaseHeld('Document is already terminal')
+        from control_state import HistoricalUnitState
+        with HistoricalUnitState(unit.root, unit.unit_id).read():
+            if not reopen:
+                from work_units import TERMINAL_STATES, RETRYABLE_STATES, DEFAULT_MAX_ATTEMPTS
+                latest = unit.states().get(doc,{})
+                if role in ('cpu_processing','model_running') and (unit.is_committed() or
+                        role=='cpu_processing' and (latest.get('state') in TERMINAL_STATES or
+                        latest.get('state') in RETRYABLE_STATES and latest.get('failures',0)>=DEFAULT_MAX_ATTEMPTS)):
+                    raise LeaseHeld('Document is already terminal')
         self.admit(unit, document, reopen=reopen)
         with self.locked() as state:
             item = state['active'].get(doc)
@@ -338,7 +371,10 @@ class Admission:
             holder = item.get('claim')
             if holder and owner_is_alive(holder['owner']):
                 raise LeaseHeld(f'Document {doc} is owned by {holder["role"]}')
-            item['claim'] = {'owner':default_owner(), 'role':role, 'token':token}
+            item['claim'] = {'owner':default_owner(), 'role':role, 'token':token,
+                             'claimed_epoch':time.time()}
+            if model_kind is not None:
+                item['claim'].update(model_kind=model_kind, endpoint=endpoint)
             item['state'] = role
             _atomic(self.path, state)
         try:
@@ -369,7 +405,7 @@ class Admission:
         from work_units import read_jsonl
         with self.locked() as state:
             item = state['active'].get(doc)
-            if not item or item['unit_id'] != unit.unit_id or (unit.scratch/doc).exists():
+            if not item or item['unit_id'] != unit.unit_id or item.get('write_in_progress') or (unit.scratch/doc).exists():
                 return False
             entry = unit.states().get(doc, {})
             if entry.get('state') != 'complete':
@@ -394,12 +430,14 @@ class Admission:
             if not unit.is_committed() or unit.scratch.exists() or unit.workable():
                 return
             for doc,item in list(state['active'].items()):
-                if item['unit_id']==unit.unit_id and not item.get('claim'):
+                if item['unit_id']==unit.unit_id and not item.get('claim') and not item.get('write_in_progress'):
                     del state['active'][doc]; state['released_documents'] += 1
             _atomic(self.path,state)
 
     def _retirable(self, unit):
         state = json.loads(self.path.read_text()) if self.path.exists() else {'published_shards':0}
+        if state.get('units', {}).get(unit.unit_id, {}).get('write_in_progress'):
+            return False
         if self._publication_files(state):
             return False
         if not unit.is_committed() or unit.scratch.exists() or unit.workable():
@@ -433,30 +471,78 @@ class Admission:
             _atomic(self.path, state)
             return True
 
+    def read_state(self):
+        """One coherent atomic ledger version; no reconciliation or shared lock."""
+        try:
+            with self.path.open() as handle:
+                state = json.load(handle)
+        except FileNotFoundError:
+            state = dict(schema=SCHEMA, limits=dict(DEFAULTS), active={}, units={},
+                         released_documents=0, retirements=0, published_shards=0)
+        if state.get('schema') != SCHEMA:
+            raise ValueError('Unsupported admission ledger')
+        return state
+
+    def heartbeat(self):
+        """Bounded by configured active windows, independent of historical units.
+
+        The ledger is atomically replaced after fsync. A heartbeat reports only
+        persisted observations, never freshness inferred from scheduler queries.
+        Older ledgers explicitly report no progress receipt yet.
+        """
+        state = self.read_state()
+        return dict(progress=state.get('durable_progress'),
+                    released_documents=state.get('released_documents', 0),
+                    published_shards=state.get('published_shards', 0),
+                    fatal_error=state.get('fatal_error'),
+                    fatal_error_reporting='unavailable' if 'fatal_error' not in state else 'reported')
+
     def snapshot(self):
-        with self.locked() as state:
-            from work_units import read_jsonl
-            pages = tasks = pending = 0
-            for doc,item in state['active'].items():
-                inspection = self.root/'scratch'/item['unit_id']/doc/'pymupdf_inspection.json'
-                if inspection.exists():
-                    count = int(json.loads(inspection.read_text()).get('page_count') or 0)
-                    pages += count; item['observed_pages'] = max(item['observed_pages'],count)
-                unit_tasks = unit_pending = 0
-                for kind in ('chandra','granite'):
-                    folder = self.root/'units'/item['unit_id']/'models'
+        # Read observational page/task metadata without admission ownership.
+        # Capacity comes from one coherent durable ledger version.
+        from work_units import read_jsonl
+        view = self.read_state()
+        observed = {}
+        batches = {}
+        for unit in {item['unit_id'] for item in view['active'].values()}:
+            folder = self.root/'units'/unit/'models'
+            for kind in ('chandra','granite'):
+                try:
                     done = {r['key']:r for r in read_jsonl(folder/f'{kind}.results.jsonl')}
-                    batch = {r['key'] for r in read_jsonl(folder/f'{kind}.tasks.jsonl') if r['doc']==doc}
-                    unit_tasks += len(batch); unit_pending += sum(done.get(k,{}).get('final') is not True for k in batch)
-                item['observed_tasks'] = max(item['observed_tasks'],unit_tasks)
-                tasks += unit_tasks; pending += unit_pending
-            processing, staging = self._pools(state)
-            state['telemetry'] = {'active_units':len({v['unit_id'] for v in state['active'].values()}),
-                                  'open_units':len(state['units']), 'active_documents':len(state['active']),
-                                  'pages_in_scratch':pages, 'model_tasks':tasks, 'pending_tasks':pending,
-                                  'processing':processing,'staging':staging,'usage':self._usage(state)}
-            _atomic(self.path,state)
-            return state
+                    by_doc = {}
+                    for row in read_jsonl(folder/f'{kind}.tasks.jsonl'):
+                        by_doc.setdefault(row['doc'],set()).add(row['key'])
+                except FileNotFoundError:
+                    done, by_doc = {}, {}
+                batches[unit,kind] = done, by_doc
+        for doc,item in view['active'].items():
+            inspection = self.root/'scratch'/item['unit_id']/doc/'pymupdf_inspection.json'
+            try:
+                pages = int(json.loads(inspection.read_text()).get('page_count') or 0)
+            except FileNotFoundError:
+                pages = 0
+            tasks = pending = 0
+            for kind in ('chandra','granite'):
+                done, by_doc = batches[item['unit_id'],kind]
+                keys = by_doc.get(doc,())
+                tasks += len(keys)
+                pending += sum(done.get(key,{}).get('final') is not True for key in keys)
+            observed[doc] = pages,tasks,pending
+        state = view
+        pages = tasks = pending = 0
+        for doc,item in state['active'].items():
+            p,t,n = observed.get(doc,(0,0,0))
+            pages += p; tasks += t; pending += n
+            item['observed_pages'] = max(item['observed_pages'],p)
+            item['observed_tasks'] = max(item['observed_tasks'],t)
+        processing, staging = self._pools(state)
+        state['telemetry'] = {'active_units':len({v['unit_id'] for v in state['active'].values()}),
+                              'open_units':len(state['units']), 'active_documents':len(state['active']),
+                              'pages_in_scratch':pages, 'model_tasks':tasks, 'pending_tasks':pending,
+                              'processing':processing,'staging':staging,
+                              'usage':{k:processing[k]+staging[k] for k in processing},
+                              'usage_basis':'durable upper bounds; in-flight writes remain reserved'}
+        return state
 
 
 def charged_path(path: Path):
@@ -485,56 +571,26 @@ def charged_path(path: Path):
 
 
 @contextmanager
-def artifact(path: Path, logical_bytes: int, entries: int = 1):
-    """Serialize writes; reserve worst-case allocation before creating output.
+def artifact(path: Path, logical_bytes: int, entries: int = 1, *, exclusive=False):
+    """Persist capacity before I/O; reconcile only this writer's scope after it.
 
-    The capacity census includes all active trees and orphan publication files.
-    A crashed writer leaves admission intact; the next operation scans actual
-    remnants. No volatile counter is trusted across job/process boundaries.
+    Exclusive mode is reserved for terminal commit's claim/finalization barrier.
+    Ordinary document, unit and publication writes release the admission lock.
     """
+    path = Path(path)
     held_root = getattr(_local, 'root', None)
     if held_root is not None and path.absolute().is_relative_to(held_root):
+        from resource_accounting import check_nested
+        check_nested(path)
         yield
         return
     found = charged_path(path)
     if found is None:
         yield
         return
-    controller, unit = found
-    if getattr(_local, 'root', None) == controller.root:
+    from resource_accounting import operation
+    with operation(found[0], path, logical_bytes, entries, exclusive=exclusive):
         yield
-        return
-    with controller.locked() as state:
-        if unit is not None and unit not in state['units']:
-            raise ResourcePaused('unit_not_open', unit=unit)
-        limits = state['limits']
-        relative = path.absolute().relative_to(controller.root).parts
-        if len(relative)>=3 and relative[0]=='scratch':
-            doc = relative[2]
-            if doc not in state['active'] or state['active'][doc]['unit_id']!=unit:
-                raise ResourcePaused('document_not_admitted',unit=unit,document=doc)
-        if logical_bytes > limits['max_artifact_bytes'] * max(entries, 1):
-            raise ResourcePaused('oversized_artifact', unit=unit, bytes=logical_bytes, limit=limits['max_artifact_bytes'])
-        missing = sum(not p.exists() for p in [path.parent, *path.parent.parents] if p != controller.root and controller.root in p.parents)
-        usage = controller._usage(state)
-        reserve_entries = entries + missing
-        reserve_bytes = logical_bytes + reserve_entries * limits['allocation_quantum']
-        try:
-            controller._check_reservations(state, path.absolute(), reserve_bytes, reserve_entries)
-        except AdmissionBlocked as error:
-            raise ResourcePaused('inflight_high_water', unit=unit, usage=usage,
-                                 operation_bytes=reserve_bytes, operation_entries=reserve_entries,
-                                 **{k:v for k,v in error.detail.items() if k not in ('state','reason')}) from error
-        _local.root = controller.root
-        _local.limits = limits
-        try:
-            yield
-            after = controller._usage(state)
-            if after['entries'] > limits['max_temp_entries'] or after['allocated_bytes'] > limits['max_temp_bytes']:
-                raise ResourcePaused('allocation_allowance_exceeded', unit=unit, usage=after)
-        finally:
-            _local.root = None
-            _local.limits = None
 
 
 def artifact_limit(path: Path):
@@ -543,8 +599,7 @@ def artifact_limit(path: Path):
         return None
     if getattr(_local, 'root', None) == found[0].root:
         return _local.limits['max_artifact_bytes']
-    with found[0].locked() as state:
-        return state['limits']['max_artifact_bytes']
+    return json.loads(found[0].path.read_text())['limits']['max_artifact_bytes']
 
 
 class BoundedBuffer(io.BytesIO):
@@ -574,34 +629,59 @@ def mkdir(path: Path, **kwargs):
 
 @contextmanager
 def mutation(path: Path, *, historical_unit=None):
-    """Deletes share the writer lock so census/accounting cannot race cleanup."""
+    """Serialize deletion with its scope's writer, without blocking other PDFs."""
     found = charged_path(path)
-    if historical_unit is not None:
-        root, unit = historical_unit
-        from control_state import ControlState
-        store = ControlState(root)
-        if store.path.exists():
-            found = (Admission(root), unit)
     def guard():
         if historical_unit is not None:
             from control_state import ControlState
             if ControlState(historical_unit[0]).get(historical_unit[1]):
                 from work_units import LeaseHeld
                 raise LeaseHeld('Unit control state is compacted; use compact retry')
-    if found is None or getattr(_local,'root',None)==found[0].root:
+    if found is None or getattr(_local, 'root', None) == found[0].root:
+        if historical_unit is not None and found is None:
+            # Historical journal mutation must still exclude compaction's final
+            # authority transaction, even after active accounting was retired.
+            with Admission(historical_unit[0]).locked():
+                guard()
+                yield
+        else:
+            if found is not None:
+                from resource_accounting import check_nested
+                check_nested(Path(path))
+            guard()
+            yield
+        return
+    from resource_accounting import operation
+    # Terminal unit cleanup needs the same new-claim barrier as final commit.
+    relative = Path(path).absolute().relative_to(found[0].root).parts
+    if relative[0] == 'units':
+        with found[0].locked() as state:
+            if relative[1] not in state['units']:
+                # Idempotent removal of already-published segment data after
+                # retirement. New artifact writes to a retired unit are refused.
+                guard()
+                yield
+                return
+    exclusive = relative[0] == 'scratch' and len(relative) == 2
+    with operation(found[0], Path(path), deleting=True, exclusive=exclusive):
         guard()
         yield
-        return
-    controller,_ = found
-    with controller.locked() as state:
-        guard()
-        _local.root = controller.root
-        _local.limits = state['limits']
-        try:
-            yield
-        finally:
-            _local.root = None
-            _local.limits = None
+
+
+def rename(source: Path, destination: Path):
+    """Rename within one scope, reserving parent-directory allocation first."""
+    from resource_accounting import scope_for
+    source, destination = Path(source), Path(destination)
+    found = charged_path(destination)
+    if found and scope_for(found[0].root, source) != scope_for(found[0].root, destination):
+        raise ValueError('Rename escapes its reserved accounting scope')
+    # One metadata entry allowance covers directory block growth; the source
+    # inode/data are already charged. No payload is written or duplicated.
+    with artifact(destination, 0):
+        os.rename(source, destination)
+        fsync_directory(destination.parent)
+        if source.parent != destination.parent:
+            fsync_directory(source.parent)
 
 
 def cleanup(path: Path):
@@ -627,6 +707,7 @@ def controlled_stage(function):
     from functools import wraps
     @wraps(function)
     def run(unit, *args, **kwargs):
+        from work_units import LeaseHeld
         if function.__name__ == 'run_cpu':
             from warc_sources import ensure_outside
             ensure_outside(unit.root, args[0] if args else kwargs.get('protected', []))
@@ -637,7 +718,14 @@ def controlled_stage(function):
                 return {'state':'retired'}
             return function(unit, *args, **kwargs)
         except AdmissionBlocked as error:
+            if error.detail.get('reason') == 'unit_compacted':
+                return {'state':'retired'}
             return error.detail
+        except LeaseHeld:
+            from control_state import HistoricalUnitState
+            if HistoricalUnitState(unit.root, unit.unit_id).compact:
+                return {'state':'retired'}
+            raise
         except ResourcePaused as error:
             controller.pause(unit, error.detail)
             return error.detail
@@ -661,6 +749,9 @@ class ChargedFile(io.FileIO):
         if self.limit is not None and end > self.limit:
             raise ResourcePaused('oversized_artifact', path=str(self.path), bytes=end, limit=self.limit)
         with artifact(self.path, len(data)):
+            from resource_accounting import dirty_file
+            # Register before write: partial writes/exceptions need durability too.
+            dirty_file(self)
             return super().write(data)
 
     def durable(self):

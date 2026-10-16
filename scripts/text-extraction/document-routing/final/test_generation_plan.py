@@ -1,5 +1,14 @@
 """Lazy planning preserves logical membership, bounded admission and crash state."""
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
+from exact_hash_index import dataset_lock
+from resource_admission import Admission, AdmissionBlocked, _atomic
+from test_unit_compaction import sealed
+from unit_compaction import compact_unit, eligibility, NotCompactable
+from work_units import WorkUnit, list_units, plan_generation
+from warc_pipeline import command_status
 import argparse
 import contextlib
 import gzip
@@ -154,11 +163,14 @@ class LazyGenerationTests(unittest.TestCase):
         self.plan()
         Admission(self.root).configure({'max_open_units': 1})
         visited = []
+        from unit_runner import _cpu_stage
         def cpu(unit, *args):
             self.assertTrue((unit.folder/'plan.jsonl.gz').is_file())
             visited.append(unit.unit_id)
-            return {'state': 'awaiting_models'}
-        with patch('unit_runner.run_cpu', side_effect=cpu), contextlib.redirect_stdout(io.StringIO()):
+            stage = _cpu_stage(unit, *args)
+            stage.plan = {}  # No CPU candidates, as if all awaited models.
+            return stage
+        with patch('cpu_scheduler._cpu_stage', side_effect=cpu), contextlib.redirect_stdout(io.StringIO()):
             result = command_cpu(argparse.Namespace(root=str(self.root), unit=None, workers=1))
         self.assertEqual(result, 3)
         self.assertEqual(visited, ['g0001-u00000'])
@@ -207,6 +219,329 @@ class LazyGenerationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             materialize_unit(self.root, 'g0001-u00000')
         self.assertEqual(victim.read_bytes(), b'untouched')
+
+
+def gated_materializer(root, ready, release):
+    def checkpoint(stage):
+        if stage == 'materialization_intent':
+            ready.set()
+            if not release.wait(30):
+                raise TimeoutError('preparation gate')
+    materialize_unit(Path(root), 'g0001-u00000', checkpoint)
+
+
+
+class MaterializationCriticalSectionsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def plan(self):
+        shard = self.root/'discovery/x.jsonl'
+        write_candidates(shard, (candidate(i) for i in range(6)))
+        return plan_generation(self.root, 1, [shard], 2)
+
+    def test_preparing_intent_excludes_compaction_and_duplicate_without_blocking_unrelated_work(self):
+        self.plan()
+        other = materialize_unit(self.root, 'g0001-u00001')
+        document = other.documents()[0]
+        ctx = multiprocessing.get_context('spawn')
+        ready, release = ctx.Event(), ctx.Event()
+        child = ctx.Process(target=gated_materializer, args=(str(self.root), ready, release))
+        child.start()
+        try:
+            self.assertTrue(ready.wait(10))
+            ledger = Admission(self.root).read_state()
+            intent = ledger['units']['g0001-u00000']['materialization']
+            self.assertEqual(intent['phase'], 'reserved')
+            preparing = WorkUnit(self.root, 'g0001-u00000')
+            with self.assertRaises(AdmissionBlocked) as blocked:
+                with Admission(self.root).claim(preparing, preparing.documents()[0], 'cpu_processing'): pass
+            self.assertEqual(blocked.exception.detail['reason'], 'unit_materializing')
+            with self.assertRaisesRegex(NotCompactable, 'materialization_intent_pending'):
+                eligibility(WorkUnit(self.root, 'g0001-u00000'), ledger)
+            duplicate_entered = threading.Event()
+            def duplicate():
+                result = materialize_unit(self.root, 'g0001-u00000')
+                duplicate_entered.set()
+                return result
+            def unrelated():
+                with dataset_lock(self.root/'plan'):
+                    self.assertEqual(next_planned_unit(self.root), 'g0001-u00000')
+                with Admission(self.root).claim(other, document, 'cpu_processing'):
+                    self.assertTrue(Admission(self.root).heartbeat())
+                    self.assertIn('telemetry', Admission(self.root).snapshot())
+                with contextlib.redirect_stdout(io.StringIO()):
+                    command_status(argparse.Namespace(root=str(self.root)))
+                return planning_snapshot(self.root)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                waiter = pool.submit(duplicate)
+                try:
+                    result = pool.submit(unrelated).result(timeout=5)
+                    self.assertEqual(result['materializing_units'], 1)
+                    self.assertFalse(duplicate_entered.is_set())
+                    self.assertNotIn('g0001-u00000', [u.unit_id for u in list_units(self.root)])
+                    self.assertEqual(Admission(self.root).read_state()['units']['g0001-u00000']['materialization'], intent)
+                finally:
+                    release.set()
+                self.assertEqual(waiter.result(timeout=10).unit_id, 'g0001-u00000')
+        finally:
+            release.set()
+            child.join(15)
+            if child.is_alive(): child.kill(); child.join(5)
+        self.assertEqual(child.exitcode, 0)
+        self.assertEqual(len(list_units(self.root)), 2)
+        self.assertNotIn('materialization', Admission(self.root).read_state()['units']['g0001-u00000'])
+
+    def test_sigkill_all_new_boundaries_recover_one_plan_and_ticket(self):
+        stages = ('admission_reserved', 'intent_persisted', 'materialization_intent',
+                  'streaming_plan', 'temporary_fsynced', 'before_final_lock',
+                  'before_plan_rename', 'unit_plan_renamed', 'locator_advanced',
+                  'before_intent_cleanup', 'reservation_released')
+        ctx = multiprocessing.get_context('spawn')
+        for stage in stages:
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder); shard = root/'discovery/x.jsonl'
+                write_candidates(shard, (candidate(i) for i in range(2)))
+                plan_generation(root, 1, [shard], 2)
+                expected = WorkUnit(root, 'g0001-u00000').documents()
+                child = ctx.Process(target=kill_materializer, args=(str(root), 'g0001-u00000', stage))
+                child.start(); child.join(15)
+                if child.is_alive(): child.kill(); child.join(5)
+                self.assertEqual(child.exitcode, -signal.SIGKILL)
+                unit = materialize_unit(root, 'g0001-u00000')
+                self.assertEqual(unit.documents(), expected)
+                self.assertEqual([p.name for p in (root/'units').iterdir()], [unit.unit_id])
+                state = Admission(root).read_state()
+                self.assertEqual(list(state['units']), [unit.unit_id])
+                self.assertNotIn('materialization', state['units'][unit.unit_id])
+                self.assertNotIn('write_in_progress', state['units'][unit.unit_id])
+                self.assertFalse((unit.folder/'.plan.jsonl.gz.tmp').exists())
+                self.assertFalse((unit.folder/'.q3c-planning.json').exists())
+                with ControlState(root).connection() as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM backlog').fetchone()[0], 1)
+                complete_invalid(unit)
+                self.assertEqual(compact_unit(root, unit.unit_id)['state'], 'compacted')
+                self.assertEqual(Admission(root).read_state()['units'], {})
+                self.assertEqual(ControlState(root).snapshot()['backlog'], 0)
+
+    def test_compact_authority_first_refuses_without_directory_or_ticket(self):
+        self.plan(); unit = materialize_unit(self.root, 'g0001-u00000')
+        complete_invalid(unit)
+        self.assertEqual(compact_unit(self.root, unit.unit_id)['state'], 'compacted')
+        for _ in range(2):
+            self.assertIsNone(materialize_unit(self.root, unit.unit_id))
+            self.assertFalse(unit.folder.exists())
+            self.assertNotIn(unit.unit_id, Admission(self.root).read_state()['units'])
+
+    def test_snapshot_and_heartbeat_do_not_lock_persist_or_reconcile(self):
+        self.plan(); materialize_unit(self.root, 'g0001-u00000')
+        admission = Admission(self.root); before = admission.path.read_bytes()
+        with patch.object(Admission, 'locked', side_effect=AssertionError('worker lock')), \
+             patch('resource_admission._atomic', side_effect=AssertionError('persist')), \
+             patch('resource_admission.census', side_effect=AssertionError('census')):
+            admission.snapshot(); admission.heartbeat()
+        self.assertEqual(admission.path.read_bytes(), before)
+
+    def test_locator_capacity_cannot_be_reconciled_away_by_system_writer(self):
+        from resource_admission import artifact
+        self.plan()
+        def verify(stage):
+            if stage != 'materialization_intent': return
+            admission = Admission(self.root)
+            reservation = admission.read_state()['units']['g0001-u00000']['materialization']['locator_reservation']
+            with artifact(self.root/'q3c-staging/probe', 10):
+                state = admission.read_state()
+                processing, staging = admission._pools(state)
+                self.assertGreaterEqual(staging['allocated_bytes'], reservation['allocated_bytes'])
+            state = admission.read_state()
+            self.assertEqual(state['units']['g0001-u00000']['materialization']['locator_reservation'], reservation)
+        materialize_unit(self.root, 'g0001-u00000', verify)
+
+    def test_failed_intent_settlement_is_retryable_without_rewriting_final(self):
+        self.plan()
+        real = _atomic
+        def fail(path, state):
+            if path.name == 'admission.json' and 'g0001-u00000' in state['units'] and \
+                    not state['units']['g0001-u00000'].get('materialization') and \
+                    (self.root/'units/g0001-u00000/plan.jsonl.gz').exists() and \
+                    not (self.root/'units/g0001-u00000/.q3c-planning.json').exists():
+                raise OSError('settlement failure')
+            return real(path, state)
+        with patch('resource_admission._atomic', side_effect=fail), self.assertRaisesRegex(OSError, 'settlement failure'):
+            materialize_unit(self.root, 'g0001-u00000')
+        final = self.root/'units/g0001-u00000/plan.jsonl.gz'; inode = final.stat().st_ino
+        self.assertIn('materialization', Admission(self.root).read_state()['units']['g0001-u00000'])
+        materialize_unit(self.root, 'g0001-u00000')
+        self.assertEqual(final.stat().st_ino, inode)
+        self.assertNotIn('materialization', Admission(self.root).read_state()['units']['g0001-u00000'])
+
+    def test_direct_lease_and_journal_wait_until_visibility(self):
+        self.plan(); unit = WorkUnit(self.root, 'g0001-u00000')
+        doc = unit.documents()[0]['document_id']
+        unit.record(doc, 'running')
+        self.assertEqual(planning_snapshot(self.root)['materializing_units'], 0)
+        self.assertEqual(unit.states()[doc]['state'], 'running')
+        with unit.lease(): self.assertTrue(unit.folder.joinpath('plan.jsonl.gz').exists())
+
+    def test_compaction_checksum_preparation_does_not_hold_plan_or_dataset(self):
+        import unit_compaction
+        unit, _ = sealed(self.root)
+        original = unit_compaction._validate_pdf_recovery
+        entered, release = threading.Event(), threading.Event()
+        def slow(*args):
+            entered.set()
+            if not release.wait(10): raise TimeoutError('proof preparation')
+            return original(*args)
+        with patch('unit_compaction._validate_pdf_recovery', slow), ThreadPoolExecutor(max_workers=2) as pool:
+            future = pool.submit(compact_unit, self.root, unit.unit_id)
+            try:
+                self.assertTrue(entered.wait(5))
+                def read():
+                    with dataset_lock(self.root/'dataset'), dataset_lock(self.root/'plan'):
+                        return True
+                self.assertTrue(pool.submit(read).result(timeout=3))
+            finally: release.set()
+            self.assertEqual(future.result(timeout=10)['state'], 'compacted')
+
+    def test_materialization_never_reserves_artifacts_or_admission_under_broad_lock(self):
+        import exact_hash_index
+        import resource_accounting
+        self.plan()
+        original_operation = resource_accounting.operation
+        original_locked = Admission.locked
+        @contextlib.contextmanager
+        def checked_operation(*args, **kwargs):
+            self.assertFalse(getattr(exact_hash_index._publisher_local, 'held', set()))
+            with original_operation(*args, **kwargs): yield
+        @contextlib.contextmanager
+        def checked_locked(controller):
+            self.assertFalse(getattr(exact_hash_index._publisher_local, 'held', set()))
+            with original_locked(controller) as value: yield value
+        with patch('resource_accounting.operation', checked_operation), patch.object(Admission, 'locked', checked_locked):
+            materialize_unit(self.root, 'g0001-u00000')
+
+    def test_heartbeat_advances_only_after_durable_worker_artifact(self):
+        from resource_admission import artifact
+        self.plan(); unit=materialize_unit(self.root,'g0001-u00000')
+        admission=Admission(self.root)
+        initial=admission.heartbeat()['progress']
+        with artifact(unit.folder/'unrelated', 10): pass
+        self.assertEqual(admission.heartbeat()['progress'], initial)
+        document=unit.documents()[0]['document_id']
+        unit.record(document, 'running', stage='inspected')
+        first=admission.heartbeat()['progress']
+        self.assertIsNotNone(first)
+        self.assertEqual(first['artifact'],'journal.jsonl')
+        unit.record(document, 'running', stage='extracted')
+        second=admission.heartbeat()['progress']
+        self.assertGreater(second['sequence'], first['sequence'])
+        self.assertGreaterEqual(second['epoch'], first['epoch'])
+
+
+    def test_direct_claim_on_unmaterialized_logical_unit_cannot_expose_work(self):
+        self.plan();unit=WorkUnit(self.root,'g0001-u00000')
+        document=unit.documents()[0]
+        with self.assertRaises(AdmissionBlocked) as blocked:
+            with Admission(self.root).claim(unit, document, 'cpu_processing'): pass
+        self.assertEqual(blocked.exception.detail['reason'], 'unit_materializing')
+        self.assertEqual(Admission(self.root).read_state()['active'], {})
+        self.assertFalse(unit.folder.exists())
+
+
+    def test_materialization_rejects_reverse_lock_entry(self):
+        from resource_admission import artifact
+        self.plan()
+        with dataset_lock(self.root/'plan'):
+            with self.assertRaisesRegex(RuntimeError, 'outside artifact/dataset/plan'):
+                materialize_unit(self.root,'g0001-u00000')
+        unit=materialize_unit(self.root,'g0001-u00001')
+        with artifact(unit.folder/'probe', 10):
+            with self.assertRaisesRegex(RuntimeError, 'outside artifact/dataset/plan'):
+                materialize_unit(self.root,'g0001-u00000')
+
+
+    def test_locator_journal_and_system_cleanup_have_independent_durable_charges(self):
+        import sqlite3
+        from resource_admission import mutation, census
+        self.plan()
+        Admission(self.root).configure({})
+        real=sqlite3.connect
+        entered,release=threading.Event(),threading.Event()
+        journal=self.root/'plan/generation-0001.locators.sqlite-journal'
+        class Connection(sqlite3.Connection):
+            def commit(connection):
+                if connection.in_transaction and journal.exists() and not entered.is_set():
+                    entered.set()
+                    if not release.wait(10): raise TimeoutError('locator journal gate')
+                return super().commit()
+        def connect(path,*args,**kwargs):
+            if str(path).endswith('generation-0001.locators.sqlite'):
+                kwargs['factory']=Connection
+            return real(path,*args,**kwargs)
+        with patch('generation_plan.sqlite3.connect',connect), ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                # Start with a zero-growth system cleanup, then create a charged
+                # locator journal while that system operation is in progress.
+                with mutation(self.root/'dataset/published.json'):
+                    future=pool.submit(materialize_unit,self.root,'g0001-u00000')
+                    self.assertTrue(entered.wait(5))
+                    self.assertTrue(journal.exists())
+                    state=Admission(self.root).read_state()
+                    reservation=state['units']['g0001-u00000']['materialization']['locator_reservation']
+                    physical=census([journal])
+                    self.assertGreaterEqual(reservation['allocated_bytes'],physical['allocated_bytes'])
+                    self.assertGreaterEqual(reservation['entries'],physical['entries'])
+                    self.assertNotIn(journal,Admission(self.root)._publication_files(state))
+                    self.assertGreaterEqual(Admission(self.root)._pools(state)[1]['allocated_bytes'],physical['allocated_bytes'])
+                # System settlement succeeded while the journal was still live.
+                self.assertTrue(journal.exists())
+            finally: release.set()
+            self.assertEqual(future.result(timeout=10).unit_id,'g0001-u00000')
+        self.assertFalse(journal.exists())
+        self.assertNotIn('materialization',Admission(self.root).read_state()['units']['g0001-u00000'])
+
+
+    def test_ticket_appearing_during_detached_system_census_is_revalidated(self):
+        import sqlite3
+        import resource_accounting
+        from resource_admission import mutation
+        self.plan();Admission(self.root).configure({})
+        real_connect=sqlite3.connect;real_measure=resource_accounting.measure
+        entered,release=threading.Event(),threading.Event()
+        journal=self.root/'plan/generation-0001.locators.sqlite-journal'
+        main_thread=threading.get_ident();armed=[False];futures=[];fallback=[]
+        class Connection(sqlite3.Connection):
+            def commit(connection):
+                if connection.in_transaction and journal.exists() and not entered.is_set():
+                    entered.set()
+                    if not release.wait(10):raise TimeoutError('journal gate')
+                return super().commit()
+        def connect(path,*args,**kwargs):
+            if str(path).endswith('generation-0001.locators.sqlite'):kwargs['factory']=Connection
+            return real_connect(path,*args,**kwargs)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            def measure(controller,view,scope):
+                if scope==('system',) and threading.get_ident()==main_thread:
+                    if armed[0]:
+                        armed[0]=False
+                        self.assertEqual(view.get('materialization_epoch',0),0)
+                        futures.append(pool.submit(materialize_unit,self.root,'g0001-u00000'))
+                        self.assertTrue(entered.wait(5))
+                        # This old detached view cannot exclude the new journal.
+                        self.assertIn(journal,controller._publication_files(view))
+                    elif futures and view.get('materialization_epoch',0)>0:
+                        fallback.append(True)
+                return real_measure(controller,view,scope)
+            try:
+                with patch('generation_plan.sqlite3.connect',connect), patch('resource_accounting.measure',measure):
+                    with mutation(self.root/'dataset/published.json'):armed[0]=True
+                    self.assertTrue(fallback,'stale detached census was trusted')
+                    self.assertTrue(journal.exists())
+            finally:release.set()
+            self.assertEqual(futures[0].result(timeout=10).unit_id,'g0001-u00000')
+
 
 
 if __name__ == '__main__':

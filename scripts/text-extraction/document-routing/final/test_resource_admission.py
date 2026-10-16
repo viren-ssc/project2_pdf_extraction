@@ -137,7 +137,7 @@ except AdmissionBlocked:print('blocked')
         from resource_admission import mkdir
         mkdir(unit.scratch/unit.documents()[0]['document_id'], parents=True)
         initial=self.a.snapshot()['telemetry']['usage']['allocated_bytes']
-        cap=initial+quantum+180000+1000
+        cap=initial+2*quantum+180000+1000
         self.a.configure({'max_temp_bytes':cap})
         code="""import sys
 from pathlib import Path

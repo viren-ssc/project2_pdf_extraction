@@ -18,7 +18,6 @@ The scanned PDFs are image-only PDFs created by rasterizing the matching digital
 
 - `ground_truth/page_labels.csv` contains page-level routing labels.
 - `ground_truth/expected_content.json` contains the expected table data, chart values, form fields, and semantic summaries.
-- `ground_truth/verification_report.json` records basic PyMuPDF checks for embedded text, widgets, and detected tables.
 
 ## Suggested routes
 
@@ -26,16 +25,13 @@ The scanned PDFs are image-only PDFs created by rasterizing the matching digital
 - Normal scanned text: OCR
 - Table, chart, form, or mixed page: layout detector followed by a specialized extractor or multimodal model
 
-The active `final-1.5` pipeline records scan candidacy per page, but forced
-full-page OCR is currently enabled only when every page in the document falls
-below the native-text threshold. These fixtures can expose mixed-page routing
-behavior, but the pipeline must not yet be described as fully page-selective.
+These fixed PDFs and expected-content/page-label files are permanent evaluation
+inputs. They can expose mixed-page routing behavior; the production pipeline
+must not be described as fully page-selective OCR. Run the maintained regression
+suite documented in the repository README. Generated inspection and benchmark
+results belong outside this fixture directory.
 
 ## Evaluation ideas
-
-The checked-in evaluator currently targets the legacy
-`outputs/unified/eval_*` runs. It does not yet provide a regression suite for
-`outputs/final/` without corresponding path and manifest changes.
 
 Compare digital and scanned versions using:
 

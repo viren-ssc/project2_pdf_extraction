@@ -36,10 +36,10 @@ immutable WARC/ARC archives (opened O_RDONLY, never written)
   per-successful-document control database rows. Fully terminal, durably
   published units move into `control/state.sqlite`; failures retain ordered
   source locators and retry counters. Automatic compaction and a configurable
-  backlog high-water bound completed history (see [Q3D report](docs/q3d-control-state-compaction.md)).
+  backlog high-water bound completed history (see [compaction operations](docs/q3d-control-state-compaction.md)).
   Exact PDF/image membership uses bounded SQLite
   indexes under the run/dataset root; final publication streams independent
-  row groups and TAR buffers (see [Q3C report](docs/q3c-bounded-index-publication.md)).
+  row groups and TAR buffers (see [index/publication operations](docs/q3c-bounded-index-publication.md)).
 
 ## Code
 
@@ -47,21 +47,22 @@ immutable WARC/ARC archives (opened O_RDONLY, never written)
 
 | Module | Role |
 |---|---|
-| `warc_pipeline.py` | CLI: `discover`, `plan`, `cpu`, `models`, `commit`, `publish`, `compact`, `retry`, `status` |
+| `warc_pipeline.py` | CLI: `discover`, `plan`, `cpu`, `models`, `commit`, `publish`, `compact`, `retry`, `status`, `heartbeat`, `admission`, `units` |
+| `pipeline_refill.py` | Bounded, resubmittable CPU/model/downstream lanes using the production CLI |
 | `warc_sources.py` | Read-only archive scanning, payload sniffing, safe ZIP members, materialization |
 | `work_units.py`, `generation_plan.py` | Disk-backed deterministic planning, admitted lazy unit plans, journal, leases |
 | `control_state.py`, `unit_compaction.py` | Legacy/compact historical state, sparse retry provenance, safe reclamation |
+| `resource_admission.py`, `resource_accounting.py`, `posix_locks.py` | Durable claims/capacity, scoped artifact reservations and cross-host ownership |
 | `exact_hash_index.py` | Binary exact-hash indexes and publisher ownership |
 | `publication_manifest.py` | Streaming legacy/current publication metadata |
-| `unit_runner.py` | CPU, model, and commit stages for one work unit |
+| `unit_runner.py`, `cpu_scheduler.py` | Persistent CPU slots across units; model/commit stages and per-document claim authority |
 | `dataset_output.py` | Parquet/TAR schemas, segment writing/verification, shard publishing |
 | `inspection.py`, `pipeline.py`, `ocr_routing.py`, `forms.py`, `text_quality.py` | Per-document extraction and routing |
 | `chandra_worker.py`, `vision.py` | Chandra and Granite endpoint clients and output validation |
 | `document_assembly.py`, `canonical_document.py`, `canonical_training.py` | CanonicalDocument assembly, validation, training text |
 | `common.py` | Shared file, language, and schema helpers |
 
-Slurm launchers are in `slurm/` (see `slurm/README.md`). Design and
-experiment history is in the `final/README.md`; content policy is in
+Slurm launchers are in `slurm/` (see `slurm/README.md`). Extraction module notes are in the `final/README.md`; content policy is in
 `docs/pdf-content-retention-policy.md`; storage roots are in
 `docs/storage-layout.md`.
 
@@ -90,8 +91,9 @@ cd scripts/text-extraction/document-routing/final
 
 * Unreadable PDFs are reported as `extraction_failure` rather than `invalid_input`.
 * `models --retry-failed` retries content failures as well as infrastructure failures.
-* Work units are sized by document count; very long documents dominate unit wall time.
-* Model passes must be resubmitted when new tasks appear after a pass.
+* Work units are sized by document count; a slow member can delay whole-unit
+  publication and retain staging after its siblings release processing slots.
+* Bounded CPU/model/downstream refill is supported; see `docs/bounded-pipeline-refill.md`.
 * Small shards produced by reopened units are not compacted.
 * Legacy assembly marks a chart with rejected CSV as `missing`. Q2 separately
   preserves validated descriptions, structured-data outcomes and conservative
@@ -102,4 +104,4 @@ cd scripts/text-extraction/document-routing/final
 New generation plans retain future units in a compact generation pack/index.
 `warc_pipeline.py units --generation N` streams logical IDs; CPU workers create
 unit directories only after admission. See the
-[Q3D lazy planning review](docs/q3d-lazy-unit-materialization.md).
+[lazy materialization operations](docs/q3d-lazy-unit-materialization.md).
