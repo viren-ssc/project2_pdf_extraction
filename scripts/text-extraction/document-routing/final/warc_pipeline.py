@@ -462,6 +462,10 @@ def command_status(args: argparse.Namespace) -> None:
                       "files_under_root": files, "planning": planning, "compaction": compact, "active_or_legacy_units": len(units), "admission": Admission(root).snapshot()}, indent=1))
 
 
+def command_heartbeat(args: argparse.Namespace) -> None:
+    print(json.dumps(Admission(checked_root(args.root)).heartbeat()))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, help="S1 state/output root (outside archives)")
@@ -511,6 +515,7 @@ def build_parser() -> argparse.ArgumentParser:
     compact.add_argument('--unit', nargs='*')
     compact.add_argument('--limit', type=int, default=512)
     sub.add_parser("status")
+    sub.add_parser("heartbeat", help="Read durable progress without worker locks or census")
     return parser
 
 
@@ -518,7 +523,7 @@ def main() -> None:
     args = build_parser().parse_args()
     handlers = {"discover": command_discover, "plan": command_plan, "cpu": command_cpu,
                 "units": command_units, "models": command_models, "commit": command_commit, "publish": command_publish,
-                "retry": command_retry, "status": command_status, "admission": command_admission, "compact": command_compact}
+                "retry": command_retry, "status": command_status, "heartbeat": command_heartbeat, "admission": command_admission, "compact": command_compact}
     try:
         return handlers[args.command](args)
     except (AdmissionBlocked, ResourcePaused) as error:

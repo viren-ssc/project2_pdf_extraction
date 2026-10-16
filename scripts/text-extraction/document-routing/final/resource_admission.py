@@ -184,7 +184,15 @@ class Admission:
                         index_staging['logical_bytes'] += stat.st_size
                         index_staging['allocated_bytes'] += stat.st_blocks * 512
         for path in self._publication_files(state):
-            stat = path.stat()
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                if path.name.endswith(('-journal', '-wal', '-shm')):
+                    # An independently charged locator journal can disappear
+                    # during a detached census. The ticket epoch is revalidated
+                    # under admission before this measurement is authoritative.
+                    continue
+                raise
             index_staging['entries'] += 1
             index_staging['logical_bytes'] += stat.st_size
             index_staging['allocated_bytes'] += stat.st_blocks * 512
@@ -201,7 +209,20 @@ class Admission:
         files.update(p for p in dataset.glob('*/*') if '.partial' in p.name or p.name.endswith('.tmp'))
         files.update(p for p in dataset.glob('.*') if '.partial' in p.name or p.name.endswith('.tmp'))
         files.update(p for p in dataset.glob('indexes/*') if p.name.endswith(('-journal', '-wal', '-shm')))
-        files.update(p for p in (self.root / 'plan').glob('*.sqlite-*'))
+        # Locator journals have independent durable tickets and may change
+        # without the system stripe. Counting them in this scope would make an
+        # unrelated system writer falsely exceed its own operation allowance.
+        # The ticket remains in _pools until FULL commit and journal cleanup.
+        covered = set()
+        for item in state.get('units', {}).values():
+            intent = item.get('materialization', {})
+            name = intent.get('identity', {}).get('index_name')
+            if name and intent.get('locator_reservation'):
+                index = self.root/'plan'/name
+                if index.parent != self.root/'plan':
+                    raise ValueError('Unsafe reserved locator index')
+                covered.update(str(index)+suffix for suffix in ('-journal','-wal','-shm'))
+        files.update(p for p in (self.root / 'plan').glob('*.sqlite-*') if str(p) not in covered)
         return [p for p in files if p.is_file()]
 
     def published(self, count):
@@ -290,8 +311,13 @@ class Admission:
         from control_state import HistoricalUnitState
         if HistoricalUnitState(self.root, unit.unit_id).compact:
             raise AdmissionBlocked('unit_compacted', unit=unit.unit_id)
+        from generation_plan import materialization_ready
+        if not materialization_ready(self.root, unit.unit_id):
+            raise AdmissionBlocked('unit_materializing', unit=unit.unit_id)
         documents = unit.documents() if document is None else [document]
         with self.locked() as state:
+            if state['units'].get(unit.unit_id, {}).get('materialization'):
+                raise AdmissionBlocked('unit_materializing', unit=unit.unit_id)
             if document is not None and document['document_id'] in state['active'] and state['active'][document['document_id']]['unit_id']==unit.unit_id:
                 return state['active'][document['document_id']]
             if unit.is_committed() and not reopen and self._retirable(unit):
@@ -445,12 +471,37 @@ class Admission:
             _atomic(self.path, state)
             return True
 
+    def read_state(self):
+        """One coherent atomic ledger version; no reconciliation or shared lock."""
+        try:
+            with self.path.open() as handle:
+                state = json.load(handle)
+        except FileNotFoundError:
+            state = dict(schema=SCHEMA, limits=dict(DEFAULTS), active={}, units={},
+                         released_documents=0, retirements=0, published_shards=0)
+        if state.get('schema') != SCHEMA:
+            raise ValueError('Unsupported admission ledger')
+        return state
+
+    def heartbeat(self):
+        """Bounded by configured active windows, independent of historical units.
+
+        The ledger is atomically replaced after fsync. A heartbeat reports only
+        persisted observations, never freshness inferred from scheduler queries.
+        Older ledgers explicitly report no progress receipt yet.
+        """
+        state = self.read_state()
+        return dict(progress=state.get('durable_progress'),
+                    released_documents=state.get('released_documents', 0),
+                    published_shards=state.get('published_shards', 0),
+                    fatal_error=state.get('fatal_error'),
+                    fatal_error_reporting='unavailable' if 'fatal_error' not in state else 'reported')
+
     def snapshot(self):
         # Read observational page/task metadata without admission ownership.
-        # Capacity itself comes from durable usage/reservations under the lock.
+        # Capacity comes from one coherent durable ledger version.
         from work_units import read_jsonl
-        with self.locked() as view:
-            pass
+        view = self.read_state()
         observed = {}
         batches = {}
         for unit in {item['unit_id'] for item in view['active'].values()}:
@@ -477,22 +528,21 @@ class Admission:
                 tasks += len(keys)
                 pending += sum(done.get(key,{}).get('final') is not True for key in keys)
             observed[doc] = pages,tasks,pending
-        with self.locked() as state:
-            pages = tasks = pending = 0
-            for doc,item in state['active'].items():
-                p,t,n = observed.get(doc,(0,0,0))
-                pages += p; tasks += t; pending += n
-                item['observed_pages'] = max(item['observed_pages'],p)
-                item['observed_tasks'] = max(item['observed_tasks'],t)
-            processing, staging = self._pools(state)
-            state['telemetry'] = {'active_units':len({v['unit_id'] for v in state['active'].values()}),
-                                  'open_units':len(state['units']), 'active_documents':len(state['active']),
-                                  'pages_in_scratch':pages, 'model_tasks':tasks, 'pending_tasks':pending,
-                                  'processing':processing,'staging':staging,
-                                  'usage':{k:processing[k]+staging[k] for k in processing},
-                                  'usage_basis':'durable upper bounds; in-flight writes remain reserved'}
-            _atomic(self.path,state)
-            return state
+        state = view
+        pages = tasks = pending = 0
+        for doc,item in state['active'].items():
+            p,t,n = observed.get(doc,(0,0,0))
+            pages += p; tasks += t; pending += n
+            item['observed_pages'] = max(item['observed_pages'],p)
+            item['observed_tasks'] = max(item['observed_tasks'],t)
+        processing, staging = self._pools(state)
+        state['telemetry'] = {'active_units':len({v['unit_id'] for v in state['active'].values()}),
+                              'open_units':len(state['units']), 'active_documents':len(state['active']),
+                              'pages_in_scratch':pages, 'model_tasks':tasks, 'pending_tasks':pending,
+                              'processing':processing,'staging':staging,
+                              'usage':{k:processing[k]+staging[k] for k in processing},
+                              'usage_basis':'durable upper bounds; in-flight writes remain reserved'}
+        return state
 
 
 def charged_path(path: Path):

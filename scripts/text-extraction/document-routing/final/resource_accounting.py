@@ -105,6 +105,12 @@ def pools(controller, state):
         for pool in usage:
             for key in KEYS:
                 usage[pool][key] += measured[pool][key]
+    # Independent durable locator tickets must survive every system census.
+    # A ticket is retired only by its materializer after SQLite commit/cleanup.
+    for item in state['units'].values():
+        reserved = item.get('materialization', {}).get('locator_reservation', {})
+        for key in KEYS:
+            usage['staging'][key] += reserved.get(key, 0)
     for doc, item in state['active'].items():
         measured = record(controller, state, ('document', item['unit_id'], doc))['usage']
         for key in KEYS:
@@ -219,6 +225,11 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
         actual = measure(controller, view, scope)
         with controller.locked() as state:
             _guard(controller, scope)
+            # A locator ticket may have appeared/disappeared while the detached
+            # system census ran. Recheck under admission only on that overlap;
+            # the monotonic epoch detects even a create+finish ABA interval.
+            if scope[0] == 'system' and state.get('materialization_epoch', 0) != view.get('materialization_epoch', 0):
+                actual = measure(controller, state, scope)
             item = record(controller, state, scope)
             item['usage'] = actual
             item.pop('write_in_progress', None)
@@ -276,6 +287,13 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
                 for doc, active in state['active'].items():
                     if active['unit_id'] == scope[1]:
                         active['usage'] = measure(controller, state, ('document', scope[1], doc))
+            if not over and not deleting and path.name in (
+                    'journal.jsonl', 'commit.json', 'pymupdf_inspection.json',
+                    'chandra.results.jsonl', 'granite.results.jsonl'):
+                import time
+                previous = state.get('durable_progress', {})
+                state['durable_progress'] = dict(sequence=previous.get('sequence', 0)+1,
+                    epoch=time.time(), artifact=path.name, scope=list(scope))
             _atomic(controller.path, state)
             if over:
                 raise ResourcePaused('allocation_allowance_exceeded', scope=list(scope),
@@ -304,6 +322,8 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
                     view = json.loads(controller.path.read_text())
                     measured = measure(controller, view, scope)
                     with controller.locked() as state:
+                        if scope[0] == 'system' and state.get('materialization_epoch', 0) != view.get('materialization_epoch', 0):
+                            measured = measure(controller, state, scope)
                         finish(state, measured)
         finally:
             _local.root = _local.limits = None

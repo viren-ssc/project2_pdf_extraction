@@ -163,8 +163,10 @@ def _validate_pdf_recovery(root,generation,manifest):
         db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',(key,json.dumps(fingerprint)))
 
 
-def eligibility(unit, admission):
-    """Recheck production truth under dataset, plan and admission ownership."""
+def _eligibility_guards(unit, admission):
+    """Cheap final exclusion checks; caller owns the admission barrier."""
+    if admission.get('units', {}).get(unit.unit_id, {}).get('materialization'):
+        raise NotCompactable('materialization_intent_pending')
     if admission.get('units', {}).get(unit.unit_id, {}).get('write_in_progress'):
         raise NotCompactable('artifact_writer_in_progress')
     if not (unit.folder / 'commit.json').is_file():
@@ -177,6 +179,11 @@ def eligibility(unit, admission):
         raise NotCompactable('stage_lease_or_commit_owner')
     if (unit.folder / '.q3c-planning.json').exists():
         raise NotCompactable('planning_visibility_pending')
+
+
+def eligibility(unit, admission):
+    """Prepare an eligibility proof; all its input identities are revalidated."""
+    _eligibility_guards(unit, admission)
     validate_tree(unit.root, unit.unit_id)
     with (unit.folder / 'commit.json').open() as handle:
         commit = next(iter_top_level_objects(handle, skip={'failures'}))
@@ -395,6 +402,24 @@ def _finish_cleanup(store, unit, checkpoint):
         db.execute('DELETE FROM backlog WHERE unit=?', (unit,))
 
 
+def _eligibility_inputs(unit, summary):
+    """Only files consumed by this bounded proof, never a full dataset census."""
+    root = unit.root
+    paths = [root/'dataset/published.json', root/'plan/pdf-exact.sqlite',
+             root/'dataset/indexes/images.sqlite']
+    generation = summary['generation']
+    if generation is not None:
+        manifest_path = root/'plan'/f'generation-{generation:04d}.json'
+        manifest = _generation_manifest(root, generation)
+        paths.extend((manifest_path, root/'plan'/manifest['pdf_index_delta']['file']))
+    for name in summary['shards']:
+        paths.extend((root/'dataset/provenance'/f'{name}.parquet',
+                      root/'dataset/documents'/f'{name}.parquet',
+                      root/'dataset/assets'/f'{name}.tar',
+                      root/'dataset/assets'/f'{name}.index.parquet'))
+    return {str(path): _fingerprint(path) if path.exists() else None for path in paths}
+
+
 def compact_unit(root, unit_id, checkpoint=lambda stage: None):
     root = checked_run(root)
     checked_unit(root, unit_id)
@@ -405,27 +430,35 @@ def compact_unit(root, unit_id, checkpoint=lambda stage: None):
                 _finish_cleanup(store, unit_id, checkpoint)
                 return {'unit': unit_id, 'state': 'compacted', 'recovered': True}
             unit = WorkUnit(root, unit_id)
-            with dataset_lock(root / 'dataset'), dataset_lock(root / 'plan'):
-                match = re.fullmatch(r'g(\d+)-u(\d+)',unit_id)
-                if match and (root/'plan'/f'generation-{int(match[1]):04d}.json').is_file():
-                    # First checksum of a large generation holds plan ownership,
-                    # never admission. Durable fingerprint receipts avoid repeated
-                    # 8M-record scans across every reclamation pass.
-                    number = int(match[1])
-                    _validate_pdf_recovery(root,number,_generation_manifest(root,number))
-                with Admission(root).locked() as admission:
-                    summary, documents, states = eligibility(unit, admission)
-                    fingerprint = control_fingerprint(unit)
+            # C excludes publication, maintenance and retry. Workers may still
+            # mutate physical files: bracket the entire proof with fingerprints,
+            # then revalidate them under the final admission mutation barrier.
+            fingerprint = control_fingerprint(unit)
+            with Admission(root).locked() as admission:
+                _eligibility_guards(unit, admission)
+            match = re.fullmatch(r'g(\d+)-u(\d+)', unit_id)
+            generation = int(match[1]) if match else None
+            proof_inputs = _eligibility_inputs(unit, dict(generation=generation, shards=[]))
+            published_cursor = admission.get('published_shards', 0)
+            if generation is not None and (root/'plan'/f'generation-{generation:04d}.json').is_file():
+                _validate_pdf_recovery(root, generation, _generation_manifest(root, generation))
+            # No broad ownership through gzip, Parquet, generation checksum or
+            # staging. Final ownership revalidates inputs and admission barriers.
+            summary, documents, states = eligibility(unit, admission)
+            inputs = _eligibility_inputs(unit, summary)
+            if (control_fingerprint(unit) != fingerprint or
+                    any(inputs.get(path) != value for path, value in proof_inputs.items())):
+                raise NotCompactable('unit_changed_during_staging')
             checkpoint('before_transaction')
             store.mark_terminal(unit_id)
             _stage(unit, summary, documents, states, checkpoint)
             with dataset_lock(root / 'dataset'), dataset_lock(root / 'plan'), Admission(root).locked() as admission:
-                final, final_documents, final_states = eligibility(unit, admission)
-                if (final_documents != documents or final_states != states
-                        or control_fingerprint(unit) != fingerprint):
+                _eligibility_guards(unit, admission)
+                if (control_fingerprint(unit) != fingerprint or
+                        _eligibility_inputs(unit, summary) != inputs):
                     raise NotCompactable('unit_changed_during_staging')
-                if {k: v for k, v in final.items() if k != 'compacted_epoch'} != {k: v for k, v in summary.items() if k != 'compacted_epoch'}:
-                    raise NotCompactable('unit_changed_during_staging')
+                if admission.get('published_shards', 0) != published_cursor:
+                    raise NotCompactable('publication_cursor_pending')
                 with store.connection() as db, db:
                     db.execute('UPDATE units SET authoritative=1,cleanup_pending=1,updated=? WHERE unit=?', (time.time(), unit_id))
                     # Retry publication resolves exactly one original exception;

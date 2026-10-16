@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import uuid
 
 from exact_hash_index import dataset_lock
 from resource_admission import Admission, ChargedFile, artifact, fsync_directory, mkdir, rename
@@ -188,79 +189,245 @@ class MemberReader(io.RawIOBase):
         return n
 
 
+def _located(root, unit_id):
+    """Detached immutable identity; caller owns plan, never yield an open DB."""
+    found = unit_manifest(root, unit_id)
+    if not found:
+        return None
+    manifest, number = found
+    with locator_db(root, manifest) as (db, pack):
+        row = db.execute('SELECT offset,length,documents,sha256,phase FROM units WHERE number=?', (number,)).fetchone()
+        if row is None:
+            raise ValueError('Missing unit locator')
+    index = root/'plan'/manifest['unit_plan']['index']
+    stat = pack.stat()
+    identity = dict(generation=manifest['generation'], number=number,
+                    manifest=hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest(),
+                    locator=list(row[:4]), index_name=manifest['unit_plan']['index'],
+                    index=[index.stat().st_dev, index.stat().st_ino],
+                    pack=[stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
+    return manifest, number, row, pack, identity
+
+
 def logical_documents(root, unit):
-    """Read one logical unit for inspection without admitting/materializing it."""
+    """Capture a locator under plan ownership; decode immutable bytes outside."""
     from control_state import checked_run, ControlState
     root = checked_run(root)
-    if ControlState(root).get(unit):
-        return  # Preserve Q3D's sparse history API; never resurrect successes.
     with dataset_lock(root/'plan'):
-        found = unit_manifest(root, unit)
-        if not found:
+        if ControlState(root).get(unit):
             return
-        manifest, number = found
-        with locator_db(root, manifest) as (db, pack):
-            row = db.execute('SELECT offset,length,documents,sha256,phase FROM units WHERE number=?', (number,)).fetchone()
-            if not row:
-                raise ValueError('Missing unit locator')
-            with io.BufferedReader(MemberReader(member_blocks(pack, row))) as raw:
-                with gzip.open(raw, 'rt', encoding='utf-8') as handle:
-                    for line in handle:
-                        yield json.loads(line)
+        located = _located(root, unit)
+    if not located:
+        return
+    _, _, row, pack, _ = located
+    with io.BufferedReader(MemberReader(member_blocks(pack, row))) as raw:
+        with gzip.open(raw, 'rt', encoding='utf-8') as handle:
+            for line in handle:
+                yield json.loads(line)
+
+
+def materializer_lock(root, unit):
+    """Bounded permanent POSIX stripes; death, never elapsed time, permits resume."""
+    from control_state import record_lock
+    stripe = int.from_bytes(hashlib.sha256(unit.encode()).digest()[:2], 'big') % 256
+    return record_lock(root, f'.materialize-{stripe:03d}.lock')
+
+
+def _intent(controller, unit, identity):
+    from control_state import ControlState
+    from resource_admission import _atomic, AdmissionBlocked
+    with controller.locked() as state:
+        if ControlState(unit.root).get(unit.unit_id):
+            raise AdmissionBlocked('unit_compacted', unit=unit.unit_id)
+        item = state['units'][unit.unit_id]
+        intent = item.get('materialization')
+        if intent:
+            if intent['identity'] != identity:
+                raise ValueError('Materialization intent identity changed')
+            return intent
+        quantum = state['limits']['allocation_quantum']
+        intent = dict(token=uuid.uuid4().hex, identity=identity, phase='reserved',
+                      locator_reservation=dict(entries=4, logical_bytes=65536,
+                                               allocated_bytes=65536+4*quantum))
+        item['materialization'] = intent
+        state['materialization_epoch'] = state.get('materialization_epoch', 0)+1
+        # This charge is separate from mutable system census: another system
+        # writer cannot reconcile away a locator writer's pending allowance.
+        controller._check_reservations(state)
+        _atomic(controller.path, state)
+        return intent
+
+
+def _intent_phase(controller, unit_id, token, phase):
+    from resource_admission import _atomic
+    with controller.locked() as state:
+        intent = state['units'][unit_id]['materialization']
+        if intent['token'] != token:
+            raise ValueError('Materialization token changed')
+        intent['phase'] = phase
+        _atomic(controller.path, state)
+
+
+def _validate_intent(controller, unit_id, intent):
+    # Atomic admission replacement gives a complete read. Only the M holder may
+    # change this token; Q3D refuses it under its own admission barrier. Avoid
+    # waiting for global admission while holding broad plan ownership.
+    state = json.loads(controller.path.read_text())
+    current = state['units'].get(unit_id, {}).get('materialization')
+    if current != intent:
+        raise ValueError('Materialization reservation or token changed')
+
+
+def _advance(root, unit_id, identity, intent, phase):
+    from control_state import ControlState
+    controller = Admission(root)
+    with dataset_lock(root/'plan'):
+        located = _located(root, unit_id)
+        if not located or located[4] != identity:
+            raise ValueError('Materialization locator changed')
+        if ControlState(root).get(unit_id):
+            raise ValueError('Compact authority superseded materialization')
+        _validate_intent(controller, unit_id, intent)
+        manifest, number, row, _, _ = located
+        if row[4] == 'materialized':
+            return
+        if row[4] not in ('planned', 'materializing'):
+            raise ValueError('Unexpected materialization phase')
+        # Durable staging allowance was charged BEFORE acquiring plan. No
+        # artifact stripe, admission, census or accounting transaction here.
+        with locator_db(root, manifest) as (db, _):
+            db.execute('UPDATE units SET phase=? WHERE number=?', (phase, number))
+            db.commit()  # FULL SQLite commit is the visibility authority.
+
+
+def _matches(path, row):
+    if not path.is_file() or path.is_symlink() or path.stat().st_size != row[1]:
+        return False
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for block in iter(lambda: handle.read(65536), b''):
+            digest.update(block)
+    return digest.hexdigest() == row[3]
+
+
+def _finish_intent(controller, unit_id, intent):
+    from resource_admission import _atomic
+    with controller.locked() as state:
+        item = state['units'].get(unit_id, {})
+        current = item.get('materialization')
+        if current is None:
+            return
+        if current['token'] != intent['token']:
+            raise ValueError('Materialization token changed during settlement')
+        del item['materialization']
+        state['materialization_epoch'] = state.get('materialization_epoch', 0)+1
+        _atomic(controller.path, state)
 
 
 def materialize_unit(root, unit_id, checkpoint=lambda stage: None):
-    """Reserve Q3B/Q3D capacity before creating any unit directory or file."""
+    """Durable intent -> private preparation -> durable install -> visibility.
+
+    M excludes duplicate owners and permits crash takeover across hosts. The
+    admission intent excludes Q3D even when no broad lock is held. Keep it until
+    locator commit AND marker cleanup; never revoke capacity because of age.
+    """
     from control_state import checked_run, checked_unit, ControlState
     from work_units import WorkUnit, write_json
+    from resource_admission import AdmissionBlocked, mutation, _local
+    from exact_hash_index import _publisher_local
+    if getattr(_local, 'root', None) is not None or getattr(_publisher_local, 'held', set()):
+        raise RuntimeError('Materialization must start outside artifact/dataset/plan ownership')
     root = checked_run(root)
     folder = checked_unit(root, unit_id)
-    for name in ('plan.jsonl.gz', '.plan.jsonl.gz.tmp', '.q3c-planning.json'):
-        if (folder/name).is_symlink():
-            raise ValueError('Unsafe materialization entry')
-    with dataset_lock(root/'plan'):
-        found = unit_manifest(root, unit_id)
-        if not found:
-            return WorkUnit(root, unit_id) if (folder/'plan.jsonl.gz').exists() else None
-        if ControlState(root).get(unit_id):
-            return None
-        manifest, number = found
-        with locator_db(root, manifest) as (db, pack):
-            row = db.execute('SELECT offset,length,documents,sha256,phase FROM units WHERE number=?', (number,)).fetchone()
-            if row is None:
-                raise ValueError('Missing unit locator')
-            unit = WorkUnit(root, unit_id)
-            final = folder/'plan.jsonl.gz'
-            if row[4] == 'materialized':
-                if not final.is_file():
+    controller = Admission(root)
+    with materializer_lock(root, unit_id):
+        for name in ('plan.jsonl.gz', '.plan.jsonl.gz.tmp', '.q3c-planning.json'):
+            if (folder/name).is_symlink():
+                raise ValueError('Unsafe materialization entry')
+        with dataset_lock(root/'plan'):
+            if ControlState(root).get(unit_id):
+                return None
+            located = _located(root, unit_id)
+            if not located:
+                return WorkUnit(root, unit_id) if (folder/'plan.jsonl.gz').exists() else None
+            if located[2][4] == 'materialized':
+                if not (folder/'plan.jsonl.gz').is_file():
                     raise ValueError('Materialized unit missing plan and compact authority')
-                marker = folder/'.q3c-planning.json'
-                if marker.exists():
+                pending = controller.read_state()['units'].get(unit_id, {}).get('materialization')
+                if not pending and not (folder/'.q3c-planning.json').exists():
+                    return WorkUnit(root, unit_id)
+        manifest, number, row, pack, identity = located
+        unit = WorkUnit(root, unit_id)
+        final = folder/'plan.jsonl.gz'
+        marker = folder/'.q3c-planning.json'
+        if row[4] == 'materialized':
+            if not _matches(final, row):
+                raise ValueError('Materialized unit missing or corrupt plan')
+            if marker.exists():
+                with mutation(marker):
                     marker.unlink()
                     fsync_directory(folder)
-                return unit
-            Admission(root).ensure_unit(unit, materializing=True)
-            checkpoint('admission_reserved')
-            with artifact(root/'plan'/manifest['unit_plan']['index'], 65536):
-                db.execute("UPDATE units SET phase='materializing' WHERE number=?", (number,))
-                db.commit()
-            checkpoint('materialization_intent')
-            mkdir(folder, parents=True, exist_ok=True)
-            write_json(folder/'.q3c-planning.json', {'generation': manifest['generation']})
-            temporary = folder/'.plan.jsonl.gz.tmp'
-            with ChargedFile(temporary) as handle:
-                for block in member_blocks(pack, row):
-                    handle.write(block)
-                handle.durable()
-            rename(temporary, final)
-            checkpoint('unit_plan_renamed')
-            with artifact(root/'plan'/manifest['unit_plan']['index'], 65536):
-                db.execute("UPDATE units SET phase='materialized' WHERE number=?", (number,))
-                db.commit()
-            checkpoint('locator_advanced')
-            (folder/'.q3c-planning.json').unlink()
-            fsync_directory(folder)
+            if controller.path.exists():
+                pending = json.loads(controller.path.read_text())['units'].get(unit_id, {}).get('materialization')
+                if pending:
+                    _finish_intent(controller, unit_id, pending)
             return unit
+        # No broad ownership across Q3B/Q3D reservation or accounting fsync.
+        if controller.ensure_unit(unit, materializing=True)['state'] == 'retired':
+            return None
+        checkpoint('admission_reserved')
+        try:
+            intent = _intent(controller, unit, identity)
+        except AdmissionBlocked as error:
+            if error.detail['reason'] == 'unit_compacted':
+                return None
+            raise
+        checkpoint('intent_persisted')
+        _advance(root, unit_id, identity, intent, 'materializing')
+        checkpoint('materialization_intent')
+        temporary = folder/'.plan.jsonl.gz.tmp'
+        if not _matches(final, row):
+            # One conservative unit allowance batches nested marker/stream/fsync
+            # operations. It never encloses a plan/dataset lock acquisition.
+            with artifact(temporary, row[1]+4096, entries=4):
+                mkdir(folder, parents=True, exist_ok=True)
+                write_json(marker, dict(generation=manifest['generation'], token=intent['token']))
+                with ChargedFile(temporary) as handle:
+                    for block in member_blocks(pack, row):
+                        handle.write(block)
+                        checkpoint('streaming_plan')
+                    handle.durable()
+                checkpoint('temporary_fsynced')
+        if not _matches(temporary if temporary.exists() else final, row):
+            raise ValueError('Prepared materialization hash/size mismatch')
+        _intent_phase(controller, unit_id, intent['token'], 'prepared')
+        intent['phase'] = 'prepared'
+        checkpoint('before_final_lock')
+        # Revalidation is short. The durable token and M retain exclusive
+        # installation rights after this lock is released for rename/fsync.
+        with dataset_lock(root/'plan'):
+            current = _located(root, unit_id)
+            if not current or current[4] != identity or ControlState(root).get(unit_id):
+                raise ValueError('Materialization identity superseded')
+            _validate_intent(controller, unit_id, intent)
+        checkpoint('before_plan_rename')
+        if temporary.exists():
+            rename(temporary, final)
+        if not _matches(final, row):
+            raise ValueError('Installed materialization hash/size mismatch')
+        fsync_directory(folder)
+        checkpoint('unit_plan_renamed')
+        _advance(root, unit_id, identity, intent, 'materialized')
+        checkpoint('locator_advanced')
+        if marker.exists():
+            with mutation(marker):
+                marker.unlink()
+                fsync_directory(folder)
+        fsync_directory(root/'plan')
+        checkpoint('before_intent_cleanup')
+        _finish_intent(controller, unit_id, intent)
+        checkpoint('reservation_released')
+        return unit
 
 
 def next_planned_unit(root):
