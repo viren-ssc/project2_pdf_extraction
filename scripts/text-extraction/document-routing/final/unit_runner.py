@@ -220,7 +220,9 @@ def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
     except (AdmissionBlocked, ResourcePaused) as error:
         return error.detail
     started = time.time(); controller = Admission(unit.root)
-    plan = {d['document_id']:d for d in unit.workable()}
+    from control_state import HistoricalUnitState
+    with HistoricalUnitState(unit.root, unit.unit_id).read() as logical:
+        plan = {} if logical.compact else {d['document_id']:d for d in unit.workable()}
     counts = {'extracted':0,'failed':0,'paused':0,'busy':0,'blocked':0}
     task_counts = {kind:0 for kind in MODEL_KINDS}
     summary_lock = threading.Lock()
@@ -235,9 +237,12 @@ def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
         if document.get('duplicate_of_unit'):
             unit.record(doc,'duplicate',duplicate_of_unit=document['duplicate_of_unit'])
             return False
-        current = unit.states().get(doc)
-        if document_stage(current) == 'extracted':
-            return False
+        with HistoricalUnitState(unit.root, unit.unit_id).read() as logical:
+            if logical.compact:
+                return False
+            current = unit.states().get(doc)
+            if document_stage(current) == 'extracted':
+                return False
         while True:
             try:
                 ownership.enter_context(controller.claim(unit,document,'cpu_processing'))
@@ -393,12 +398,18 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
     if kind not in MODEL_KINDS or concurrency < 1:
         raise ValueError("Expected a supported model kind and positive concurrency")
     runner = _run_chandra_task if kind == "chandra" else _run_granite_task
-    known = _model_results(unit,kind)
-    if all(known.get(task['key'],{}).get('final') is True and
-           (not retry_failed or known[task['key']].get('status')=='success')
-           for task in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl')):
-        return {'processed':0,'failed':0,'transient':0}
-    done = _model_results(unit, kind)
+    from control_state import HistoricalUnitState
+    logical = HistoricalUnitState(unit.root, unit.unit_id)
+    with logical.read():
+        if logical.compact:
+            return {'processed':0,'failed':0,'transient':0}
+        known = _model_results(unit,kind)
+        if all(known.get(task['key'],{}).get('final') is True and
+               (not retry_failed or known[task['key']].get('status')=='success')
+               for task in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl')):
+            return {'processed':0,'failed':0,'transient':0}
+        done = _model_results(unit, kind)
+        documents = {d['document_id']:d for d in unit.documents()}
 
     def unresolved(key: str, results) -> bool:
         result = results.get(key, {})
@@ -441,12 +452,12 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
             counts["failed"] += outcome.get("status") != "success"
             counts["transient"] += not final
 
-    documents = {d['document_id']:d for d in unit.documents()}
     def process_document(pair):
         doc, batch = pair
         # Completed/released documents never resurrect from historical tasks.
-        if unit.states().get(doc,{}).get('state') == 'complete':
-            return True
+        with HistoricalUnitState(unit.root, unit.unit_id).read() as current_unit:
+            if current_unit.compact or unit.states().get(doc,{}).get('state') == 'complete':
+                return True
         try:
             with Admission(unit.root).claim(unit,documents[doc],'model_running',
                                             model_kind=kind,endpoint=endpoint):
@@ -471,6 +482,10 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
                     if task['doc']==doc)
                 Admission(unit.root).transition(unit,doc,'ready_to_commit' if all_final else 'waiting_models')
             return True
+        except AdmissionBlocked as error:
+            if error.detail.get('reason') == 'unit_compacted':
+                return True
+            raise
         except LeaseHeld:
             return False
     # Refill while this pass has in-flight model requests. Newly CPU-ready
@@ -495,11 +510,14 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
                     owners[owner] = owner_is_alive(owner)
                 if owners[owner]:
                     busy.add(doc)
-            latest = _model_results(unit, kind)
-            groups = {}
-            for item in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl'):
-                if item['doc'] not in busy and item['key'] not in seen and unresolved(item['key'], latest):
-                    groups.setdefault(item['doc'],[]).append(item)
+            with HistoricalUnitState(unit.root, unit.unit_id).read() as current_unit:
+                if current_unit.compact:
+                    break
+                latest = _model_results(unit, kind)
+                groups = {}
+                for item in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl'):
+                    if item['doc'] not in busy and item['key'] not in seen and unresolved(item['key'], latest):
+                        groups.setdefault(item['doc'],[]).append(item)
             for doc,batch in groups.items():
                 if doc not in running.values() and len(running)<concurrency:
                     seen.update(item['key'] for item in batch)

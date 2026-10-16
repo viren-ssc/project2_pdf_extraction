@@ -85,10 +85,14 @@ def selected_units(root: Path, values: list[str] | None) -> list[WorkUnit]:
     units = list_units(root)
     if values:
         wanted = set(values)
-        def selected(unit):
+        def selected_owned(unit):
             marker = unit.folder / '.q3d-retry.json'
             origin = json.loads(marker.read_text())['unit'] if marker.exists() else None
             return unit.unit_id in wanted or origin in wanted
+        def selected(unit):
+            from control_state import HistoricalUnitState
+            with HistoricalUnitState(root, unit.unit_id).read() as logical:
+                return not logical.compact and selected_owned(unit)
         units = [unit for unit in units if selected(unit)]
     return units
 
@@ -299,6 +303,9 @@ def _command_publish(args: argparse.Namespace) -> None:
         segments = unit.folder / "segments"
         if not unit.is_committed():
             continue
+        from control_state import HistoricalUnitState
+        if HistoricalUnitState(root, unit.unit_id).compact:
+            continue
         Admission(root).ensure_unit(unit)
         commit = json.loads((unit.folder / "commit.json").read_text())
         for segment in commit["segments"]:
@@ -432,18 +439,20 @@ def command_status(args: argparse.Namespace) -> None:
     root = checked_root(args.root)
     totals: dict[str, int] = {}
     from control_state import ControlState
-    compact = ControlState(root).snapshot()
-    totals.update(compact['documents'])
-    units = list_units(root)
-    committed = compact.get('committed_original_units', 0)
-    legacy_terminal = sum(unit.is_committed() for unit in units)
-    compact['terminal_uncompacted'] = legacy_terminal
-    for unit in units:
-        if (unit.folder / '.q3d-retry.json').exists():
-            continue
-        committed += unit.is_committed()
-        for state, count in unit.summary().items():
-            totals[state] = totals.get(state, 0) + count
+    from control_state import unit_read_lock
+    with unit_read_lock(root):
+        compact = ControlState(root).snapshot()
+        totals.update(compact['documents'])
+        units = list_units(root)
+        committed = compact.get('committed_original_units', 0)
+        legacy_terminal = sum(unit.is_committed() for unit in units)
+        compact['terminal_uncompacted'] = legacy_terminal
+        for unit in units:
+            if (unit.folder / '.q3d-retry.json').exists():
+                continue
+            committed += unit.is_committed()
+            for state, count in unit.summary().items():
+                totals[state] = totals.get(state, 0) + count
     from generation_plan import planning_snapshot
     planning = planning_snapshot(root)
     if planning['unmaterialized_documents']:

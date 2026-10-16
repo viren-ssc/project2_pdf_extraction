@@ -17,7 +17,8 @@ import time
 import uuid
 
 from resource_admission import Admission
-from work_units import list_units, read_jsonl, owner_is_alive
+from work_units import list_units, owner_is_alive
+from control_state import HistoricalUnitState
 
 CLI = Path(__file__).with_name('warc_pipeline.py')
 
@@ -42,16 +43,19 @@ def work_view(root):
     backlog = {kind:dict(total_tasks=0,runnable_documents=0,owned_documents=0)
                for kind in ('chandra','granite')}
     for unit in list_units(root):
-        states = unit.states()
-        terminal = unit.is_committed()
+        logical = HistoricalUnitState(root, unit.unit_id).refill_snapshot()
+        if logical['compacted']:
+            continue
+        states = logical['states']
+        terminal = logical['committed']
         totals['terminal_units'] += terminal
         totals['nonterminal_units'] += not terminal
         pending = {}
         for kind in backlog:
-            done = {r['key']:r for r in read_jsonl(unit.folder/f'models/{kind}.results.jsonl')}
+            done = {r['key']:r for r in logical['models'][kind]['results']}
             totals['final_tasks'] += sum(r.get('final') is True for r in done.values())
             groups = {}
-            for task in read_jsonl(unit.folder/f'models/{kind}.tasks.jsonl'):
+            for task in logical['models'][kind]['tasks']:
                 if states.get(task['doc'],{}).get('state')=='complete':continue
                 if done.get(task['key'],{}).get('final') is not True:
                     groups.setdefault(task['doc'],set()).add(task['key'])
@@ -63,21 +67,14 @@ def work_view(root):
         for doc,entry in states.items():
             totals['committed'] += entry.get('state')=='complete'
             totals['extracted'] += entry.get('state')=='complete' or entry.get('stage')=='extracted'
-        for document in unit.workable():
+        for document in logical['workable']:
             doc=document['document_id'];entry=states.get(doc,{})
             extracted = entry.get('state')=='running' and entry.get('stage')=='extracted'
             if extracted:
                 totals['commit_ready'] += not pending.get(doc) and not busy(doc)
             elif not busy(doc): totals['cpu'] += 1
-        if not terminal and not unit.workable():totals['commit_ready'] += 1
-        if terminal:
-            commit=json.loads((unit.folder/'commit.json').read_text())
-            # Presence conservatively includes published data awaiting reclaim.
-            # Do not load all historical shard/segment keys for active status.
-            totals['unpublished_segments'] += sum(
-                any(s.get(key) and (unit.folder/'segments'/s[key]).exists()
-                    for key in ('documents_file','provenance_file','tar_file'))
-                for s in commit['segments'])
+        if not terminal and not logical['workable']:totals['commit_ready'] += 1
+        totals['unpublished_segments'] += logical['unpublished_segments']
     live_claims=sum(busy(doc) for doc in state['active'])
     cpu_claims=sum(busy(doc) and item.get('claim',{}).get('role')=='cpu_processing'
                    for doc,item in state['active'].items())

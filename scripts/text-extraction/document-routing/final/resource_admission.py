@@ -328,13 +328,15 @@ class Admission:
         from work_units import owner_is_alive, default_owner, LeaseHeld
         import uuid
         doc = document['document_id']; token = uuid.uuid4().hex
-        if not reopen:
-            from work_units import TERMINAL_STATES, RETRYABLE_STATES, DEFAULT_MAX_ATTEMPTS
-            latest = unit.states().get(doc,{})
-            if role in ('cpu_processing','model_running') and (unit.is_committed() or
-                    role=='cpu_processing' and (latest.get('state') in TERMINAL_STATES or
-                    latest.get('state') in RETRYABLE_STATES and latest.get('failures',0)>=DEFAULT_MAX_ATTEMPTS)):
-                raise LeaseHeld('Document is already terminal')
+        from control_state import HistoricalUnitState
+        with HistoricalUnitState(unit.root, unit.unit_id).read():
+            if not reopen:
+                from work_units import TERMINAL_STATES, RETRYABLE_STATES, DEFAULT_MAX_ATTEMPTS
+                latest = unit.states().get(doc,{})
+                if role in ('cpu_processing','model_running') and (unit.is_committed() or
+                        role=='cpu_processing' and (latest.get('state') in TERMINAL_STATES or
+                        latest.get('state') in RETRYABLE_STATES and latest.get('failures',0)>=DEFAULT_MAX_ATTEMPTS)):
+                    raise LeaseHeld('Document is already terminal')
         self.admit(unit, document, reopen=reopen)
         with self.locked() as state:
             item = state['active'].get(doc)
@@ -655,6 +657,7 @@ def controlled_stage(function):
     from functools import wraps
     @wraps(function)
     def run(unit, *args, **kwargs):
+        from work_units import LeaseHeld
         if function.__name__ == 'run_cpu':
             from warc_sources import ensure_outside
             ensure_outside(unit.root, args[0] if args else kwargs.get('protected', []))
@@ -665,7 +668,14 @@ def controlled_stage(function):
                 return {'state':'retired'}
             return function(unit, *args, **kwargs)
         except AdmissionBlocked as error:
+            if error.detail.get('reason') == 'unit_compacted':
+                return {'state':'retired'}
             return error.detail
+        except LeaseHeld:
+            from control_state import HistoricalUnitState
+            if HistoricalUnitState(unit.root, unit.unit_id).compact:
+                return {'state':'retired'}
+            raise
         except ResourcePaused as error:
             controller.pause(unit, error.detail)
             return error.detail

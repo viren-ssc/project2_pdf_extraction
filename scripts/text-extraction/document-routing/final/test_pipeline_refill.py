@@ -1,4 +1,18 @@
 """Bounded production-CLI refill: resume, capacity, terminal and wall time."""
+import gzip
+import hashlib
+import multiprocessing
+import os
+import signal
+from concurrent.futures import ThreadPoolExecutor
+from control_state import HistoricalUnitState
+from pipeline_refill import parser, run, work_view
+from resource_admission import Admission, AdmissionBlocked
+from test_unit_compaction import sealed, generation_proof, crash
+from unit_compaction import compact_unit
+from unit_runner import run_commit, run_models
+from warc_pipeline import command_models
+from work_units import WorkUnit, append_jsonl, list_units, read_jsonl, write_atomic
 import argparse
 import contextlib
 import io
@@ -129,4 +143,198 @@ class RefillTests(unittest.TestCase):
             self.assertEqual(current['model_claims'][0]['endpoint'],'c0')
 
 
-if __name__=='__main__':unittest.main()
+def runnable(root, kind, name='g0002-u00000', count=2):
+    unit = WorkUnit(root, name)
+    docs = [dict(document_id=hashlib.sha256(f'{name}-{kind}-{i}'.encode()).hexdigest(), sources=[])
+            for i in range(count)]
+    write_atomic(unit.folder/'plan.jsonl.gz', gzip.compress(
+        ''.join(json.dumps(d)+'\n' for d in docs).encode()))
+    Admission(root).admit(unit)
+    for doc in docs:
+        unit.record(doc['document_id'], 'running', stage='extracted')
+    append_jsonl(unit.folder/f'models/{kind}.tasks.jsonl', [
+        dict(key=f"{d['document_id']}:{kind}",doc=d['document_id'],task={}) for d in docs])
+    return unit, docs
+
+
+
+def many_terminal(root, count=12):
+    """Real Q3D-eligible terminal failures, including final model evidence."""
+    units=[]
+    for i in range(count):
+        unit=WorkUnit(root,f'g0003-u{i:05d}')
+        doc=hashlib.sha256(f'failed-{i}'.encode()).hexdigest()
+        write_atomic(unit.folder/'plan.jsonl.gz',gzip.compress((json.dumps(dict(
+            document_id=doc,sources=[dict(archive='/fixture.warc',record_offset=i)]))+'\n').encode()))
+        Admission(root).admit(unit)
+        unit.record(doc,'extraction_failure',stage='extract',error='fixture')
+        if i%2:
+            for kind in ('chandra','granite'):
+                append_jsonl(unit.folder/f'models/{kind}.tasks.jsonl',[dict(key=doc,doc=doc,task={})])
+                append_jsonl(unit.folder/f'models/{kind}.results.jsonl',[dict(key=doc,doc=doc,final=True,attempt=1)])
+        run_commit(unit)
+        units.append(unit)
+    generation_proof(root,units,3)
+    return units
+
+
+
+def hold_snapshot(root, ready):
+    with HistoricalUnitState(Path(root),'g0001-u00000').read():
+        ready.set()
+        time.sleep(60)
+
+
+
+class RefillCompactionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name)
+
+    def compact(self,unit):
+        result=compact_unit(self.root,unit.unit_id)
+        self.assertEqual(result['state'],'compacted',result)
+        self.assertFalse(unit.folder.exists())
+
+    def race_lane(self,kind):
+        old,_=sealed(self.root,count=1)
+        active,docs=runnable(self.root,kind)
+        original=list_units;observed=[];executed=[];rows=[]
+        def enumerate_then_compact(root):
+            candidates=original(root)
+            if not observed:
+                self.assertIn(old.unit_id,[u.unit_id for u in candidates])
+                observed.append(old.unit_id);self.compact(old)
+                self.assertTrue(HistoricalUnitState(root,old.unit_id).refill_snapshot()['committed'])
+            return candidates
+        def execute(command,deadline,stop):
+            args=argparse.Namespace(root=str(self.root),unit=None,kind=kind,endpoint='http://fixture',
+                                    model_id='fixture',concurrency=1,retry_failed=False)
+            return command_models(args)
+        def infer(item,*_):executed.append(item['doc']);return dict(status='success')
+        args=parser().parse_args(['--root',str(self.root),'--role','models','--kind',kind,
+                                 '--endpoint','http://fixture','--model-id','fixture',
+                                 '--budget-seconds','30','--stop-margin','1','--max-passes','3'])
+        output=io.StringIO()
+        with patch('pipeline_refill.list_units',enumerate_then_compact), \
+             patch('warc_pipeline.verify_endpoint_model'), \
+             patch(f'unit_runner._run_{kind}_task',infer),contextlib.redirect_stdout(output):
+            self.assertEqual(run(args,execute=execute),0)
+        self.assertEqual(set(executed),{d['document_id'] for d in docs})
+        results=list(read_jsonl(active.folder/f'models/{kind}.results.jsonl'))
+        self.assertEqual(len(results),len(docs));self.assertEqual(len({r['key'] for r in results}),len(docs))
+        self.assertTrue(all(r['final'] and r['attempt']==1 for r in results))
+        rows=[json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(rows[-1]['reason'],'no_runnable_work')
+
+    def test_chandra_refill_compaction_after_enumeration(self):self.race_lane('chandra')
+    def test_granite_refill_compaction_after_enumeration(self):self.race_lane('granite')
+
+    def test_commit_receipt_survives_physical_deletion(self):
+        unit,_=sealed(self.root,count=1)
+        resolver=HistoricalUnitState(self.root,unit.unit_id)
+        receipt=resolver.commit();self.compact(unit)
+        logical=resolver.commit()
+        self.assertEqual(logical,{k:receipt[k] for k in logical})
+        self.assertTrue(resolver.compact)
+
+    def test_compacted_unit_has_no_runnable_work_or_resurrection(self):
+        unit,_=sealed(self.root,count=1);self.compact(unit)
+        snapshot=HistoricalUnitState(self.root,unit.unit_id).refill_snapshot()
+        self.assertTrue(snapshot['committed']);self.assertTrue(snapshot['compacted'])
+        self.assertEqual(snapshot['workable'],[]);self.assertEqual(snapshot['models'],{})
+        for kind in ('chandra','granite'):
+            self.assertEqual(run_models(unit,kind,'fixture','fixture'),{'state':'retired'})
+        self.assertFalse(unit.folder.exists())
+
+    def test_active_physical_snapshot_is_detached(self):
+        unit,docs=runnable(self.root,'granite')
+        snapshot=HistoricalUnitState(self.root,unit.unit_id).refill_snapshot()
+        self.assertFalse(snapshot['committed']);self.assertFalse(snapshot['compacted'])
+        self.assertEqual(len(snapshot['workable']),2)
+        unit.record(docs[0]['document_id'],'extraction_failure')
+        self.assertEqual(snapshot['states'][docs[0]['document_id']]['state'],'running')
+
+    def test_many_compacted_stale_candidates(self):
+        units=many_terminal(self.root);candidates=list_units(self.root)
+        for unit in units:self.compact(unit)
+        with patch('pipeline_refill.list_units',return_value=candidates):
+            current=work_view(self.root)
+        self.assertEqual(current['cpu'],0);self.assertEqual(current['commit_ready'],0)
+        self.assertTrue(current['terminal'])
+        self.assertTrue(all(not u.folder.exists() for u in units))
+
+
+    def test_killed_compactor_snapshot_restart(self):
+        unit,_=sealed(self.root,count=1)
+        context=multiprocessing.get_context('spawn')
+        child=context.Process(target=crash,args=(str(self.root),'after_commit'))
+        child.start();child.join(15)
+        if child.is_alive():child.kill();child.join();self.fail('compactor hung')
+        self.assertEqual(child.exitcode,-signal.SIGKILL)
+        self.assertTrue(unit.folder.exists())
+        logical=HistoricalUnitState(self.root,unit.unit_id).refill_snapshot()
+        self.assertTrue(logical['committed']);self.assertTrue(logical['compacted'])
+        self.compact(unit);self.assertTrue(work_view(self.root)['terminal'])
+
+    def test_commit_lane_compacted_before_lease_is_normal(self):
+        from warc_pipeline import command_commit
+        unit,_=sealed(self.root,count=1)
+        # Match the real gap after the CLI's uncommitted advisory check.
+        lease = WorkUnit.lease
+        def acquire_after_compaction(candidate, *args, **kwargs):
+            self.compact(candidate)
+            return lease(candidate, *args, **kwargs)
+        with patch.object(WorkUnit,'is_committed',return_value=False), \
+             patch.object(WorkUnit,'lease',acquire_after_compaction):
+            self.assertEqual(command_commit(argparse.Namespace(root=str(self.root),unit=None,segment_size=100)),0)
+        self.assertFalse(unit.folder.exists())
+
+    def test_unrelated_compaction_finishes_during_live_model_request(self):
+        historical,_=sealed(self.root,count=1)
+        active,_=runnable(self.root,'granite',count=1)
+        entered=threading.Event();release=threading.Event()
+        def inference(*args):
+            entered.set()
+            if not release.wait(10):raise TimeoutError('model request gate')
+            return {'status':'success'}
+        with patch('unit_runner._run_granite_task',inference),ThreadPoolExecutor(max_workers=2) as pool:
+            model=pool.submit(run_models,active,'granite','g0','fixture')
+            try:
+                self.assertTrue(entered.wait(5))
+                compact=pool.submit(compact_unit,self.root,historical.unit_id)
+                self.assertEqual(compact.result(timeout=5)['state'],'compacted')
+                self.assertFalse(historical.folder.exists());self.assertFalse(model.done())
+            finally:release.set()
+            self.assertEqual(model.result(timeout=5)['processed'],1)
+
+    def test_sigkill_snapshot_reader_releases_cross_process_ownership(self):
+        unit,_=sealed(self.root,count=1)
+        context=multiprocessing.get_context('spawn');ready=context.Event()
+        child=context.Process(target=hold_snapshot,args=(str(self.root),ready));child.start()
+        try:
+            self.assertTrue(ready.wait(10))
+            child.kill();child.join(10)
+            self.assertEqual(child.exitcode,-signal.SIGKILL)
+            self.compact(unit)
+            self.assertTrue(HistoricalUnitState(self.root,unit.unit_id).refill_snapshot()['committed'])
+            self.assertTrue(work_view(self.root)['terminal'])
+        finally:
+            if child.is_alive():child.kill();child.join(10)
+
+    def test_retry_snapshot_follows_active_retry_without_original_work(self):
+        from warc_pipeline import command_retry
+        unit,ids=sealed(self.root,failures={0:'extraction_failure'},count=1);self.compact(unit)
+        with contextlib.redirect_stdout(io.StringIO()):
+            command_retry(argparse.Namespace(root=str(self.root),unit=[unit.unit_id],states=['extraction_failure'],
+                                            reopen=True,document=None,reason='race test'))
+        original=HistoricalUnitState(self.root,unit.unit_id).refill_snapshot()
+        self.assertTrue(original['compacted']);self.assertFalse(original['committed'])
+        self.assertEqual(original['workable'],[])
+        retries=list_units(self.root);self.assertEqual(len(retries),1)
+        self.assertFalse(HistoricalUnitState(self.root,retries[0].unit_id).refill_snapshot()['compacted'])
+
+
+
+if __name__ == '__main__':
+    unittest.main()

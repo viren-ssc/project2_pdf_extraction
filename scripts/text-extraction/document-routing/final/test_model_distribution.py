@@ -1,5 +1,6 @@
 """Endpoint distribution, durable retry ownership and process-death recovery."""
 import gzip
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -133,21 +134,24 @@ class DistributionTests(unittest.TestCase):
 
     def test_stale_snapshot_cannot_repeat_a_final_task(self):
         self.tasks('chandra','A')
-        real = __import__('unit_runner')._model_results
+        from control_state import HistoricalUnitState
+        real = HistoricalUnitState.read
         calls = []
         captured = threading.Event(); release = threading.Event()
-        def results(unit,kind):
-            value=real(unit,kind)
+        @contextmanager
+        def snapshot(logical):
+            with real(logical):
+                yield logical
+            # Pause after read ownership is released, before claim arbitration.
             if threading.current_thread().name=='stale-client' and not captured.is_set():
                 captured.set()
                 if not release.wait(5): raise TimeoutError('snapshot gate')
-            return value
         def runner(item,endpoint,model): calls.append(endpoint);return {'status':'success'}
         failures=[]
         def stale():
             try: run_models(self.unit,'chandra','stale','sim',1)
             except BaseException as error:failures.append(error)
-        with patch('unit_runner._model_results',results),patch('unit_runner._run_chandra_task',runner):
+        with patch.object(HistoricalUnitState,'read',snapshot),patch('unit_runner._run_chandra_task',runner):
             client=threading.Thread(target=stale,name='stale-client');client.start()
             try:
                 self.assertTrue(captured.wait(2))
