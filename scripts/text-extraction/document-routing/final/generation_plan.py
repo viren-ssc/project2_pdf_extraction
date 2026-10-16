@@ -226,11 +226,11 @@ def logical_documents(root, unit):
                 yield json.loads(line)
 
 
-def materializer_lock(root, unit):
+def materializer_lock(root, unit, *, blocking=True):
     """Bounded permanent POSIX stripes; death, never elapsed time, permits resume."""
     from control_state import record_lock
     stripe = int.from_bytes(hashlib.sha256(unit.encode()).digest()[:2], 'big') % 256
-    return record_lock(root, f'.materialize-{stripe:03d}.lock')
+    return record_lock(root, f'.materialize-{stripe:03d}.lock', blocking=blocking)
 
 
 def _intent(controller, unit, identity):
@@ -324,7 +324,7 @@ def _finish_intent(controller, unit_id, intent):
         _atomic(controller.path, state)
 
 
-def materialize_unit(root, unit_id, checkpoint=lambda stage: None):
+def materialize_unit(root, unit_id, checkpoint=lambda stage: None, *, blocking=True):
     """Durable intent -> private preparation -> durable install -> visibility.
 
     M excludes duplicate owners and permits crash takeover across hosts. The
@@ -340,7 +340,7 @@ def materialize_unit(root, unit_id, checkpoint=lambda stage: None):
     root = checked_run(root)
     folder = checked_unit(root, unit_id)
     controller = Admission(root)
-    with materializer_lock(root, unit_id):
+    with materializer_lock(root, unit_id, blocking=blocking):
         for name in ('plan.jsonl.gz', '.plan.jsonl.gz.tmp', '.q3c-planning.json'):
             if (folder/name).is_symlink():
                 raise ValueError('Unsafe materialization entry')
@@ -430,7 +430,7 @@ def materialize_unit(root, unit_id, checkpoint=lambda stage: None):
         return unit
 
 
-def next_planned_unit(root):
+def next_planned_unit(root, *, exclude=()):
     """One indexed lookup per generation, including bounded interrupted intents."""
     from control_state import checked_run
     root = checked_run(root)
@@ -442,7 +442,12 @@ def next_planned_unit(root):
             with locator_db(root, manifest) as (db, _):
                 # Separate equality probes use (phase,number), without sorting the
                 # remaining generation or scanning millions of source objects.
-                rows = [db.execute('SELECT number FROM units WHERE phase=? ORDER BY number LIMIT 1', (phase,)).fetchone()
+                prefix = f"g{manifest['generation']:04d}-u"
+                omitted = sorted(int(name[len(prefix):]) for name in exclude
+                                 if name.startswith(prefix) and name[len(prefix):].isdigit())
+                clause = ' AND number NOT IN ('+','.join('?' for _ in omitted)+')' if omitted else ''
+                rows = [db.execute('SELECT number FROM units WHERE phase=?'+clause+
+                                   ' ORDER BY number LIMIT 1', (phase, *omitted)).fetchone()
                         for phase in ('planned', 'materializing')]
                 numbers = [r[0] for r in rows if r]
                 if numbers:

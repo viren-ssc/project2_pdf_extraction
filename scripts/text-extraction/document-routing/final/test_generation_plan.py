@@ -163,11 +163,14 @@ class LazyGenerationTests(unittest.TestCase):
         self.plan()
         Admission(self.root).configure({'max_open_units': 1})
         visited = []
+        from unit_runner import _cpu_stage
         def cpu(unit, *args):
             self.assertTrue((unit.folder/'plan.jsonl.gz').is_file())
             visited.append(unit.unit_id)
-            return {'state': 'awaiting_models'}
-        with patch('unit_runner.run_cpu', side_effect=cpu), contextlib.redirect_stdout(io.StringIO()):
+            stage = _cpu_stage(unit, *args)
+            stage.plan = {}  # No CPU candidates, as if all awaited models.
+            return stage
+        with patch('cpu_scheduler._cpu_stage', side_effect=cpu), contextlib.redirect_stdout(io.StringIO()):
             result = command_cpu(argparse.Namespace(root=str(self.root), unit=None, workers=1))
         self.assertEqual(result, 3)
         self.assertEqual(visited, ['g0001-u00000'])

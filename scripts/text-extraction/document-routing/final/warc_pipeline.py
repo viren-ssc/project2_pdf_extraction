@@ -107,44 +107,13 @@ def stage_exit(result):
 
 
 def command_cpu(args: argparse.Namespace) -> None:
-    from unit_runner import run_cpu
+    from cpu_scheduler import run_cpu_pool
 
     root = checked_root(args.root)
-    exit_code = 0
-    from generation_plan import materialize_unit, next_planned_unit
-    def admitted_units():
-        seen = set()
-        for unit in selected_units(root, args.unit):
-            seen.add(unit.unit_id)
-            yield unit
-        if args.unit:
-            for name in args.unit:
-                if name not in seen:
-                    unit = materialize_unit(root, name)
-                    if unit is not None:
-                        yield unit
-        else:
-            while name := next_planned_unit(root):
-                unit = materialize_unit(root, name)
-                if unit is not None:
-                    yield unit
-    try:
-        for unit in admitted_units():
-            if not unit.is_committed():
-                result = run_cpu(unit, protected_roots(), args.workers, getattr(args,"capacity_wait",0))
-                print(json.dumps({"unit": unit.unit_id, **result}))
-                exit_code = max(exit_code, stage_exit(result))
-                if exit_code == 4:
-                    break
-                if result.get('state')=='admission_blocked':
-                    break
-    except AdmissionBlocked as error:
-        print(json.dumps(error.detail))
-        exit_code = 3
-    except ResourcePaused as error:
-        print(json.dumps(error.detail))
-        exit_code = stage_exit(error.detail)
-    return exit_code
+    result = run_cpu_pool(root, protected_roots(), args.workers,
+                          getattr(args, 'capacity_wait', 0), args.unit)
+    print(json.dumps(result))
+    return stage_exit(result)
 
 
 def endpoint_from(value: str) -> str:

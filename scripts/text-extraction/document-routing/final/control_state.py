@@ -55,7 +55,7 @@ def checked_unit(root, unit_id):
 
 
 @contextmanager
-def record_lock(root, name):
+def record_lock(root, name, *, blocking=True):
     root = checked_run(root)
     control = root / 'control'
     control.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -64,7 +64,9 @@ def record_lock(root, name):
         raise ValueError(f'Symlinked lock: {path}')
     with _mutex_guard:
         mutex = _mutexes.setdefault(path, threading.RLock())
-    with mutex:
+    if not mutex.acquire(blocking=blocking):
+        raise BlockingIOError('Record lock is busy')
+    try:
         held = getattr(_local, 'held', set())
         if path in held:
             yield
@@ -79,13 +81,19 @@ def record_lock(root, name):
             if created:
                 os.fsync(handle.fileno())
                 fsync_directory(control)
-            acquire_exclusive(handle)
+            if blocking:
+                acquire_exclusive(handle)
+            else:
+                fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             _local.held = held | {path}
             try:
                 yield
             finally:
                 _local.held = held
                 fcntl.lockf(handle, fcntl.LOCK_UN)
+
+    finally:
+        mutex.release()
 
 
 def compactor_lock(root):

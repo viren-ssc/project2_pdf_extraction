@@ -100,42 +100,51 @@ DOCLING_MIN_TIMEOUT = 600
 DOCLING_SECONDS_PER_PAGE = 60
 
 
-def _extract(unit: WorkUnit, document_ids: list[str], workers: int,
-             on_result: Any, prepare: Any = None) -> None:
-    """Persistent JIT workers: claim/materialize only when a worker is available."""
+def _extract_jobs(next_job, workers: int, *, unit_jobs=True) -> None:
+    """Persistent CPU slots; each advisory job retains its own logical unit."""
     if workers < 1:
         raise ValueError('workers must be positive')
-    queue = iter(document_ids)
-    lock = threading.Lock()
+    result_lock = threading.Lock()
 
     def drive():
         process = None
         try:
             while True:
-                with lock:
-                    document_id = next(queue, None)
-                if document_id is None:
+                job = next_job()
+                if job is None:
                     break
-                with ExitStack() as ownership:
-                    if prepare is not None and not prepare(document_id, ownership):
-                        continue
-                    if process is None or process.poll() is not None:
-                        process = subprocess.Popen(
-                            [DOCLING_PYTHON, str(Path(__file__).resolve()), 'extract-worker', '--scratch', str(unit.scratch)],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                            env={**os.environ, 'PYTHONDONTWRITEBYTECODE':'1'})
-                    assert process.stdin and process.stdout
-                    process.stdin.write(document_id+'\n'); process.stdin.flush()
-                    result = None
-                    for line in process.stdout:
-                        if line.startswith(RESULT_PREFIX):
-                            result = json.loads(line[len(RESULT_PREFIX):]); break
-                    if result is None:
-                        code = process.wait()
-                        result = {'doc':document_id,'ok':False,'state':'resource_failure',
-                                  'error':f'extraction worker exited with {code}'}
-                    with lock:
-                        on_result(result)
+                unit, document_id, prepare, on_result, release = job
+                try:
+                    with ExitStack() as ownership:
+                        if prepare is not None and not prepare(document_id, ownership):
+                            continue
+                        if process is None or process.poll() is not None:
+                            if process is not None:
+                                if process.stdin:
+                                    process.stdin.close()
+                                if process.stdout:
+                                    process.stdout.close()
+                                process.wait()
+                            process = subprocess.Popen(
+                                [DOCLING_PYTHON, str(Path(__file__).resolve()), 'extract-worker', '--scratch', str(unit.scratch)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                env={**os.environ, 'PYTHONDONTWRITEBYTECODE':'1'})
+                        assert process.stdin and process.stdout
+                        payload = json.dumps(dict(doc=document_id, scratch=str(unit.scratch))) if unit_jobs else document_id
+                        process.stdin.write(payload+'\n')
+                        process.stdin.flush()
+                        result = None
+                        for line in process.stdout:
+                            if line.startswith(RESULT_PREFIX):
+                                result = json.loads(line[len(RESULT_PREFIX):]); break
+                        if result is None:
+                            code = process.wait()
+                            result = {'doc':document_id,'ok':False,'state':'resource_failure',
+                                      'error':f'extraction worker exited with {code}'}
+                        with result_lock:
+                            on_result(result)
+                finally:
+                    release()
         finally:
             if process is not None:
                 if process.stdin and not process.stdin.closed:
@@ -145,7 +154,24 @@ def _extract(unit: WorkUnit, document_ids: list[str], workers: int,
                 process.wait()
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        list(executor.map(lambda _:drive(), range(min(workers,len(document_ids)))))
+        futures = [executor.submit(drive) for _ in range(workers)]
+        for future in futures:
+            future.result()
+
+
+def _extract(unit: WorkUnit, document_ids: list[str], workers: int,
+             on_result: Any, prepare: Any = None) -> None:
+    """Single-unit compatibility wrapper around the same persistent CPU slots."""
+    if workers < 1:
+        raise ValueError('workers must be positive')
+    queue = iter(document_ids)
+    lock = threading.Lock()
+    def next_job():
+        with lock:
+            doc = next(queue, None)
+        return None if doc is None else (unit, doc, prepare, on_result, lambda: None)
+    if document_ids:
+        _extract_jobs(next_job, min(workers, len(document_ids)), unit_jobs=False)
 
 
 def extract_worker(scratch: Path) -> None:
@@ -156,10 +182,13 @@ def extract_worker(scratch: Path) -> None:
 
     converters: dict[tuple[bool, int], Any] = {}
     for line in sys.stdin:
-        document_id = line.strip()
-        if not document_id:
+        value = line.strip()
+        if not value:
             continue
-        folder = scratch / document_id
+        # Legacy single-unit callers may still send a bare document ID.
+        job = json.loads(value) if value.startswith('{') else dict(doc=value, scratch=str(scratch))
+        document_id = job['doc']
+        folder = Path(job['scratch']) / document_id
         started = time.perf_counter()
         try:
             inspection = folder / "pymupdf_inspection.json"
@@ -208,17 +237,11 @@ def append_model_tasks(unit: WorkUnit, document_ids: list[str]) -> dict[str, int
     return counts
 
 
-@controlled_stage
-def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
-            capacity_wait: float = 0) -> dict[str, Any]:
-    """Incrementally claim documents; never materialize a backlog before workers."""
+def _cpu_stage(unit: WorkUnit, protected: list[Path], capacity_wait: float = 0):
+    """The existing per-unit CPU behavior, shared by both dispatchers."""
+    from types import SimpleNamespace
     if capacity_wait < 0 or capacity_wait > 60:
         raise ValueError('capacity_wait must be between 0 and 60 seconds')
-    from generation_plan import materialize_unit
-    try:
-        materialize_unit(unit.root, unit.unit_id)
-    except (AdmissionBlocked, ResourcePaused) as error:
-        return error.detail
     started = time.time(); controller = Admission(unit.root)
     from control_state import HistoricalUnitState
     with HistoricalUnitState(unit.root, unit.unit_id).read() as logical:
@@ -228,11 +251,13 @@ def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
     summary_lock = threading.Lock()
     blocked_detail = []
     paused_detail = []
+    dispatch_blocked = set()
     # One bounded wait budget for the whole invocation, not per pending PDF.
     wait_deadline = [None]
     started_event = [False]
 
     def prepare(doc, ownership):
+        dispatch_blocked.discard(doc)
         document = plan[doc]
         if document.get('duplicate_of_unit'):
             unit.record(doc,'duplicate',duplicate_of_unit=document['duplicate_of_unit'])
@@ -255,7 +280,7 @@ def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
                 if time.monotonic() < deadline:
                     time.sleep(max(0,min(.25, deadline-time.monotonic()))); continue
                 with summary_lock:
-                    counts['blocked'] += 1; blocked_detail.append(error.detail)
+                    counts['blocked'] += 1; blocked_detail[:] = [error.detail]; dispatch_blocked.add(doc)
                 return False
             except LeaseHeld:
                 with summary_lock: counts['busy'] += 1
@@ -303,16 +328,35 @@ def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
         controller.transition(unit,doc,'waiting_models' if any(added_tasks.values()) else 'ready_to_commit')
         counts['extracted'] += 1
 
-    _extract(unit,list(plan),workers,on_result,prepare)
-    if started_event[0]:
-        unit.event('cpu_done',**counts,model_tasks=task_counts,seconds=round(time.time()-started,1))
-    result = {**counts,'model_tasks':task_counts}
-    if blocked_detail: result.update(blocked_detail[-1])
-    if paused_detail:
-        detail = next((d for d in paused_detail if d.get('reason') not in
-                       ('inflight_high_water','active_work_budget')), paused_detail[-1])
-        result.update(detail)
-    return result
+    def finish():
+        if started_event[0]:
+            unit.event('cpu_done',**counts,model_tasks=task_counts,seconds=round(time.time()-started,1))
+        result = {**counts,'model_tasks':task_counts}
+        if blocked_detail: result.update(blocked_detail[-1])
+        if paused_detail:
+            detail = next((d for d in paused_detail if d.get('reason') not in
+                           ('inflight_high_water','active_work_budget')), paused_detail[-1])
+            result.update(detail)
+        return result
+    return SimpleNamespace(unit=unit, plan=plan, prepare=prepare, on_result=on_result,
+                           finish=finish, counts=counts, blocked_detail=blocked_detail,
+                           paused_detail=paused_detail, dispatch_blocked=dispatch_blocked)
+
+
+@controlled_stage
+def run_cpu(unit: WorkUnit, protected: list[Path], workers: int = 4,
+            capacity_wait: float = 0) -> dict[str, Any]:
+    """Single-unit entry point; claim and content semantics are shared unchanged."""
+    if capacity_wait < 0 or capacity_wait > 60:
+        raise ValueError('capacity_wait must be between 0 and 60 seconds')
+    from generation_plan import materialize_unit
+    try:
+        materialize_unit(unit.root, unit.unit_id)
+    except (AdmissionBlocked, ResourcePaused) as error:
+        return error.detail
+    stage = _cpu_stage(unit, protected, capacity_wait)
+    _extract(unit, list(stage.plan), workers, stage.on_result, stage.prepare)
+    return stage.finish()
 
 
 # ---------------------------------------------------------------------------
