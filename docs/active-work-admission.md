@@ -66,6 +66,10 @@ therefore progress concurrently, including within the same unit. Shared
 unit journals/model batches/segments serialize only within their unit; planning
 and publication share a staging scope. Status reads page/task metadata outside
 the admission lock and reads each unit's model batches once per snapshot.
+Admission snapshots read one atomic ledger version without persisting or
+reconciling it. `heartbeat` reads durable progress/release/publication receipts
+without worker locks, census or historical scans. A missing progress receipt
+is unknown, not proof of a stall.
 
 Scope ownership uses cross-host POSIX locks and thread mutexes over **256 fixed
 lock stripes** under `control/.artifact-NNN.lock`, bounding lock files and mutexes
@@ -139,7 +143,8 @@ The unchanged publisher waits for a whole unit's terminal commit. A slow PDF can
 therefore retain staging from its cleaned siblings, but cannot retain their
 processing slots. Full staging/global/emergency-unit budgets safely stop more
 admission. The unchanged 25,000-document shard target may require explicit
-`publish --flush` for commissioning. Streaming publisher redesign is Q3C.
+`publish --flush` for commissioning. Publication streams bounded row groups and assets; see
+[exact indexes and publication](q3c-bounded-index-publication.md).
 
 The bound covers managed scratch, shared open-unit state, staged segments and
 unpublished shard files. It excludes immutable inputs, discovery/planning,
@@ -147,3 +152,9 @@ finalized dataset/historical state, model/runtime caches, service/Slurm logs,
 node-local runtime temporary files and other actors. GPFS cooperative locks and
 the tested allocation allowance are prerequisites. This is bounded active work,
 not readiness to launch eight million PDFs or a global RAM/storage quota.
+
+POSIX acquisition uses nonblocking attempts with interruptible backoff from
+5 ms to a 50 ms cap. This avoids false process-level EDEADLK cycles between
+independent worker threads while preserving thread exclusion and application
+lock order. Unexpected errors and cancellation propagate. There is no timeout
+that steals live ownership; process death releases kernel ownership.

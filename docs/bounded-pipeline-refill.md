@@ -4,8 +4,7 @@
 It adds no work database, permanent service, job submission, or GPU server.
 Run CPU lanes, one model lane per resident endpoint, and a downstream lane
 concurrently. Each allocation has a fixed time/pass budget and can be
-resubmitted against the same **new-format fix run**. Never point it at the
-preserved commissioning attempts.
+resubmitted against the same compatible run root. Preserve canceled or forensic runs separately.
 
 The original resident server launchers retain their ports, model settings,
 readiness files and ownership checks. Start those servers once, then run
@@ -17,12 +16,12 @@ Source `$HOME/shared_cache_env.sh`, use umask 0077, and write Slurm stdout/stder
 to a separate commissioning log directory. `slurm/s1/run_s1_refill.sh` is a
 supported bounded allocation wrapper. Required environment:
 
-- `S1_ROOT`: fresh run root after approval (never attempt 3).
+- `S1_ROOT`: compatible managed run root outside the source archives.
 - `REFILL_ROLE`: `cpu`, `models`, or `downstream`.
 - `REFILL_BUDGET_SECONDS`: shorter than allocation wall time; the command
   reserves an additional 30-second shutdown margin.
-- CPU: `EXTRACT_WORKERS`, and optional `UNITS_FILE` to retain the existing lane
-  partition. Preserve the 108-worker commissioning shape and all admission caps.
+- CPU: `EXTRACT_WORKERS` and optional `UNITS_FILE` to restrict the logical units
+  eligible for this allocation. Resource caps remain authoritative.
 - Models: `MODEL_KIND`, existing `SERVICE_ROOT`, and `MODEL_REPLICA` or array
   task index. For six Chandra endpoints use a bounded 0-5 client array; for two
   Granite endpoints use 0-1. Each endpoint claims one PDF at a time. Servers and
@@ -71,3 +70,22 @@ single-endpoint deployments; distributed refill deliberately uses 1.
 No lane submits successor jobs. Resubmit a bounded allocation set when its time
 budget ends. Future commissioning automation may submit a finite reviewed set,
 but unbounded resubmission is intentionally absent.
+
+## CPU selection and lane identity
+
+Free CPU slots search eligible materialized units before admitting future work.
+A slow PDF does not prevent free slots from processing later-unit PDFs. Logical
+membership, journals, model grouping and publication boundaries do not change.
+Only `Admission.claim` authorizes execution; advisory selection can lose a race.
+
+Lane preference resolves from an explicit API hint, then `S1_CPU_LANE_HINT`,
+`SLURM_ARRAY_TASK_ID`, `SLURM_PROCID`, or zero. Use a nonnegative integer.
+Separate arrays may set distinct `S1_CPU_LANE_HINT` values when their task
+ordinals overlap. Hints rotate unit preference and give each physical stage a
+deterministic document order/cursor. Every lane retains full fallback access;
+hints are not exclusive partitions and need no configured lane count.
+
+Advisory memory is bounded by the existing physical/open window and is retired
+with each stage. Idle/capacity waits retain condition-variable backoff. A
+compacted stage may retire normally only after fresh durable authority confirms
+compaction; live ownership failures remain visible.
