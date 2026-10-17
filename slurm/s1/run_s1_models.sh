@@ -28,11 +28,13 @@ case "$MODEL_KIND" in
     chandra)
         SERVICE_SCRIPT="$PROJECT_ROOT/slurm/final/run_chandra_vllm.sh"
         CLIENT_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-chandra-ocr2/bin/python"
-        MODEL_ID="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}" ;;
+        MODEL_ID="${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
+        endpoint_concurrency="${CHANDRA_ENDPOINT_CONCURRENCY:-${CLIENT_CONCURRENCY:-1}}" ;;
     granite)
         SERVICE_SCRIPT="$PROJECT_ROOT/slurm/final/run_granite_vllm.sh"
         CLIENT_PYTHON="/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl/bin/python"
-        MODEL_ID="${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}" ;;
+        MODEL_ID="${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}"
+        endpoint_concurrency="${GRANITE_ENDPOINT_CONCURRENCY:-${CLIENT_CONCURRENCY:-1}}" ;;
     *) echo "MODEL_KIND must be chandra or granite" >&2; exit 2 ;;
 esac
 
@@ -57,4 +59,4 @@ export PYTHONDONTWRITEBYTECODE=1 NO_PROXY="127.0.0.1,localhost,${HOSTNAME}" no_p
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 mapfile -t units < "$UNITS_FILE"
 "$CLIENT_PYTHON" "$CLI" --root "$S1_ROOT" models --kind "$MODEL_KIND" --unit "${units[@]}" \
-    --endpoint "$ready" --model-id "$MODEL_ID" --concurrency "${CLIENT_CONCURRENCY:-1}" ${MODEL_ARGS:-}
+    --endpoint "$ready" --model-id "$MODEL_ID" --concurrency "$endpoint_concurrency" ${MODEL_ARGS:-}
