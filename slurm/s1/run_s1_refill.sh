@@ -35,10 +35,12 @@ case "$REFILL_ROLE" in
         case "$MODEL_KIND" in
             chandra)
                 client_python=/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-chandra-ocr2/bin/python
-                args+=(--model-id "${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}") ;;
+                args+=(--model-id "${CHANDRA_MODEL_ID:-datalab-to/chandra-ocr-2}"
+                        --chandra-concurrency "${CHANDRA_ENDPOINT_CONCURRENCY:-1}") ;;
             granite)
                 client_python=/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-qwen3-vl/bin/python
-                args+=(--model-id "${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}") ;;
+                args+=(--model-id "${GRANITE_MODEL_ID:-ibm-granite/granite-vision-4.1-4b}"
+                        --granite-concurrency "${GRANITE_ENDPOINT_CONCURRENCY:-1}") ;;
             *) echo 'MODEL_KIND must be chandra or granite' >&2; exit 2 ;;
         esac
         export NO_PROXY='*' no_proxy='*'

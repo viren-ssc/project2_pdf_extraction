@@ -43,6 +43,7 @@ from work_units import (
 )
 
 FINAL = Path(__file__).resolve().parent
+MAX_ENDPOINT_CONCURRENCY = 32
 MODEL_KINDS = {"chandra": "chandra_tasks.jsonl", "granite": "picture_tasks.jsonl"}
 DOCLING_PYTHON = os.environ.get(
     "S1_DOCLING_PYTHON", "/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-docling/bin/python"
@@ -431,16 +432,10 @@ def _run_granite_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
 
 
 @controlled_stage
-def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurrency: int = 1,
-               retry_failed: bool = False) -> dict[str, int]:
-    """Process all unresolved tasks of one model kind; one results line per task.
+def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
+                 retry_failed: bool = False):
+    """Prepare advisory candidates; document claims still authorize execution."""
 
-    ``retry_failed`` also re-runs tasks whose final result was not a success
-    (e.g. after an infrastructure fault such as a wrong endpoint).
-    """
-
-    if kind not in MODEL_KINDS or concurrency < 1:
-        raise ValueError("Expected a supported model kind and positive concurrency")
     runner = _run_chandra_task if kind == "chandra" else _run_granite_task
     from control_state import HistoricalUnitState
     logical = HistoricalUnitState(unit.root, unit.unit_id)
@@ -448,10 +443,6 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
         if logical.compact:
             return {'processed':0,'failed':0,'transient':0}
         known = _model_results(unit,kind)
-        if all(known.get(task['key'],{}).get('final') is True and
-               (not retry_failed or known[task['key']].get('status')=='success')
-               for task in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl')):
-            return {'processed':0,'failed':0,'transient':0}
         done = _model_results(unit, kind)
         documents = {d['document_id']:d for d in unit.documents()}
 
@@ -496,7 +487,8 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
             counts["failed"] += outcome.get("status") != "success"
             counts["transient"] += not final
 
-    def process_document(pair):
+    @controlled_stage
+    def process_document(unit, pair):
         doc, batch = pair
         # Completed/released documents never resurrect from historical tasks.
         with HistoricalUnitState(unit.root, unit.unit_id).read() as current_unit:
@@ -532,54 +524,127 @@ def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurre
             raise
         except LeaseHeld:
             return False
-    # Refill while this pass has in-flight model requests. Newly CPU-ready
-    # siblings must not wait for one slow request's original task snapshot.
     seen = set()
+
+    def candidates():
+        # Advisory skip avoids repeatedly contending for the first owned
+        # PDF. Liveness queries stay outside global admission ownership;
+        # claim() still arbitrates every race and is final authority.
+        from work_units import owner_is_alive
+        active = json.loads((unit.root/'admission.json').read_text())['active']
+        owners = {}
+        busy = set()
+        for doc, state in active.items():
+            holder = state.get('claim')
+            if state['unit_id'] != unit.unit_id or not holder:
+                continue
+            owner = holder['owner']
+            if owner not in owners:
+                owners[owner] = owner_is_alive(owner)
+            if owners[owner]:
+                busy.add(doc)
+        with HistoricalUnitState(unit.root, unit.unit_id).read() as current_unit:
+            if current_unit.compact:
+                return {}
+            latest = _model_results(unit, kind)
+            groups = {}
+            for item in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl'):
+                if item['doc'] not in busy and item['key'] not in seen and unresolved(item['key'], latest):
+                    groups.setdefault(item['doc'],[]).append(item)
+        return groups
+
+    return counts, candidates, process_document, seen
+
+
+def run_model_pool(units, kind: str, endpoint: str, model_id: str, concurrency: int = 1,
+                   retry_failed: bool = False, *, on_result=None):
+    """Bounded endpoint pool across a fixed or refreshed materialized window.
+
+    A callable selector refreshes eligible physical units while requests run.
+    Its result callback streams retired-unit counts, so advisory state stays
+    bounded by the current window plus at most N draining document Futures.
+    Claims and fresh durable-final checks remain the execution authority.
+    """
+    if kind not in MODEL_KINDS or not 1 <= concurrency <= MAX_ENDPOINT_CONCURRENCY:
+        raise ValueError(f'Expected a supported model kind and concurrency 1..{MAX_ENDPOINT_CONCURRENCY}')
+    dynamic = callable(units)
+    if dynamic and on_result is None:
+        raise ValueError('A refreshed model window requires a result callback')
+    fixed = None if dynamic else tuple(units)
+    select = units if dynamic else lambda: fixed
+    stages = {}
+    results = {}
     running = {}
-    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+    halt = False
+
+    def fault(result):
+        return (result.get('state') == 'resource_paused' and
+                result.get('reason') not in ('inflight_high_water', 'active_work_budget'))
+
+    def refresh():
+        nonlocal halt
+        window = {(unit.root, unit.unit_id): unit for unit in select()}
+        owned = {key for key, _, _ in running.values()}
+        for key in list(results):
+            if key not in window and key not in owned:
+                unit, counts = results.pop(key)
+                stages.pop(key, None)
+                on_result(unit, counts)
+        for key, unit in window.items():
+            if key in results or halt:
+                continue
+            stage = _model_stage(unit, kind, endpoint, model_id, retry_failed)
+            if isinstance(stage, dict):
+                results[key] = unit, stage
+                halt |= fault(stage)
+            else:
+                counts, candidates, process_document, seen = stage
+                stages[key] = dict(unit=unit, counts=counts, candidates=candidates,
+                                   process=process_document, seen=seen, stopped=False)
+                results[key] = unit, counts
+
+    with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='model-endpoint') as executor:
         while True:
-            # Advisory skip avoids repeatedly contending for the first owned
-            # PDF. Liveness queries stay outside global admission ownership;
-            # claim() still arbitrates every race and is final authority.
-            from work_units import owner_is_alive
-            active = json.loads((unit.root/'admission.json').read_text())['active']
-            owners = {}
-            busy = set()
-            for doc, state in active.items():
-                holder = state.get('claim')
-                if state['unit_id'] != unit.unit_id or not holder:
-                    continue
-                owner = holder['owner']
-                if owner not in owners:
-                    owners[owner] = owner_is_alive(owner)
-                if owners[owner]:
-                    busy.add(doc)
-            with HistoricalUnitState(unit.root, unit.unit_id).read() as current_unit:
-                if current_unit.compact:
+            if not halt and len(running) < concurrency:
+                refresh()
+            for key, stage in stages.items():
+                if halt or len(running) >= concurrency:
                     break
-                latest = _model_results(unit, kind)
-                groups = {}
-                for item in read_jsonl(unit.folder/'models'/f'{kind}.tasks.jsonl'):
-                    if item['doc'] not in busy and item['key'] not in seen and unresolved(item['key'], latest):
-                        groups.setdefault(item['doc'],[]).append(item)
-            for doc,batch in groups.items():
-                if doc not in running.values() and len(running)<concurrency:
-                    seen.update(item['key'] for item in batch)
-                    future=executor.submit(process_document,(doc,batch))
-                    running[future]=doc
-                    future.batch_keys={item['key'] for item in batch}
+                if stage['stopped']:
+                    continue
+                for doc, batch in stage['candidates']().items():
+                    if len(running) >= concurrency:
+                        break
+                    if any(active == key and active_doc == doc
+                           for active, _, active_doc in running.values()):
+                        continue
+                    keys = {item['key'] for item in batch}
+                    stage['seen'].update(keys)
+                    future = executor.submit(stage['process'], stage['unit'], (doc, batch))
+                    running[future] = key, keys, doc
             if not running:
                 break
-            finished,_=wait(running,timeout=.1,return_when=FIRST_COMPLETED)
+            finished, _ = wait(running, timeout=.1, return_when=FIRST_COMPLETED)
             for future in finished:
-                processed=future.result()
-                del running[future]
-                if not processed and running:
-                    # CPU may still hold its claim between durable task append
-                    # and final result/journal writes. Retry while other model
-                    # requests run; never keep a job alive solely for busy PDFs.
-                    seen.difference_update(future.batch_keys)
-    return counts
+                key, keys, _ = running.pop(future)
+                stage = stages[key]
+                processed = future.result()
+                if isinstance(processed, dict):
+                    stage['counts'].update(processed)
+                    stage['stopped'] = True
+                    halt |= fault(processed)
+                elif not processed and running:
+                    stage['seen'].difference_update(keys)
+    if on_result is not None:
+        for unit, counts in results.values():
+            on_result(unit, counts)
+    return list(results.values())
+
+
+def run_models(unit: WorkUnit, kind: str, endpoint: str, model_id: str, concurrency: int = 1,
+               retry_failed: bool = False) -> dict[str, int]:
+    """Single-unit API using the same endpoint pool and durable authorities."""
+    return run_model_pool([unit], kind, endpoint, model_id, concurrency, retry_failed)[0][1]
 
 
 # ---------------------------------------------------------------------------

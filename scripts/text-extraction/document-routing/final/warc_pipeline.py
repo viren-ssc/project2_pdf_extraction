@@ -140,24 +140,22 @@ def verify_endpoint_model(endpoint: str, model_id: str) -> None:
 
 
 def command_models(args: argparse.Namespace) -> None:
-    from unit_runner import run_models
+    from unit_runner import run_model_pool
 
     root = checked_root(args.root)
     endpoint = endpoint_from(args.endpoint)
     verify_endpoint_model(endpoint, args.model_id)
     exit_code = 0
-    for unit in selected_units(root, args.unit):
-        if unit.is_committed() or not (unit.folder / "models" / f"{args.kind}.tasks.jsonl").exists():
-            continue
-        try:
-            result = run_models(unit, args.kind, endpoint, args.model_id, args.concurrency, args.retry_failed)
-        except LeaseHeld as error:
-            print(json.dumps({"unit": unit.unit_id, "kind": args.kind, "skipped": str(error)}))
-            continue
-        print(json.dumps({"unit": unit.unit_id, "kind": args.kind, **result}))
+    def units():
+        return [unit for unit in selected_units(root, args.unit)
+                if not unit.is_committed() and
+                (unit.folder / "models" / f"{args.kind}.tasks.jsonl").exists()]
+    def report(unit, result):
+        nonlocal exit_code
+        print(json.dumps({"unit": unit.unit_id, "kind": args.kind, **result}), flush=True)
         exit_code = max(exit_code, stage_exit(result))
-        if exit_code == 4:
-            break
+    run_model_pool(units, args.kind, endpoint, args.model_id,
+                   args.concurrency, args.retry_failed, on_result=report)
     return exit_code
 
 
@@ -460,7 +458,7 @@ def build_parser() -> argparse.ArgumentParser:
     models.add_argument("--endpoint", required=True, help="host:port, URL, or endpoint.ready file")
     models.add_argument("--model-id", required=True)
     models.add_argument("--concurrency", type=int, default=1,
-                        help="Concurrent PDFs per endpoint (use 1 for a distributed endpoint pool)")
+                        help="Maximum simultaneous PDF request chains at this endpoint (1..32; default 1)")
     models.add_argument("--retry-failed", action="store_true",
                         help="Also re-run tasks whose final result was a failure")
     commit = sub.add_parser("commit", help="Assemble and durably commit ready documents")

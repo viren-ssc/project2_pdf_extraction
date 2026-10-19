@@ -24,7 +24,9 @@ supported bounded allocation wrapper. Required environment:
   eligible for this allocation. Resource caps remain authoritative.
 - Models: `MODEL_KIND`, existing `SERVICE_ROOT`, and `MODEL_REPLICA` or array
   task index. For six Chandra endpoints use a bounded 0-5 client array; for two
-  Granite endpoints use 0-1. Each endpoint claims one PDF at a time. Servers and
+  Granite endpoints use 0-1. Set `CHANDRA_ENDPOINT_CONCURRENCY` and
+  `GRANITE_ENDPOINT_CONCURRENCY` independently (integer 1..32, default 1).
+  Each slot holds one document claim and runs its requests/retries serially. Servers and
   clients keep independent allocations/lifetimes.
 
 Direct equivalents, in the appropriate existing Python environment:
@@ -64,8 +66,18 @@ owner, model kind and claim timestamp. Task-result journals record endpoint,
 owner, start/end, attempt, runtime and wait since task creation (unknown for
 legacy tasks). These are operational journal fields, not dataset schema changes.
 Do not describe GPU server load time or a PDF owned by another client as a
-runnable independent backlog. Explicit concurrency >1 remains available for
-single-endpoint deployments; distributed refill deliberately uses 1.
+runnable independent backlog. The endpoint pool refreshes the selected materialized window while requests
+run, so a slow PDF does not block free slots from using later units, including
+units materialized after the pass began. Retired-unit counts stream to stdout;
+advisory state remains bounded by the current window and draining requests. At most the configured
+number of document Futures exist; completions are handled as they finish.
+Direct refill uses `--chandra-concurrency` / `--granite-concurrency`; direct
+`warc_pipeline.py models` uses `--concurrency`. Use one client lane per endpoint
+to make this its endpoint cap; independent lanes must not target the same ready
+file. No cross-process endpoint semaphore or new task authority is added.
+Defaults remain 1 until controlled per-model GPU benchmarks justify a change.
+Normal return drains the pool; interrupted allocations use existing dead-owner
+claim recovery and durable final checks.
 
 No lane submits successor jobs. Resubmit a bounded allocation set when its time
 budget ends. Future commissioning automation may submit a finite reviewed set,

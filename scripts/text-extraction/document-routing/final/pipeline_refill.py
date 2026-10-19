@@ -98,7 +98,8 @@ def commands(args, view):
         return [prefix+['cpu',*selected,'--workers',str(args.workers),'--capacity-wait','0']] if view['cpu'] else []
     if args.role=='models':
         return [prefix+['models',*selected,'--kind',args.kind,'--endpoint',args.endpoint,
-                        '--model-id',args.model_id,'--concurrency','1']] if view['models'][args.kind]['runnable_documents'] else []
+                        '--model-id',args.model_id,'--concurrency',str(args.chandra_concurrency if args.kind=='chandra'
+                            else args.granite_concurrency)]] if view['models'][args.kind]['runnable_documents'] else []
     # Existing commit/publish/compact transactions remain the only authority.
     # Flush terminal units so a small staged tail cannot block rolling admission.
     return [prefix+['commit',*selected],prefix+['publish','--flush'],prefix+['compact']]
@@ -136,6 +137,8 @@ def run(args, *, snapshot=work_view, execute=invoke, sleep=time.sleep, clock=tim
         raise ValueError('Budget must exceed stop margin; interval/max passes must be positive')
     if args.role=='models' and not all((args.kind,args.endpoint,args.model_id)):
         raise ValueError('A model lane requires kind, endpoint and model ID')
+    if not all(1 <= cap <= 32 for cap in (args.chandra_concurrency,args.granite_concurrency)):
+        raise ValueError('Endpoint concurrency must be in 1..32')
     from control_state import checked_run
     args.root=checked_run(args.root)
     stop=stop or threading.Event()
@@ -201,6 +204,10 @@ def parser():
     p.add_argument('--kind',choices=('chandra','granite'))
     p.add_argument('--endpoint')
     p.add_argument('--model-id')
+    p.add_argument('--chandra-concurrency',type=int,default=1,
+                   help='Maximum in-flight Chandra PDF request chains per endpoint (1..32)')
+    p.add_argument('--granite-concurrency',type=int,default=1,
+                   help='Maximum in-flight Granite PDF request chains per endpoint (1..32)')
     return p
 
 
