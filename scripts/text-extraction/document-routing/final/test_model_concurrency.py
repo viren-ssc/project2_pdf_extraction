@@ -18,7 +18,7 @@ from chandra_worker import post_json
 from pipeline_refill import commands, parser
 from resource_admission import Admission
 from unit_runner import run_model_pool, run_models
-from work_units import WorkUnit, append_jsonl, read_jsonl, write_atomic
+from work_units import WorkUnit, append_jsonl, owner_is_alive, read_jsonl, write_atomic
 
 
 class EndpointPoolTests(unittest.TestCase):
@@ -260,12 +260,13 @@ class EndpointPoolTests(unittest.TestCase):
     def test_killed_pool_recovers_durable_returned_and_outstanding_work(self):
         unit = self.unit(0, 'chandra', ['durable','returned','inflight'])
         code = '''
-import sys,time
+import sys,time,threading
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
 import unit_runner
 from work_units import WorkUnit
 root=Path(sys.argv[2]); original=unit_runner.append_jsonl
+original_transition=unit_runner.Admission.transition
 def infer(item,*_):
  doc=item['doc']
  if doc=='returned':
@@ -279,6 +280,12 @@ def persist(path,entries,**kwargs):
   (root/'returned').touch();time.sleep(60)
  original(path,entries,**kwargs)
  if doc=='durable':(root/'durable').touch()
+def transition(self,unit,doc,phase):
+ original_transition(self,unit,doc,phase)
+ if doc=='durable' and phase=='ready_to_commit':
+  # Crash after the durable final, before this document's claim is released.
+  (root/'durable_claim_held').touch();threading.Event().wait()
+unit_runner.Admission.transition=transition
 unit_runner._run_chandra_task=infer;unit_runner.append_jsonl=persist
 unit_runner.run_models(WorkUnit(root,'g0001-u00000'),'chandra','dead','fixture',3)
 '''
@@ -286,9 +293,10 @@ unit_runner.run_models(WorkUnit(root,'g0001-u00000'),'chandra','dead','fixture',
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             deadline = time.monotonic()+30
-            while not all((self.root/d).exists() for d in ('durable','returned','inflight')) and time.monotonic()<deadline:
+            markers = ('durable','durable_claim_held','returned','inflight')
+            while not all((self.root/d).exists() for d in markers) and time.monotonic()<deadline:
                 time.sleep(.02)
-            self.assertTrue(all((self.root/d).exists() for d in ('durable','returned','inflight')))
+            self.assertTrue(all((self.root/d).exists() for d in markers))
             child.kill(); child.communicate(timeout=5)
             recovered = []
             def infer(item,*_): recovered.append(item['doc']); return dict(status='success')
@@ -298,7 +306,24 @@ unit_runner.run_models(WorkUnit(root,'g0001-u00000'),'chandra','dead','fixture',
             self.assertEqual(set(recovered), {'returned','inflight'})
             rows = self.rows([unit], 'chandra')
             self.assertEqual(len(rows),3); self.assertEqual(len({r['key'] for r in rows}),3)
+            self.assertTrue(all(r['final'] and r['status']=='success' for r in rows))
+            controller = Admission(self.root)
+            active = controller.snapshot()['active']
+            self.assertEqual({doc for doc,item in active.items() if item.get('claim')}, {'durable'})
+            stale = active['durable']['claim']
+            self.assertEqual(stale['role'],'model_running')
+            self.assertFalse(owner_is_alive(stale['owner']))
+            self.assertEqual(active['durable']['state'],'ready_to_commit')
+            # Snapshot is observational; models skip this already-final task.
+            # Commit takes over its dead claim through the same claim authority.
+            document = next(d for d in unit.documents() if d['document_id']=='durable')
+            with controller.claim(unit,document,'committing'):
+                current = controller.snapshot()['active']['durable']
+                self.assertNotEqual(current['claim']['token'],stale['token'])
+                self.assertTrue(owner_is_alive(current['claim']['owner']))
+                self.assertEqual(current['admitted_at'],active['durable']['admitted_at'])
             self.assertFalse(any(v.get('claim') for v in Admission(self.root).snapshot()['active'].values()))
+            self.assertEqual(self.rows([unit], 'chandra'),rows)
         finally:
             if child.poll() is None: child.kill()
             child.communicate(timeout=5)
