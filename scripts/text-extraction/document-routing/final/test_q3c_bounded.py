@@ -26,6 +26,7 @@ from work_units import (
     previously_planned,
     pdf_status,
     write_json,
+    write_atomic,
     truncate_torn_line,
 )
 import test_s1_pipeline as fixtures
@@ -89,6 +90,18 @@ def publisher_command(root):
     from warc_pipeline import command_publish
 
     command_publish(argparse.Namespace(root=root, target_documents=25000, flush=True))
+
+
+def commit_cleanup_crash(root):
+    import resource_admission as admission
+    from unit_runner import run_commit
+
+    remove = admission._cleanup
+    def interrupted(path):
+        remove(path)
+        os._exit(17)  # Deleted scratch, before accounting settlement/release.
+    with patch.object(admission, '_cleanup', interrupted):
+        run_commit(WorkUnit(Path(root), 'g0001-u00000'))
 
 
 def hold_lock(root, ready, release):
@@ -410,6 +423,32 @@ class ManifestAndOwnershipTests(unittest.TestCase):
 
 
 class StreamingPublisherTests(unittest.TestCase):
+    def test_completed_document_recovers_interrupted_scratch_deletion(self):
+        from resource_admission import Admission
+        from unit_runner import run_commit
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            unit, ids = fixtures.CommitAndPublishTests().prepare(root, 1)
+            child = mp.Process(target=commit_cleanup_crash, args=(root,))
+            child.start()
+            child.join(20)
+            if child.is_alive():
+                child.terminate(); child.join(5)
+                self.fail('Commit cleanup did not reach the crash boundary')
+            self.assertEqual(child.exitcode, 17)
+            self.assertEqual(unit.states()[ids[0]]['state'], 'complete')
+            self.assertFalse((unit.scratch / ids[0]).exists())
+            self.assertIn('write_in_progress', Admission(root).read_state()['active'][ids[0]])
+            result = run_commit(unit)
+            self.assertEqual(result['committed'], 0)  # Reconcile, never duplicate.
+            self.assertTrue(unit.is_committed())
+            self.assertNotIn(ids[0], Admission(root).read_state()['active'])
+            segments = list((unit.folder / 'segments').glob('seg-*.json'))
+            self.assertEqual(len(segments), 1)
+            manifest = json.loads(segments[0].read_text())
+            output.verify_documents(unit.folder / 'segments' / manifest['documents_file'], ids)
+            output.verify_tar(unit.folder / 'segments' / manifest['tar_file'], manifest['asset_index'])
+
     def fixture(self, root, n=3):
         from unit_runner import run_commit
 
@@ -422,6 +461,82 @@ class StreamingPublisherTests(unittest.TestCase):
             [(unit.unit_id, unit.folder / "segments", s) for s in commit["segments"]],
             ids,
         )
+
+    def test_publication_tar_batches_keep_sqlite_allowances_independent(self):
+        import resource_admission as admission
+        from resource_accounting import operation
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            unit = WorkUnit(root, 'g0001-u00000')
+            write_atomic(unit.folder / 'plan.jsonl.gz', gzip.compress(
+                (json.dumps({'document_id': hash_of(0), 'sources': []}) + '\n').encode()))
+            admission.Admission(root).admit(unit)
+            source = unit.folder / 'segments/source.tar'
+            members = {}
+            for i in range(260):
+                data = str(i).encode() * 400
+                members['images/' + hashlib.sha256(data).hexdigest() + '.bin'] = data
+            index = output.write_tar(source, members)
+            provenance = source.with_suffix('.parquet')
+            output.write_parquet(provenance, [], output.PROVENANCE_SCHEMA)
+            descriptor = dict(tar_file=source.name, asset_index=index + [index[0]],
+                              documents_file=None, provenance_file=provenance.name)
+            target = root / 'dataset/assets/part-00000.tar.partial'
+            operations, writes, metadata = [], [], []
+            real_write = admission.ChargedFile.write
+            real_flush = PublicationAssetIndex.flush_assets
+            def transaction(controller, path, *args, **kwargs):
+                if path == target:
+                    operations.append(path)
+                return operation(controller, path, *args, **kwargs)
+            def write(handle, data):
+                if handle.path == target:
+                    writes.append(len(data))
+                return real_write(handle, data)
+            def flush(current):
+                if current._assets:
+                    self.assertIsNone(getattr(admission._local, 'root', None))
+                    metadata.append(True)
+                return real_flush(current)
+            with patch('resource_accounting.operation', transaction), patch.object(
+                    admission.ChargedFile, 'write', write), patch.object(
+                    PublicationAssetIndex, 'flush_assets', flush):
+                result = output.publish_shard(root / 'dataset', 'part-00000',
+                    [(unit.unit_id, source.parent, descriptor)])
+            self.assertEqual(len(operations), 2 + 3)  # open, three batches, EOF
+            self.assertGreater(len(writes), 500)
+            self.assertTrue(metadata)
+            self.assertEqual(result['assets'], 260)
+            final = target.with_suffix('')
+            self.assertEqual(final.read_bytes(), source.read_bytes())
+            published_index = list(output.parquet_rows(final.with_suffix('.index.parquet')))
+            self.assertEqual(published_index, sorted(index, key=lambda item: item['sha256']))
+            output.verify_tar(final, published_index)
+
+    def test_publication_tar_still_enforces_cumulative_artifact_limit(self):
+        from resource_admission import Admission, ResourcePaused
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            limit = 8 * 1024 * 1024
+            Admission(root).configure({'max_artifact_bytes': limit})
+            source = root / 'input/source.tar'
+            data = b'x' * limit
+            digest = hashlib.sha256(data).hexdigest()
+            index = output.write_tar(source, {'images/' + digest + '.bin': data})
+            provenance = source.with_suffix('.parquet')
+            output.write_parquet(provenance, [], output.PROVENANCE_SCHEMA)
+            descriptor = dict(tar_file=source.name, asset_index=index,
+                              documents_file=None, provenance_file=provenance.name)
+            with self.assertRaises(ResourcePaused) as caught:
+                output.publish_shard(root / 'dataset', 'part-00000',
+                    [('input', source.parent, descriptor)])
+            self.assertEqual(caught.exception.detail['reason'], 'oversized_artifact')
+            self.assertFalse((root / 'dataset/assets/part-00000.tar').exists())
+            partial = root / 'dataset/assets/part-00000.tar.partial'
+            self.assertLessEqual(partial.stat().st_size, limit)
+            self.assertFalse(load_publication_manifest(root / 'dataset/published.json')['shards'])
+            state = json.loads((root / 'admission.json').read_text())
+            self.assertNotIn('write_in_progress', state['accounting']['system'])
 
     def test_bounded_batches_reuse_suffix_and_canonical_parity(self):
         with tempfile.TemporaryDirectory() as folder:

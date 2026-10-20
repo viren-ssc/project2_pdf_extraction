@@ -180,6 +180,101 @@ with artifact(target,180000):
         self.assertEqual(len(synced), 1)
         self.assertEqual(target.stat().st_size, 1000)
 
+    def test_tar_stream_batches_callbacks_and_preserves_bytes_offsets_and_sha(self):
+        import io
+        import tarfile
+        import dataset_output as output
+        from resource_accounting import operation
+        from resource_admission import ChargedFile
+        for size in (65537, 524289):
+            with self.subTest(size=size):
+                data = b'x' * size
+                name = 'images/' + 'pax/' * 30 + hashlib.sha256(data).hexdigest() + '.bin'
+                target = self.unit.folder / f'segments/{size}.tar'
+                expected = io.BytesIO()
+                with tarfile.open(fileobj=expected, mode='w', format=tarfile.PAX_FORMAT) as archive:
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data); info.mtime = 0; info.mode = 0o600
+                    archive.addfile(info, io.BytesIO(data))
+                writes = []
+                real_write = ChargedFile.write
+                def write(handle, data):
+                    writes.append(len(data))
+                    return real_write(handle, data)
+                with patch('resource_accounting.operation', wraps=operation) as transactions, patch.object(
+                        ChargedFile, 'write', write):
+                    index = output.write_tar(target, {name: data})
+                self.assertGreater(len(writes), size // 16384)
+                self.assertEqual(transactions.call_count, 1)
+                self.assertEqual(target.read_bytes(), expected.getvalue())
+                output.verify_tar(target, index)
+                state = json.loads(self.admission.path.read_text())['units'][self.unit.unit_id]
+                self.assertNotIn('write_in_progress', state)
+                self.assertEqual(state['usage']['staging'], census([target.parent]))
+
+    def test_tar_cumulative_artifact_limit_includes_eof_padding(self):
+        from dataset_output import write_tar
+        self.admission.configure({'max_artifact_bytes': 20000})
+        target = self.unit.folder / 'segments/oversized.tar'
+        # The payload fits, but TAR record padding exceeds the cumulative cap.
+        with self.assertRaises(ResourcePaused) as caught:
+            write_tar(target, {'member': b'x' * 19000})
+        self.assertEqual(caught.exception.detail['reason'], 'oversized_artifact')
+        self.assertLessEqual(target.stat().st_size, 20000)
+        state = json.loads(self.admission.path.read_text())['units'][self.unit.unit_id]
+        self.assertNotIn('write_in_progress', state)
+        self.assertEqual(state['usage']['staging'], census([target.parent]))
+
+    def test_tar_capacity_refusal_precedes_creation_or_truncation(self):
+        from dataset_output import write_tar
+        target = self.unit.folder / 'segments/existing.tar'
+        write_tar(target, {})
+        before = target.read_bytes()
+        self.admission.configure({'max_staging_bytes': 1000000})
+        for path in (target, target.with_name('new.tar')):
+            with self.subTest(path=path), self.assertRaises(ResourcePaused) as caught:
+                write_tar(path, {})
+            self.assertEqual(caught.exception.detail['reason'], 'inflight_high_water')
+        self.assertEqual(target.read_bytes(), before)
+        self.assertFalse(target.with_name('new.tar').exists())
+
+    def test_tar_interruption_syncs_partial_stream_before_reconciliation(self):
+        from dataset_output import write_tar
+        from resource_admission import ChargedFile
+        target = self.unit.folder / 'segments/interrupted.tar'
+        real_write = ChargedFile.write
+        interrupted = []
+        def write(handle, data):
+            result = real_write(handle, data)
+            if not interrupted:
+                interrupted.append(True)
+                raise SystemExit('interrupted encoder')
+            return result
+        with patch.object(ChargedFile, 'write', write), self.assertRaises(SystemExit):
+            write_tar(target, {'member': b'x' * 65536})
+        state = json.loads(self.admission.path.read_text())['units'][self.unit.unit_id]
+        self.assertNotIn('write_in_progress', state)
+        self.assertEqual(state['usage']['staging'], census([target.parent]))
+
+    def test_tar_failed_fsync_retains_upper_until_recovery(self):
+        from dataset_output import write_tar
+        target = self.unit.folder / 'segments/unsynced.tar'
+        real_fsync = os.fsync
+        def sync(fd):
+            if os.readlink(f'/proc/self/fd/{fd}') == str(target):
+                raise OSError('simulated TAR fsync failure')
+            return real_fsync(fd)
+        with patch('os.fsync', side_effect=sync), self.assertRaises(ResourcePaused) as caught:
+            write_tar(target, {'member': b'x' * 65536})
+        self.assertEqual(caught.exception.detail['reason'], 'durability_incomplete')
+        state = json.loads(self.admission.path.read_text())['units'][self.unit.unit_id]
+        self.assertIn('write_in_progress', state)
+        self.assertGreaterEqual(state['usage']['staging']['logical_bytes'], 512 * 1024 * 1024)
+        write_bytes_secure(target.with_name('recovered'), b'ok')
+        state = json.loads(self.admission.path.read_text())['units'][self.unit.unit_id]
+        self.assertNotIn('write_in_progress', state)
+        self.assertEqual(state['usage']['staging'], census([target.parent]))
+
     def test_granite_three_file_temporary_rename_preserves_charge(self):
         from resource_admission import rename
         from work_units import write_atomic

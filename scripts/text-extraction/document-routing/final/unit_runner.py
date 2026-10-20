@@ -665,12 +665,16 @@ def _reconcile_segments(unit: WorkUnit, states: dict[str, dict[str, Any]]) -> se
     recorded: set[str] = set()
     controller = Admission(unit.root)
     plan = {d['document_id']:d for d in unit.documents()}
+    # A vanished scratch tree may still need its interrupted deletion settled.
+    unfinished = {doc for doc, item in controller.read_state()['active'].items()
+                  if item.get('write_in_progress')}
     for manifest_path in sorted((unit.folder/'segments').glob('seg-*.json')):
         manifest = json.loads(manifest_path.read_text())
         recorded.update(manifest.get('duplicate_ids',[]))
         for doc in manifest['document_ids']:
             # Published historical segments may no longer have data files.
-            if states.get(doc,{}).get('state')=='complete' and not (unit.scratch/doc).exists():
+            if (states.get(doc,{}).get('state')=='complete' and
+                    not (unit.scratch/doc).exists() and doc not in unfinished):
                 controller.release(unit,doc)
                 continue
             try:
