@@ -9,6 +9,8 @@ artifacts, but its output does not depend on any intermediate Markdown.
 from __future__ import annotations
 
 import copy
+from collections import Counter
+from difflib import SequenceMatcher
 import re
 from html.parser import HTMLParser
 from pathlib import Path
@@ -39,7 +41,68 @@ from common import (
 from vision import (granite_result_is_compatible, validated_granite_output_folder,
                     validate_chart_csv, validate_photo_description)
 from content_coverage import build_coverage, compact_model_evidence
-from ocr_routing import parse_tesseract_tsv
+from ocr_routing import (parse_tesseract_tsv, normalize_for_comparison,
+                         corrupt_text_layer_features, COMMON_ENGLISH, COMMON_FRENCH)
+
+
+def chandra_fallback_page_scoped(
+    elements: list[dict[str, Any]], indexed: dict[str, dict[str, Any]], page_number: int,
+) -> bool:
+    """A merged paragraph spanning other pages is not strong page evidence."""
+    prose = [e for e in elements if e["kind"] in PROSE_KINDS and not e.get("furniture")]
+    return bool(prose) and all(
+        {p.get("page_no") for p in indexed.get(
+            (e.get("provenance") or {}).get("self_ref"), {}
+        ).get("prov", [])} == {page_number}
+        for e in prose
+    )
+
+
+def chandra_completeness(
+    fallback: str, candidate: str, *, fallback_page_scoped: bool = True,
+) -> dict[str, Any]:
+    """Reject only a well aligned short prefix of trustworthy continued prose.
+
+    This evaluates replacement quality, never model execution. Bounded token
+    alignment keeps pathological output from making assembly expensive.
+    """
+    original = normalize_for_comparison(fallback).split()
+    retry = normalize_for_comparison(candidate).split()
+    counts = Counter(original)
+    lexicality = sum(t in COMMON_ENGLISH or t in COMMON_FRENCH for t in original) / max(1, len(original))
+    diversity = len(counts) / max(1, len(original))
+    ngrams = Counter(tuple(original[i:i + 4]) for i in range(max(0, len(original) - 3)))
+    duplicate_fraction = sum(n - 1 for n in ngrams.values()) / max(1, len(original) - 3)
+    strong = (fallback_page_scoped and len(original) >= 200 and lexicality >= 0.15 and diversity >= 0.18
+              and duplicate_fraction <= 0.35
+              and not corrupt_text_layer_features(fallback)["corrupt"])
+    ratio = len(retry) / max(1, len(original))
+    evidence = {
+        "fallback_words": len(original), "chandra_words": len(retry),
+        "fallback_page_scoped": fallback_page_scoped, "fallback_strong": strong, "fallback_lexicality": round(lexicality, 6),
+        "fallback_diversity": round(diversity, 6),
+        "fallback_duplicate_4gram_fraction": round(duplicate_fraction, 6),
+        "length_ratio": round(ratio, 6), "prefix_match": None,
+        "tail_words": None, "truncated": False,
+    }
+    if not strong or not 40 <= len(retry) <= 4000 or ratio > 0.65:
+        return evidence
+    prefix = original[:min(len(original), int(len(retry) * 1.35) + 30)]
+    blocks = [b for b in SequenceMatcher(None, retry, prefix, autojunk=False).get_matching_blocks() if b.size]
+    if not blocks:
+        evidence["prefix_match"] = 0.0
+        return evidence
+    match = sum(b.size for b in blocks) / len(retry)
+    end = blocks[-1].b + blocks[-1].size
+    tail = original[end:]
+    tail_lexicality = sum(t in COMMON_ENGLISH or t in COMMON_FRENCH for t in tail) / max(1, len(tail))
+    evidence.update(prefix_match=round(match, 6), tail_words=len(tail),
+                    prefix_start=blocks[0].b, tail_lexicality=round(tail_lexicality, 6))
+    evidence["truncated"] = (match >= 0.90 and blocks[0].b <= 30
+                             and blocks[-1].a + blocks[-1].size >= len(retry) * 0.90
+                             and len(tail) >= 120 and tail_lexicality >= 0.15
+                             and len(set(tail)) >= 40)
+    return evidence
 
 
 SCHEMA_VERSION = "canonical-document-2.1"
@@ -843,6 +906,7 @@ def assemble_document(
                 visual_ids[reference] = visual["visual_id"]
 
     docling_by_page = docling_elements(inputs, table_ids, visual_ids)
+    docling_index = docling_document_index(docling)
     canonical_forms = build_canonical_forms(
         inputs["structured_forms"].get("forms", []), inputs["native_widgets"]
     )
@@ -858,6 +922,9 @@ def assemble_document(
         record: dict[str, Any] = {
             "page_number": page_number,
             "page_class": page.get("page_class"),
+            "has_formula": bool((page.get("formula_evidence") or {}).get("is_formula_page") or page.get("formula_regions")),
+            "formula_evidence": copy.deepcopy(page.get("formula_evidence") or {}),
+            "formula_regions": copy.deepcopy(page.get("formula_regions") or []),
             "extraction_text_source": extraction_source,
             "is_scanned_candidate": bool(page.get("is_scanned_candidate")),
             "language": copy.deepcopy(page.get("detected_language")),
@@ -907,7 +974,7 @@ def assemble_document(
                     if str(block.get("label") or "").casefold() in FORMULA_LABELS
                 ]
                 if equation_blocks:
-                    record["page_class"] = "formula_page"
+                    record["has_formula"] = True
                     record["formula_upgrade"] = "chandra_equation_block"
                 chandra_elements, reconciliation, chandra_visuals, descriptions = chandra_page_elements(
                     blocks,
@@ -940,6 +1007,27 @@ def assemble_document(
                         "retry_quality_score": retry_score,
                         "improved": use_chandra,
                     }
+                if accepted and not best_effort:
+                    fallback_text = "\n\n".join(
+                        serialize_prose(e) for e in docling_page
+                        if e["kind"] in PROSE_KINDS and not e.get("furniture")
+                    )
+                    candidate_text = "\n\n".join(
+                        serialize_prose(e) for e in chandra_elements
+                        if e["kind"] in PROSE_KINDS and not e.get("furniture")
+                    )
+                    completeness = chandra_completeness(
+                        fallback_text, candidate_text,
+                        fallback_page_scoped=chandra_fallback_page_scoped(
+                            docling_page, docling_index, page_number),
+                    )
+                    chandra["completeness"] = completeness
+                    if completeness["truncated"]:
+                        use_chandra = False
+                        chandra["accepted"] = False
+                        chandra["replacement_quality"] = "truncated"
+                        chandra["selection_warning"] = "chandra_truncated_strong_fallback_retained"
+                chandra["selected"] = use_chandra
                 if use_chandra:
                     final_source, elements = "chandra", chandra_elements
                     visuals.update(chandra_visuals)
@@ -954,9 +1042,9 @@ def assemble_document(
             requirements.append({
                 "requirement": "chandra_page_result",
                 "page_number": page_number,
-                "satisfied": accepted,
+                "satisfied": accepted and bool(chandra.get("selected")),
                 "status": chandra["result_status"],
-                "detail": chandra.get("error") or chandra.get("output_quality"),
+                "detail": chandra.get("selection_warning") or chandra.get("error") or chandra.get("output_quality"),
             })
         elif extraction_source in {"native", "tesseract"}:
             if extraction_source == "native":

@@ -108,9 +108,16 @@ class PipelineIoTests(unittest.TestCase):
                               "policy_version", "policy_deployment_status", "manual_force", "is_scan_candidate"):
                     self.assertIn(field, decision)
                 self.assertTrue(all("csv_file" not in t for t in page["tables"]))
-            self.assertEqual(manifest["chandra_task_count"], 1)
+            self.assertEqual(manifest["chandra_task_count"], 0)
+            formula_page = manifest["pages"][0]
+            self.assertTrue(formula_page["formula_evidence"]["is_formula_page"])
+            self.assertTrue(formula_page["formula_evidence"]["regions"])
+            self.assertEqual(formula_page["selected_text_source"], "native")
             self.assertEqual(len((run / "picture_tasks.jsonl").read_text().splitlines()), 1)
             before = assemble_document(run)
+            self.assertTrue(before["pages"][0]["has_formula"])
+            self.assertEqual(before["pages"][0]["formula_evidence"], formula_page["formula_evidence"])
+            self.assertEqual(before["pages"][0]["final_text_source"], "native")
             # Historical, non-authoritative sidecars cannot change assembly.
             (run / "routing_decisions.jsonl").write_text("not authoritative")
             (run / "tables").mkdir();(run / "tables/old.csv").write_text("incorrect table")

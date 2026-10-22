@@ -395,7 +395,7 @@ class OcrRoutingTests(unittest.TestCase):
             result["granite_suppression_reasons"],
         )
 
-    def test_formula_precedence_and_common_symbol_guard(self) -> None:
+    def test_formula_metadata_and_neutral_digital_routing(self) -> None:
         no_formula = ROUTING.math_span_evidence([
             {"text": "Total = 5", "font": "Arial", "bbox": [0, 0, 1, 1]}
         ])
@@ -422,8 +422,43 @@ class OcrRoutingTests(unittest.TestCase):
             page_class=page_class,
             has_formula=True,
         )
-        self.assertEqual(page_class, "formula_page")
-        self.assertTrue(decision["submit"])
+        self.assertEqual(page_class, "digital_text")
+        self.assertFalse(decision["submit"])
+        self.assertEqual(decision["selected_text_source"], "native")
+
+    def test_formula_scan_quality_and_complexity_remain_authoritative(self):
+        quality = dict(execution_succeeded=True, text="The Government of Canada report is clear today",
+                       word_count=8, mean_confidence=95, median_confidence=95,
+                       low_confidence_fraction=0, empty_line_rate=0,
+                       recognized_text_coverage=0.02, lexicality=0.5,
+                       repeated_token_fraction=0, suspicious_output=False)
+        for bad, complex_page in ((False, False), (True, False), (False, True)):
+            with self.subTest(bad=bad, complexity=complex_page):
+                q = {**quality, "suspicious_output": bad}
+                features = ROUTING.compute_quality_features(q["text"], tesseract_quality=q,
+                    docling_uses_tesseract=True, table_coverage=0.25 if complex_page else 0,
+                    picture_coverage=0.4 if complex_page else 0)
+                page_class, _ = ROUTING.classify_page(native_text="", is_scan_candidate=True,
+                    is_blank=False, is_photograph_only=False, has_formula=True, is_flattened_form=False)
+                self.assertEqual(page_class, "printed_scan")
+                decision = ROUTING.route_page(features, mode="enabled", page_class=page_class,
+                                              is_scan_candidate=True, has_formula=True)
+                self.assertEqual(decision["submit"], bad or complex_page)
+                self.assertNotIn("formula_page_always_chandra", decision["reasons"])
+                if complex_page:
+                    self.assertIn("COMPLEX_SCAN", decision["reasons"])
+                elif bad:
+                    self.assertIn("tesseract_suspicious_output", decision["reasons"])
+                else:
+                    self.assertEqual(decision["selected_text_source"], "tesseract")
+
+    def test_survey_formula_false_positive_cannot_escalate(self):
+        text = "ORG block = 2\nORG_END\nORG_C1B\nORG_Q1"
+        for legacy_class in (None, "formula_page"):
+            decision = ROUTING.route_page(ROUTING.compute_quality_features(text, text),
+                mode="enabled", has_formula=True, page_class=legacy_class)
+            self.assertFalse(decision["submit"])
+            self.assertEqual(decision["selected_text_source"], "native")
 
     def test_raster_dominated_native_layer_is_probed(self) -> None:
         page_class, reasons = ROUTING.classify_page(

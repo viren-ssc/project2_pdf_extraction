@@ -392,14 +392,12 @@ def classify_page(
     manual_handwriting: bool = False,
     raster_coverage: float = 0.0,
 ) -> tuple[str, list[str]]:
-    """Assign exactly one primary page class using strict precedence."""
+    """Classify text routing independently of formula content attributes."""
 
     if is_blank or is_photograph_only:
         return "blank_or_photograph_only", [
             "blank_page_exclusion" if is_blank else "photograph_only_exclusion"
         ]
-    if has_formula:
-        return "formula_page", ["formula_evidence"]
     if manual_handwriting or is_flattened_form:
         return "handwriting_or_flattened_form", [
             "manual_handwriting" if manual_handwriting else "scanned_or_flattened_form"
@@ -697,9 +695,11 @@ def route_page(
 
     if mode not in ROUTING_MODES:
         raise ValueError(f"Unsupported Chandra routing mode: {mode}")
+    # Formula is a content attribute, including for legacy class callers.
+    if page_class == "formula_page":
+        page_class = None
     selected_class = page_class or (
         "blank_or_photograph_only" if is_blank or is_photograph_only
-        else "formula_page" if has_formula
         else "handwriting_or_flattened_form" if manual_handwriting or is_flattened_form
         else "printed_scan" if is_scan_candidate
         else "digital_text"
@@ -728,11 +728,6 @@ def route_page(
         selected_source = "chandra"
         priority = "manual"
         reasons.extend(["manual_override", "MANUAL_CHANDRA_OVERRIDE"])
-    elif selected_class == "formula_page":
-        policy_selected = True
-        selected_source = "chandra"
-        priority = "formula_or_specialized"
-        reasons.extend(["formula_page_always_chandra", "FORMULA_PAGE"])
     elif selected_class == "handwriting_or_flattened_form":
         policy_selected = True
         selected_source = "chandra"
