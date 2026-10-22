@@ -947,11 +947,6 @@ def process_granite_endpoint_task(
                     destination / "chart_data.csv", chart_data + "\n"
                 )
             )
-            write_output(
-                lambda: write_text_secure(
-                    destination / "chart_data.txt", chart_data + "\n"
-                )
-            )
         summary = request(summary_prompt)
         retain_raw_summary(summary)
         summary_name = "chart_summary.txt"

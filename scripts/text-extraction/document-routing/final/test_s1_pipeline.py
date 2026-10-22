@@ -400,6 +400,74 @@ class CommitAndPublishTests(unittest.TestCase):
             second = pq.read_table(root / "dataset" / "documents" / "part-00001.parquet").column("document_id")
             self.assertEqual(sorted(first.to_pylist() + second.to_pylist()), sorted(ids))
 
+    def test_compact_model_outputs_restart_with_one_authoritative_final(self):
+        import subprocess
+        from unittest.mock import patch
+        import unit_runner as runner
+        import chandra_worker
+        from common import write_json, write_text_secure
+        from content_coverage import compact_model_evidence
+        from resource_admission import Admission
+        for kind in ("chandra", "granite"):
+            for boundary in ("before_payload", "after_payload"):
+                with self.subTest(kind=kind, boundary=boundary), workspace() as root:
+                    unit, ids = self.prepare(root, 1);doc = ids[0]
+                    folder = unit.scratch / doc
+                    output = folder / ("chandra/page_001" if kind == "chandra" else "charts/chart")
+                    result = {"status": "success", "raw_html": "<p>Recovered OCR</p>", "parsed_markdown": "Recovered OCR",
+                              "layout_blocks": [], "equations": [], "best_effort": False}
+                    task = {"source_run_folder": str(folder), "output_folder": str(output)}
+                    key = f"{doc}:{kind}:1:0"
+                    UNITS.append_jsonl(unit.folder / f"models/{kind}.tasks.jsonl", [{"key":key,"doc":doc,"task":task}])
+                    code = """
+import os,json
+from pathlib import Path
+import unit_runner as r
+from work_units import WorkUnit
+from common import write_json,write_text_secure
+import chandra_worker
+unit=WorkUnit(Path(sys.argv[2]),'g0001-u00000');kind=sys.argv[3];boundary=sys.argv[4]
+result=json.loads(sys.argv[5])
+original=getattr(r,'_run_'+kind+'_task')
+chandra_worker.process_task=lambda *a,**k:result
+import vision
+vision.validate_granite_task=lambda task,*a:task
+def granite(task,*args,**kwargs):
+ output=Path(task['output_folder'])
+ write_text_secure(output/'chart_data.csv','Year,Total\\n2025,10')
+ return result
+vision.process_granite_endpoint_task=granite
+def run(item,*args):
+ if boundary=='before_payload':os._exit(73)
+ original(item,*args)
+ os._exit(73)
+setattr(r,'_run_'+kind+'_task',run)
+r.run_models(unit,kind,'http://fixture','model')
+"""
+                    proc = subprocess.run([sys.executable, "-B", "-c", "import sys;sys.path.insert(0,sys.argv[1]);"+code,
+                        str(FINAL), str(root), kind, boundary, json.dumps(result)], capture_output=True, text=True, timeout=20)
+                    self.assertEqual(proc.returncode, 73, proc.stderr)
+                    self.assertEqual(list(UNITS.read_jsonl(unit.folder / f"models/{kind}.results.jsonl")), [])
+                    def finish(item, *args):
+                        if kind == "chandra":
+                            chandra_worker.write_result(item["task"], result)
+                            self.assertEqual(json.loads((output / "result.json").read_text()), result)
+                            self.assertEqual({p.name for p in output.iterdir()}, {"result.json", "page.md"})
+                        else:
+                            write_text_secure(output / "chart_data.csv", "Year,Total\n2025,10")
+                            write_json(output / "granite_metadata.json", result)
+                            self.assertFalse((output / "chart_data.txt").exists())
+                        return {"status": "success", "evidence": compact_model_evidence(result, kind)}
+                    with patch.object(runner, "_run_"+kind+"_task", side_effect=finish) as model:
+                        runner.run_models(unit, kind, "http://fixture", "model")
+                        runner.run_models(unit, kind, "http://fixture", "model")
+                        self.assertEqual(model.call_count, 1)
+                    finals = list(UNITS.read_jsonl(unit.folder / f"models/{kind}.results.jsonl"))
+                    self.assertEqual(len(finals), 1)
+                    self.assertTrue(finals[0]["final"])
+                    self.assertEqual(runner.run_commit(unit)["committed"], 1)
+                    self.assertEqual(runner.run_commit(unit)["committed"], 0)
+
     def test_crash_after_segment_before_journal_is_recovered_without_rewrite(self) -> None:
         import unit_runner as RUNNER
 

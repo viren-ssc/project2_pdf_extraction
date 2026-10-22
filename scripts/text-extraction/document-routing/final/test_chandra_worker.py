@@ -473,6 +473,36 @@ class ChandraWorkerTests(unittest.TestCase):
             self.assertTrue(result["attempts"][0]["retryable"])
 
 
+    def test_compact_result_persistence_preserves_all_attempt_outcomes(self):
+        import json
+        repeated = "\n".join(["Repeated pathological line"] * 8)
+        for replies, status, attempts, best in [
+            (["Useful OCR text"], "success", 1, False),
+            ([repeated, "Useful recovered text"], "success", 2, False),
+            ([repeated, repeated], "failed", 2, True),
+            ([None, None], "failed", 2, False),
+        ]:
+            with self.subTest(status=status, attempts=attempts, best=best), test_directory() as run:
+                task = self.make_task(run)
+                responses = iter(replies)
+                def sender(*args):
+                    text = next(responses)
+                    if text is None:
+                        raise urllib.error.URLError("offline transport fixture")
+                    return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+                with mock.patch.object(WORKER, "load_packaged_ocr_layout_prompt", return_value="prompt"), \
+                     mock.patch.object(WORKER, "prepare_image", return_value=(b"png", {"input_width":1,"input_height":1})), \
+                     mock.patch.dict(sys.modules, {"chandra.output": types.SimpleNamespace(parse_markdown=lambda value:value)}):
+                    result = WORKER.process_task(task, {run}, endpoint="http://fixture", model_id="chandra", sender=sender)
+                WORKER.write_result(task, result)
+                folder = Path(task["output_folder"])
+                self.assertEqual({p.name for p in folder.iterdir()}, {"result.json", "page.md"})
+                self.assertEqual(json.loads((folder / "result.json").read_text()), result)
+                self.assertEqual((folder / "page.md").read_text(), result["parsed_markdown"])
+                self.assertEqual(result["status"], status)
+                self.assertEqual(len(result["attempts"]), attempts)
+                self.assertEqual(result["best_effort"], best)
+
     def test_result_bundle_uses_one_durable_batch_and_preserves_all_bytes(self):
         import gzip, hashlib, json, tempfile
         from resource_admission import Admission, mkdir, _atomic
@@ -490,9 +520,7 @@ class ChandraWorkerTests(unittest.TestCase):
             result = dict(status='success', raw_html='<p>é ∑</p>', parsed_markdown='é ∑',
                           layout_blocks=[{'text':'é'}], equations=['∑'])
             expected = {'result.json':json.dumps(result,ensure_ascii=False,indent=2)+'\n',
-                        'raw.html':'<p>é ∑</p>', 'page.md':'é ∑',
-                        'layout_blocks.json':json.dumps([{'text':'é'}],ensure_ascii=False,indent=2)+'\n',
-                        'equations.json':json.dumps(['∑'],ensure_ascii=False,indent=2)+'\n'}
+                        'page.md':'é ∑'}
             for _ in range(2):
                 with mock.patch('resource_admission._atomic', wraps=_atomic) as atomic:
                     WORKER.write_result({'output_folder':str(folder)}, result)

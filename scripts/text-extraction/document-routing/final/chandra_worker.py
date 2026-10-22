@@ -538,7 +538,7 @@ def process_task(
                 final_text,
                 int(task["page_number"]),
                 model_id,
-                "raw.html",
+                "result.json",
             )
             attach_equation_bounding_boxes(
                 equations, layout_blocks, image_dimensions
@@ -709,10 +709,7 @@ def write_result(task: dict[str, Any], result: dict[str, Any]) -> None:
     output_folder = Path(task["output_folder"])
     outputs = {
         "result.json": json.dumps(result, ensure_ascii=False, indent=2) + "\n",
-        "raw.html": str(result.get("raw_html") or ""),
         "page.md": str(result.get("parsed_markdown") or ""),
-        "layout_blocks.json": json.dumps(result.get("layout_blocks") or [], ensure_ascii=False, indent=2) + "\n",
-        "equations.json": json.dumps(result.get("equations") or [], ensure_ascii=False, indent=2) + "\n",
     }
     prepared = PreparedWrites()
     for name, text in outputs.items():

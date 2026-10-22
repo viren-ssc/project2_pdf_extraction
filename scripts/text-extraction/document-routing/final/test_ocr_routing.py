@@ -523,6 +523,7 @@ class OcrRoutingTests(unittest.TestCase):
                 )
 
             self.assertEqual(metadata["status"], "success")
+            self.assertFalse((output / "chart_data.txt").exists())
             self.assertEqual(
                 metadata["response_language_retry_outcome"],
                 "language_corrected",
@@ -594,6 +595,7 @@ class OcrRoutingTests(unittest.TestCase):
                 )
 
             self.assertEqual(metadata["status"], "success")
+            self.assertFalse((output / "chart_data.txt").exists())
             self.assertEqual(metadata["output_quality"], "partial")
             self.assertEqual(
                 metadata["output_warnings"][0]["code"], "chart_csv_rejected"
@@ -601,6 +603,7 @@ class OcrRoutingTests(unittest.TestCase):
             self.assertTrue((output / "chart_summary.txt").is_file())
             self.assertTrue((output / "raw_chart_data.txt").is_file())
             self.assertFalse((output / "chart_data.csv").exists())
+            self.assertFalse((output / "chart_data.txt").exists())
 
     def test_endpoint_retries_truncated_generation_with_larger_budget(self) -> None:
         with test_directory() as run:
@@ -652,6 +655,7 @@ class OcrRoutingTests(unittest.TestCase):
                 )
 
             self.assertEqual(metadata["status"], "success")
+            self.assertFalse((output / "chart_data.txt").exists())
             self.assertEqual(len(metadata["model_requests"]), 2)
             self.assertGreater(
                 int(observed_prompts[1]["max_tokens"]),
@@ -709,6 +713,7 @@ class OcrRoutingTests(unittest.TestCase):
                 )
 
             self.assertEqual(metadata["status"], "success")
+            self.assertFalse((output / "chart_data.txt").exists())
             self.assertEqual(metadata["task_type"], "map")
             self.assertEqual(metadata["prompt_versions"], ["granite-map-1"])
             self.assertEqual(
@@ -835,6 +840,7 @@ class OcrRoutingTests(unittest.TestCase):
                 )
 
             self.assertEqual(metadata["status"], "success")
+            self.assertFalse((output / "chart_data.txt").exists())
             self.assertEqual(
                 metadata["response_language_retry_outcome"],
                 "language_mismatch_accepted",

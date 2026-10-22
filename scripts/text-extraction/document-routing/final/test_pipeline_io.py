@@ -24,7 +24,100 @@ PIPELINE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PIPELINE)
 
 
+def artifact_fixture(run, *, tables=False, formula=False, chart=False):
+    """Deterministic live-Docling stand-in; inference is outside this fixture."""
+    import copy
+    import json
+    from types import SimpleNamespace
+    from PIL import Image
+    from test_table_serialization import cell
+
+    text = "The report presents the annual results for Canada and the public."
+    box = {"l": 10, "t": 10, "r": 90, "b": 40, "coord_origin": "TOPLEFT"}
+    variants = [
+        [cell("Name", 0, 0, column_header=True), cell("Value", 0, 1, column_header=True), cell("Canada", 1, 0), cell("10", 1, 1)],
+        [cell("Revenue", 0, 0, column_end=2, column_header=True), cell("2025", 1, 0, column_header=True), cell("2026", 1, 1, column_header=True), cell("10", 2, 0), cell("20", 2, 1)],
+        [cell("Region", 0, 0, column_header=True), cell("Total", 0, 1, column_header=True), cell("Canada", 1, 0, row_header=True), cell("10", 1, 1)],
+        [cell("Section", 0, 0, column_end=2, row_section=True), cell("North", 1, 0), cell("12", 1, 1)],
+    ] if tables else []
+    exported = {"body": {"children": []}, "groups": [], "texts": [], "tables": [], "pictures": [],
+                "pages": {str(n): {"size": {"width": 100, "height": 100}} for n in (1, 2)}}
+    class Item(SimpleNamespace):
+        def model_dump(self, **kwargs):
+            return {k: v for k, v in vars(self).items() if k != "model_dump"}
+    def live(record):
+        return Item(**{**record, "prov": [Item(**p) for p in record["prov"]]})
+    texts = []
+    for n in (1, 2):
+        r = {"self_ref": f"#/texts/{n-1}", "text": text, "label": "text", "prov": [{"page_no": n, "bbox": box}]}
+        texts.append(live(r));exported["texts"].append(r);exported["body"]["children"].append({"$ref":r["self_ref"]})
+    table_items = []
+    for i, cells in enumerate(variants):
+        converted = [{"text": c["text"], "start_row_offset_idx": c["row_start"], "end_row_offset_idx": c["row_end"],
+                      "start_col_offset_idx": c["column_start"], "end_col_offset_idx": c["column_end"],
+                      "row_span": c["row_span"], "col_span": c["column_span"], "column_header": c["is_column_header"],
+                      "row_header": c["is_row_header"], "row_section": c["is_row_section"], "bbox": box} for c in cells]
+        r = {"self_ref": f"#/tables/{i}", "label": "table", "prov": [{"page_no": 1+i%2, "bbox": box}],
+             "data": {"num_rows": max(c["row_end"] for c in cells), "num_cols": 2, "table_cells": converted}}
+        item = live(r)
+        def dataframe(cells=cells):
+            import pandas as pd
+            return pd.DataFrame([[c["text"], c["row_start"], c["column_start"]] for c in cells])
+        item.export_to_dataframe = dataframe
+        table_items.append(item);exported["tables"].append(r);exported["body"]["children"].append({"$ref":r["self_ref"]})
+    pictures = []
+    if chart:
+        r = {"self_ref": "#/pictures/0", "label": "picture", "prov": [{"page_no": 2, "bbox": {**box, "t": 60, "b": 90}}]}
+        item = live(r);item.annotations = [{"predicted_classes": [{"class_name": "bar_chart", "confidence": 0.99}]}]
+        item.get_image = lambda doc: Image.new("RGB", (32, 32), "white")
+        pictures.append(item);exported["pictures"].append(r);exported["body"]["children"].append({"$ref":r["self_ref"]})
+    document = SimpleNamespace(texts=texts, tables=table_items, pictures=pictures,
+        pages={n: SimpleNamespace(image=SimpleNamespace(pil_image=Image.new("RGB", (100,100), "white"))) for n in (1,2)},
+        num_pages=lambda: 2, export_to_markdown=lambda: text, export_to_dict=lambda: copy.deepcopy(exported),
+        iterate_items=lambda: iter((x, 0) for x in [*texts, *table_items, *pictures]))
+    (run / "source.pdf").write_bytes(b"%PDF-1.4\nartifact fixture\n")
+    pages = []
+    for n in (1,2):
+        path = run / f"native-{n}.txt";path.write_text(text)
+        pages.append({"page_number": n, "width": 100, "height": 100, "native_text_file": str(path),
+                      "native_text_characters": len(text), "is_scanned_candidate": False,
+                      "formula_evidence": {"is_formula_page": formula and n == 1, "signals": [], "regions": [{"bounding_box": [10, 10, 30, 20]}] if formula and n == 1 else []}})
+    COMMON.write_json(run / "pymupdf_inspection.json", {"pages": pages, "widgets": []})
+    return document, exported
+
+
 class PipelineIoTests(unittest.TestCase):
+    def test_cpu_outputs_keep_structured_tables_and_complete_routing_authority(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from document_assembly import assemble_document
+        with tempfile.TemporaryDirectory() as temporary:
+            run = Path(temporary) / "run";run.mkdir()
+            document, exported = artifact_fixture(run, tables=True, formula=True, chart=True)
+            for table in document.tables:
+                table.export_to_dataframe = lambda: self.fail("derived DataFrame export must not run")
+            PIPELINE.run_docling_extraction(run / "source.pdf", run, run / "pymupdf_inspection.json",
+                ["eng", "fra"], "enabled", set(), converter=SimpleNamespace(convert=lambda p: SimpleNamespace(document=document)))
+            self.assertFalse((run / "tables").exists())
+            self.assertFalse((run / "routing_decisions.jsonl").exists())
+            manifest = json.loads((run / "routing_manifest.json").read_text())
+            for page in manifest["pages"]:
+                decision = page["chandra_routing"]
+                for field in ("selected_text_source", "decision", "submit", "page_class", "reasons", "features",
+                              "policy_version", "policy_deployment_status", "manual_force", "is_scan_candidate"):
+                    self.assertIn(field, decision)
+                self.assertTrue(all("csv_file" not in t for t in page["tables"]))
+            self.assertEqual(manifest["chandra_task_count"], 1)
+            self.assertEqual(len((run / "picture_tasks.jsonl").read_text().splitlines()), 1)
+            before = assemble_document(run)
+            # Historical, non-authoritative sidecars cannot change assembly.
+            (run / "routing_decisions.jsonl").write_text("not authoritative")
+            (run / "tables").mkdir();(run / "tables/old.csv").write_text("incorrect table")
+            self.assertEqual(assemble_document(run), before)
+            self.assertEqual(len(before["tables"]), 4)
+            self.assertEqual(json.loads((run / "document.json").read_text()), exported)
+
     def test_secure_text_write_replaces_regular_file(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_folder:
             target = Path(temporary_folder) / "result.txt"

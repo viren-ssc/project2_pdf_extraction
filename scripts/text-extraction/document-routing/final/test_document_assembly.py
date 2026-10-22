@@ -323,6 +323,25 @@ class AssemblyIntegrationTests(unittest.TestCase):
         self.assertFalse(page["chandra"]["accepted"])
         self.assertEqual(page["chandra"]["result_status"], "failed")
 
+    def test_embedded_chandra_html_is_authoritative_with_legacy_fallback(self):
+        import copy
+        for status, best_effort in (("success", False), ("failed", True)):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                run = self.build_run(Path(tmp), status)
+                path = run / "chandra/page_002/result.json"
+                result = json.loads(path.read_text())
+                raw = (path.parent / "raw.html").read_text()
+                result.update(best_effort=best_effort, raw_html=raw)
+                write_json(path, result)
+                expected = ASSEMBLY.assemble_document(run)
+                (path.parent / "raw.html").write_text("stale sidecar must not override result")
+                self.assertEqual(ASSEMBLY.assemble_document(run), expected)
+                (path.parent / "raw.html").unlink()
+                self.assertEqual(ASSEMBLY.assemble_document(run), expected)
+                result.pop("raw_html");write_json(path, result)
+                (path.parent / "raw.html").write_text(raw)
+                self.assertEqual(ASSEMBLY.assemble_document(run), expected)
+
     def test_failed_chandra_falls_back_and_marks_incomplete(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             document = ASSEMBLY.assemble_document(self.build_run(Path(temporary), "failed"))

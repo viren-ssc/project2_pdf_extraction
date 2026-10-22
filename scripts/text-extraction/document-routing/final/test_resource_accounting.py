@@ -58,6 +58,46 @@ class AccountingTests(unittest.TestCase):
         item = self.admission.read_state()['active'][self.docs[0]['document_id']]
         self.assertEqual(item['usage'], census([path.parent]))
 
+    def test_cpu_checkpoints_restart_without_table_csv_or_routing_jsonl(self):
+        from types import SimpleNamespace
+        import pipeline
+        from test_pipeline_io import artifact_fixture
+        from document_assembly import assemble_document
+        for folder, boundary in zip(self.folders, ("document.json", "routing_manifest.json")):
+            with self.subTest(boundary=boundary):
+                code = """
+from pathlib import Path
+from types import SimpleNamespace
+import os,pipeline
+from test_pipeline_io import artifact_fixture
+run=Path(sys.argv[2]);boundary=sys.argv[3]
+doc,_=artifact_fixture(run,tables=True)
+if boundary=='document.json':
+ original=pipeline.write_docling_intermediate
+ def stop(path,data):
+  result=original(path,data);os._exit(73)
+ pipeline.write_docling_intermediate=stop
+else:
+ original=pipeline.write_json
+ def stop(path,data):
+  original(path,data)
+  if path.name==boundary:os._exit(73)
+ pipeline.write_json=stop
+pipeline.run_docling_extraction(run/'source.pdf',run,run/'pymupdf_inspection.json',['eng','fra'],'enabled',set(),converter=SimpleNamespace(convert=lambda p:SimpleNamespace(document=doc)))
+"""
+                proc = self.child(code, folder, boundary)
+                out, err = proc.communicate(timeout=20)
+                self.assertEqual(proc.returncode, 73, err)
+                self.assertTrue((folder / boundary).exists())
+                doc, _ = artifact_fixture(folder, tables=True)
+                pipeline.run_docling_extraction(folder / "source.pdf", folder, folder / "pymupdf_inspection.json",
+                    ["eng", "fra"], "enabled", set(), converter=SimpleNamespace(convert=lambda p:SimpleNamespace(document=doc)))
+                self.assertFalse((folder / "tables").exists())
+                self.assertFalse((folder / "routing_decisions.jsonl").exists())
+                self.assertEqual(len(assemble_document(folder)["tables"]), 4)
+                item = self.admission.read_state()["active"][self.docs[self.folders.index(folder)]["document_id"]]
+                self.assertEqual(item["usage"], census([folder]))
+
     def child(self, code, *args):
         proc = subprocess.Popen([sys.executable, '-B', '-c',
                                  'import sys;sys.path.insert(0,sys.argv[1]);'+code,

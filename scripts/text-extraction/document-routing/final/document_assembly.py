@@ -720,6 +720,12 @@ def granite_visual(
     if task_type == "chart" and chart_data:
         try:
             validate_chart_csv(chart_data)
+            if not csv_path.is_file() and metadata:
+                rejected = next((w for w in metadata.get("output_warnings", [])
+                                 if w.get("code") == "chart_csv_rejected"), None)
+                if metadata.get("structured_data_status") == "invalid" or rejected:
+                    raise ValueError(metadata.get("structured_data_failure_reason")
+                                     or (rejected or {}).get("detail") or "chart_csv_rejected")
             if not compatible:
                 raise ValueError("incompatible_result_provenance")
             data_status = "complete"
@@ -891,9 +897,11 @@ def assemble_document(
             if outcome:
                 chandra["evidence"] = copy.deepcopy(outcome.get("evidence") or compact_model_evidence(outcome, "chandra"))
             if accepted or best_effort:
-                raw_path = output_folder / "chandra" / f"page_{page_number:03d}" / "raw.html"
-                raw_html = read_optional_text(raw_path) if raw_path.is_file() else None
-                blocks = parse_chandra_blocks(raw_html or str(result.get("raw_html") or ""))
+                raw_html = result.get("raw_html")
+                if raw_html is None:  # Historical results may only have the sidecar.
+                    raw_path = output_folder / "chandra" / f"page_{page_number:03d}" / "raw.html"
+                    raw_html = read_optional_text(raw_path)
+                blocks = parse_chandra_blocks(str(raw_html or ""))
                 equation_blocks = [
                     block for block in result.get("layout_blocks", [])
                     if str(block.get("label") or "").casefold() in FORMULA_LABELS

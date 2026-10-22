@@ -31,6 +31,30 @@ class VisualPublicationTests(unittest.TestCase):
             from canonical_training import serialize_visual
             self.assertEqual(serialize_visual(v), 'Chart (line chart)\n\nThe chart compares annual sales.\n\nChart data:\nYear,Sales\n2020,10\n2021,20')
 
+    def test_legacy_chart_txt_matches_csv_and_cannot_hide_invalid_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            expected = self.visual(root)
+            folder = root / "charts/v"
+            (folder / "chart_data.csv").rename(folder / "chart_data.txt")
+            # Reuse existing metadata without manufacturing a new CSV.
+            picture = {"page_picture_number": 1, "granite_task_type": "chart",
+                       "granite_output_folder": str(folder), "image_file": "assets/chart.png",
+                       "classification": {"top_class": "line_chart", "granite_task_type": "chart"}}
+            self.assertEqual(A.granite_visual(root, 1, picture), expected)
+            meta_path = folder / "granite_metadata.json"
+            metadata = json.loads(meta_path.read_text())
+            metadata.update(structured_data_status="invalid", structured_data_failure_reason="rejected original CSV")
+            write_json(meta_path, metadata)
+            invalid_legacy = A.granite_visual(root, 1, picture)
+            self.assertEqual(invalid_legacy["structured_data"]["status"], "invalid")
+            self.assertIsNone(invalid_legacy["structured_data"]["data"])
+            self.assertEqual(invalid_legacy["description"]["summary"], expected["description"]["summary"])
+            (folder / "chart_data.csv").write_text("not CSV")
+            rejected = A.granite_visual(root, 1, picture)
+            self.assertEqual(rejected["structured_data"]["status"], "invalid")
+            self.assertIsNone(rejected["structured_data"]["data"])
+
     def test_description_survives_csv_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:
             v = self.visual(Path(tmp), data=None, output_warnings=[{'code': 'chart_csv_rejected', 'detail': 'Chart CSV rows have inconsistent column counts'}])
