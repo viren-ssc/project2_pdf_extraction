@@ -438,6 +438,7 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                  retry_failed: bool = False):
     """Prepare advisory candidates; document claims still authorize execution."""
 
+    retry_failed = retry_failed and kind != "chandra"
     runner = _run_chandra_task if kind == "chandra" else _run_granite_task
     from control_state import HistoricalUnitState
     logical = HistoricalUnitState(unit.root, unit.unit_id)
@@ -465,12 +466,13 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
             final = True
         except Exception as error:
             from content_coverage import compact_model_evidence
-            outcome = {"status": "transient_failure", "error": f"{type(error).__name__}: {error}"}
+            outcome = {"status": "failed" if kind == "chandra" else "transient_failure",
+                       "error": f"{type(error).__name__}: {error}"}
             outcome["evidence"] = compact_model_evidence({**outcome,
                 "model_requests": getattr(error, "model_requests", []),
                 "output_warnings": getattr(error, "output_warnings", []),
                 **getattr(error, "component_evidence", {})}, kind)
-            final = attempt - int(previous.get("retry_base", 0)) >= DEFAULT_MAX_ATTEMPTS
+            final = kind == "chandra" or attempt - int(previous.get("retry_base", 0)) >= DEFAULT_MAX_ATTEMPTS
         entry = {"key": item["key"], "doc": item["doc"], "attempt": attempt, "final": final,
                  "seconds": round(time.perf_counter() - started, 3),
                  "endpoint": endpoint, "owner": default_owner(),

@@ -871,6 +871,8 @@ def assemble_document(
             result_path = output_folder / "chandra" / f"page_{page_number:03d}" / "result.json"
             result = read_json(result_path) if result_path.is_file() else None
             accepted = chandra_result_accepted(result)
+            best_effort = bool(result and result.get("best_effort")
+                               and str(result.get("parsed_markdown") or "").strip())
             chandra: dict[str, Any] = {
                 "routed": True,
                 "result_status": (result or {}).get("status", "missing"),
@@ -878,12 +880,14 @@ def assemble_document(
                 "output_quality": (result or {}).get("output_quality"),
                 "error": (result or {}).get("error"),
                 "accepted": accepted,
+                "best_effort": best_effort,
+                "selected_attempt": (result or {}).get("selected_attempt"),
                 "evidence": compact_model_evidence(result or {}, "chandra"),
             }
             outcome = next((r for key, r in model_results.items() if key.endswith(f":chandra:{page_number}:0")), None)
             if outcome:
                 chandra["evidence"] = copy.deepcopy(outcome.get("evidence") or compact_model_evidence(outcome, "chandra"))
-            if accepted:
+            if accepted or best_effort:
                 raw_path = output_folder / "chandra" / f"page_{page_number:03d}" / "raw.html"
                 raw_html = read_optional_text(raw_path) if raw_path.is_file() else None
                 blocks = parse_chandra_blocks(raw_html or str(result.get("raw_html") or ""))
@@ -900,12 +904,15 @@ def assemble_document(
                     [element for element in docling_page if element["kind"] == "table"],
                     [element for element in docling_page if element["kind"] == "visual"],
                 )
+                if best_effort and not blocks:
+                    chandra_elements = source_text_elements(
+                        result["parsed_markdown"], page_number, "chandra", "result.json") + chandra_elements
                 chandra["reconciliation"] = reconciliation
                 chandra["equations_retained"] = sum(
                     element["kind"] == "formula" for element in chandra_elements
                 )
                 use_chandra = True
-                if "TEXT_QUALITY_OCR_FAILURE" in record["routing_reasons"]:
+                if not best_effort and "TEXT_QUALITY_OCR_FAILURE" in record["routing_reasons"]:
                     original = [
                         serialize_prose(element) for element in docling_page
                         if element["kind"] in PROSE_KINDS and not element.get("furniture")

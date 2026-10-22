@@ -168,7 +168,7 @@ class JournalAndLeaseTests(unittest.TestCase):
             self.assertFalse(results["d1:granite:1:1"]["final"])
             self.assertTrue(results["d0:granite:1:1"]["final"])
 
-    def test_model_stage_skips_final_results_unless_retrying_failures(self) -> None:
+    def test_chandra_final_results_are_never_retried(self) -> None:
         from unittest import mock
 
         import unit_runner
@@ -196,11 +196,11 @@ class JournalAndLeaseTests(unittest.TestCase):
                 self.assertEqual(calls, ["d2:chandra:1:0"])
                 calls.clear()
                 unit_runner.run_models(unit, "chandra", "http://x/v1/chat/completions", "m", 2, retry_failed=True)
-                self.assertEqual(calls, ["d1:chandra:1:0"])
+                self.assertEqual(calls, [])
             latest = unit_runner._model_results(unit, "chandra")
             self.assertEqual({key: value["status"] for key, value in latest.items()},
-                             {t["key"]: "success" for t in tasks})
-            self.assertEqual(latest["d1:chandra:1:0"]["attempt"], 2)
+                             {t["key"]: "failed" if t["doc"] == "d1" else "success" for t in tasks})
+            self.assertEqual(latest["d1:chandra:1:0"]["attempt"], 1)
 
     def test_lease_is_exclusive_and_stale_lease_is_taken_over(self) -> None:
         import os

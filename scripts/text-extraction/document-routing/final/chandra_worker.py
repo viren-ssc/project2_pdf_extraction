@@ -21,7 +21,7 @@ from ocr_routing import validate_chandra_task
 
 CHANDRA_PROMPT_VERSION = "chandra-packaged-ocr-layout-1"
 CHANDRA_RESULT_SCHEMA_VERSION = "chandra-result-2.0"
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 2
 CHANDRA_BBOX_SCALE = 1000.0
 CHANDRA_MAX_SOURCE_PIXELS = int(
     os.environ.get("CHANDRA_MAX_SOURCE_PIXELS", "100000000")
@@ -486,7 +486,7 @@ def process_task(
     max_attempts: int = MAX_ATTEMPTS,
     request_id_prefix: str | None = None,
 ) -> dict[str, Any]:
-    """Process one page with two bounded retries and retain every attempt."""
+    """Process one page at most twice; retain the best available failed output."""
 
     task = validate_chandra_task(task, trusted_run_roots)
     prompt = load_packaged_ocr_layout_prompt()
@@ -499,6 +499,8 @@ def process_task(
     started = time.perf_counter()
     final_text = ""
     status = "failed"
+    best = None
+    selected_attempt = None
     if max_attempts < 1 or max_attempts > MAX_ATTEMPTS:
         raise ValueError(f"max_attempts must be from 1 to {MAX_ATTEMPTS}")
     parsed_markdown = ""
@@ -530,10 +532,6 @@ def process_task(
             validation_started = time.perf_counter()
             final_text = extract_response_text(response)
             finish_reason = response_finish_reason(response)
-            if finish_reason not in {"stop", "eos_token"}:
-                raise RetryableOutputValidationError(
-                    f"Chandra generation may be truncated: {finish_reason}"
-                )
             parsed_markdown = str(parse_markdown(final_text) or "").strip()
             layout_blocks = parse_layout_blocks(final_text, image_dimensions)
             equations = extract_equations(
@@ -548,6 +546,18 @@ def process_task(
             parsed_markdown = ensure_equations_in_markdown(
                 parsed_markdown, equations
             ).strip()
+            if parsed_markdown and not refusal_detected(parsed_markdown):
+                words = re.findall(r"\w+", parsed_markdown.casefold())
+                rank = (not repetition_detected(parsed_markdown),
+                        finish_reason in {"stop", "eos_token"},
+                        len(set(words)), len(parsed_markdown), -attempt_number)
+                if best is None or rank > best[0]:
+                    best = (rank, final_text, parsed_markdown, layout_blocks, equations)
+                    selected_attempt = attempt_number
+            if finish_reason not in {"stop", "eos_token"}:
+                raise RetryableOutputValidationError(
+                    f"Chandra generation may be truncated: {finish_reason}"
+                )
             if not parsed_markdown:
                 raise ValueError("Chandra parsed Markdown is empty")
             if refusal_detected(parsed_markdown):
@@ -605,10 +615,12 @@ def process_task(
                 "retryable": request_failure_is_retryable(error),
                 "raw_response": response,
             })
-    retryable = bool(attempts) and (
-        attempts[-1].get("retryable", False)
-        or attempts[-1].get("status") == "repetition"
-    )
+    best_effort = status == "failed" and best is not None
+    if best_effort:
+        _, final_text, parsed_markdown, layout_blocks, equations = best
+        output_warnings.append({"code": "chandra_best_of_two_failed_attempts",
+                                "detail": f"Selected attempt {selected_attempt}; validation remains failed"})
+    retain_text = status == "success" or best_effort
     return {
         "schema_version": CHANDRA_RESULT_SCHEMA_VERSION,
         "status": status,
@@ -631,9 +643,11 @@ def process_task(
             **image_dimensions,
         },
         "raw_html": final_text,
-        "parsed_markdown": parsed_markdown if status == "success" else "",
-        "layout_blocks": layout_blocks if status == "success" else [],
-        "equations": equations if status == "success" else [],
+        "parsed_markdown": parsed_markdown if retain_text else "",
+        "best_effort": best_effort,
+        "selected_attempt": selected_attempt,
+        "layout_blocks": layout_blocks if retain_text else [],
+        "equations": equations if retain_text else [],
         "output_validation": {
             "nonempty": bool(parsed_markdown) and status == "success",
             "nonrepetitive": status == "success",
@@ -685,7 +699,7 @@ def process_task(
             float(attempt.get("validation_seconds", 0.0) or 0.0)
             for attempt in attempts
         ), 4),
-        "retryable": retryable if status == "failed" else False,
+        "retryable": False,
         "runtime_seconds": round(time.perf_counter() - started, 4),
     }
 

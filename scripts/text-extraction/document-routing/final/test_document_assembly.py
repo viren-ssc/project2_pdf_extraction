@@ -305,6 +305,24 @@ class AssemblyIntegrationTests(unittest.TestCase):
         header = next(element for element in document["elements"] if element.get("furniture"))
         self.assertEqual(header["training"]["reason"], "page_furniture")
 
+    def test_selected_failed_chandra_text_is_used_without_hiding_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = self.build_run(Path(temporary), "failed")
+            path = run / "chandra/page_002/result.json"
+            result = json.loads(path.read_text())
+            result.update(best_effort=True, selected_attempt=1,
+                          parsed_markdown="Selected partial OCR", output_quality="partial")
+            write_json(path, result)
+            (run / "chandra/page_002/raw.html").write_text("Selected partial OCR")
+            document = ASSEMBLY.assemble_document(run)
+        self.assertIn("Selected partial OCR", document["training_text"])
+        self.assertNotIn("Docling scan text", document["training_text"])
+        self.assertEqual(document["assembly"]["status"], "incomplete")
+        page = document["pages"][1]
+        self.assertTrue(page["chandra"]["best_effort"])
+        self.assertFalse(page["chandra"]["accepted"])
+        self.assertEqual(page["chandra"]["result_status"], "failed")
+
     def test_failed_chandra_falls_back_and_marks_incomplete(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             document = ASSEMBLY.assemble_document(self.build_run(Path(temporary), "failed"))

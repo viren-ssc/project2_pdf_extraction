@@ -281,7 +281,7 @@ class ChandraWorkerTests(unittest.TestCase):
                     )
             sender.assert_not_called()
 
-    def test_repetition_uses_two_bounded_retries(self) -> None:
+    def test_repetition_stops_at_two_and_retains_best_failed_text(self) -> None:
         with test_directory() as run:
             task = self.make_task(run)
             repeated = "\n".join(["Repeated pathological line"] * 8)
@@ -312,8 +312,35 @@ class ChandraWorkerTests(unittest.TestCase):
                     model_id="chandra",
                     sender=sender,
                 )
-            self.assertEqual(result["status"], "success")
-            self.assertEqual(len(result["attempts"]), 3)
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(len(result["attempts"]), 2)
+            self.assertEqual(result["parsed_markdown"], repeated)
+            self.assertTrue(result["best_effort"])
+            self.assertEqual(result["selected_attempt"], 1)
+            self.assertEqual(responses, ["Recovered text"])
+
+    def test_best_failed_attempt_can_precede_the_last_response(self):
+        with test_directory() as run:
+            task = self.make_task(run)
+            responses = iter([
+                ("Readable partial OCR with useful content", "length"),
+                ("\n".join(["Repeated pathological line"] * 8), "stop"),
+            ])
+            sender = mock.Mock(side_effect=lambda *_: {"choices": [{
+                "message": {"content": (value := next(responses))[0]},
+                "finish_reason": value[1],
+            }]})
+            with mock.patch.object(WORKER, "load_packaged_ocr_layout_prompt", return_value="prompt"), \
+                 mock.patch.object(WORKER, "prepare_image", return_value=(b"png", {"input_width": 1, "input_height": 1})), \
+                 mock.patch.dict(sys.modules, {"chandra.output": types.SimpleNamespace(parse_markdown=lambda value: value)}):
+                result = WORKER.process_task(task, {run}, endpoint="http://x", model_id="m", sender=sender)
+            self.assertEqual(sender.call_count, 2)
+            self.assertEqual(result["selected_attempt"], 1)
+            self.assertEqual(result["parsed_markdown"], "Readable partial OCR with useful content")
+            self.assertEqual(result["raw_html"], result["parsed_markdown"])
+            self.assertEqual(result["status"], "failed")
+            self.assertFalse(result["retryable"])
+            self.assertTrue(result["best_effort"])
 
     def test_repetition_allows_repeated_cells_in_large_html_table(self) -> None:
         table = "\n".join(
@@ -379,7 +406,7 @@ class ChandraWorkerTests(unittest.TestCase):
                     max_attempts=1,
                 )
             self.assertEqual(result["status"], "failed")
-            self.assertTrue(result["retryable"])
+            self.assertFalse(result["retryable"])
             self.assertFalse(result["output_validation"]["nontruncated"])
 
     def test_readable_form_text_survives_missing_field_structure(self) -> None:
@@ -418,7 +445,7 @@ class ChandraWorkerTests(unittest.TestCase):
                 "form_structure_not_detected",
             )
 
-    def test_transport_failure_remains_retryable_for_queue_owner(self) -> None:
+    def test_transport_failure_is_final_for_queue_owner(self) -> None:
         with test_directory() as run:
             task = self.make_task(run)
             with mock.patch.object(
@@ -442,7 +469,7 @@ class ChandraWorkerTests(unittest.TestCase):
                     max_attempts=1,
                 )
             self.assertEqual(result["status"], "failed")
-            self.assertTrue(result["retryable"])
+            self.assertFalse(result["retryable"])
             self.assertTrue(result["attempts"][0]["retryable"])
 
 
