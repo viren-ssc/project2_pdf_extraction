@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import difflib
 import io
+import hashlib
 import json
 import math
 import re
@@ -139,6 +140,95 @@ def tesseract_plain_text_integrity(plain_text: str, tsv_text: str = "") -> dict[
                            evidence["matching_rows"] >= 2 or
                            evidence["matching_rows"] >= 1 and evidence["quoted_tsv_word"])
     return evidence
+
+
+REPETITION_STOPWORDS = COMMON_ENGLISH|COMMON_FRENCH|set('a an at be been being but it its or not no we you they their our your en un une aux au qui que se ne pas ces ses son sa il elle nous vous on ou est sont'.split())
+
+
+def repetition_v2_features(text: str) -> dict[str, Any]:
+    """Frozen offline features and Candidate B for validated selected OCR text."""
+    ts = [t.casefold() for t in WORD_PATTERN.findall(text)]
+    n = len(ts)
+    counts = Counter(ts)
+    runs = []
+    last = None
+    length = 0
+    for t in ts + [None]:
+        if t == last:
+            length += 1
+        else:
+            if length >= 3:
+                runs.append(length)
+            last = t
+            length = 1
+    ng = {}
+    for size in (2, 3, 4, 8):
+        c = Counter((tuple(ts[i:i + size]) for i in range(max(0, n - size + 1))))
+        ng[size] = (sum((v - 3 for v in c.values() if v > 3)) / max(1, n - size + 1), max(c.values(), default=0))
+    lines = [' '.join(normalize_for_comparison(x).split()) for x in text.splitlines()]
+    lines = [x for x in lines if len(x.split()) >= 5]
+    lc = Counter(lines)
+    content = [x for x in ts if x not in REPETITION_STOPWORDS and (not x.isnumeric())]
+    cc = Counter(content)
+    raw = text.split()
+    garbage = sum((len(set(x)) <= 2 and len(x) >= 8 or (len(x) >= 4 and sum((ch.isalpha() for ch in x)) / len(x) < 0.2) or '�' in x for x in raw)) / max(1, len(raw))
+    values = dict(
+        words=n,
+        current_recomputed=sum((v - 3 for v in counts.values() if v > 3)) / max(1, n),
+        max_same_token_run=max(runs, default=1 if n else 0),
+        run_fraction=sum(runs) / max(1, n),
+        duplicate_line_fraction=sum((v - 1 for v in lc.values())) / max(1, len(lines)),
+        max_line_repeat_count=max(lc.values(), default=0),
+        dominant_content_fraction=max(cc.values(), default=0) / max(1, len(content)),
+        content_lexical_diversity=len(cc) / max(1, len(content)),
+        content_tokens=len(content),
+        garbage_fraction=garbage,
+        **{f'ngram_{s}_excess_fraction': ng[s][0] for s in ng},
+        **{f'ngram_{s}_max_count': ng[s][1] for s in ng},
+    )
+    triggers = []
+    if values['words'] >= 40:
+        if values['max_same_token_run'] >= 6 and values['run_fraction'] >= 0.08:
+            triggers.append('R')
+        if values['ngram_8_excess_fraction'] >= 0.15 and values['ngram_4_excess_fraction'] >= 0.2:
+            triggers.append('P')
+        if values['max_line_repeat_count'] >= 4 and values['duplicate_line_fraction'] >= 0.3 and (values['ngram_3_excess_fraction'] >= 0.15):
+            triggers.append('L_AND_NGRAM3')
+        if values['content_tokens'] >= 40 and values['dominant_content_fraction'] >= 0.25 and (values['content_lexical_diversity'] <= 0.15) and (values['ngram_2_excess_fraction'] >= 0.25):
+            triggers.append('D_AND_NGRAM2')
+    return {**values, 'repetition_v2_candidate_b': bool(triggers), 'candidate_b_trigger_reasons': triggers}
+
+
+def validated_tesseract_quality(quality: dict[str, Any]) -> dict[str, Any]:
+    """Attach Candidate B only to validated selected text, including old scratch."""
+    quality = dict(quality)
+    text = str(quality.get("text") or "")
+    tsv = ""
+    if "\t" in text and quality.get("raw_tsv_file"):
+        path = Path(str(quality["raw_tsv_file"]))
+        if path.is_file():
+            tsv = path.read_text(encoding="utf-8")
+    integrity = tesseract_plain_text_integrity(text, tsv)
+    if integrity["invalid"]:
+        original_score = quality.get("repeated_token_fraction")
+        try:
+            selected = parse_tesseract_tsv(tsv, text)
+        except ValueError as error:
+            selected = {**failed_tesseract_features(str(error)),
+                        "text_integrity": integrity,
+                        "selected_text_source": "none",
+                        "warnings": ["tesseract_plain_text_invalid_no_usable_tsv"]}
+        quality.update(selected)
+        quality["original_repeated_token_fraction"] = original_score
+        text = str(quality.get("text") or "")
+    quality.setdefault("text_integrity", integrity)
+    source_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    repetition = quality.get("repetition_v2") or {}
+    if repetition.get("selected_text_sha256") != source_hash:
+        repetition = {**repetition_v2_features(text), "selected_text_sha256": source_hash}
+    quality["repetition_v2"] = repetition
+    quality["legacy_repeated_token_fraction"] = quality.get("repeated_token_fraction")
+    return quality
 
 
 def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
@@ -526,7 +616,7 @@ def compute_quality_features(
     native_visible = len(_visible_characters(native_text))
     page_width = float(page_evidence.get("page_width", 0.0) or 0.0)
     page_height = float(page_evidence.get("page_height", 0.0) or 0.0)
-    tesseract = dict(tesseract_quality or {})
+    tesseract = validated_tesseract_quality(tesseract_quality) if tesseract_quality else {}
     docling_similarity = edit_similarity(str(tesseract.get("text") or ""), docling_text)
     native_similarity = edit_similarity(str(tesseract.get("text") or ""), native_text)
     independent_similarities = []
@@ -562,6 +652,8 @@ def tesseract_acceptance(
 ) -> dict[str, Any]:
     """Return every Tesseract check and a fail-closed acceptance decision."""
 
+    tesseract = validated_tesseract_quality(tesseract)
+    features["tesseract_quality"] = tesseract
     thresholds = policy["thresholds"]
     checks: list[dict[str, Any]] = []
 
@@ -604,7 +696,6 @@ def tesseract_acceptance(
         ("maximum_empty_line_rate", "empty_line_rate", "maximum_empty_line_rate", lambda a, b: float(a) <= b, "tesseract_incomplete_regions", False),
         ("minimum_text_coverage", "recognized_text_coverage", "minimum_text_coverage", lambda a, b: float(a) >= b, "tesseract_low_text_coverage", False),
         ("minimum_lexicality", "lexicality", "minimum_lexicality", lambda a, b: float(a) >= b, "tesseract_low_lexicality", False),
-        ("maximum_repeated_token_fraction", "repeated_token_fraction", "maximum_repeated_token_fraction", lambda a, b: float(a) <= b, "tesseract_repeated_tokens", True),
     )
     for name, field, threshold_name, comparison, reason, critical in specifications:
         value = tesseract.get(field)
@@ -614,6 +705,12 @@ def tesseract_acceptance(
             value is not None and comparison(value, threshold),
             reason, critical=critical,
         )
+    repetition = tesseract["repetition_v2"]
+    add_check(
+        "repetition_v2_candidate_b", repetition["repetition_v2_candidate_b"], False,
+        not repetition["repetition_v2_candidate_b"],
+        "tesseract_repetition_loop", critical=True,
+    )
     suspicious = tesseract.get("suspicious_output")
     add_check(
         "no_suspicious_output", suspicious, False,
@@ -655,6 +752,10 @@ def tesseract_acceptance(
         "failed_checks": failures,
         "critical_failures": critical_failures,
         "maximum_failed_checks": int(thresholds["maximum_failed_checks"]),
+        "legacy_repeated_token_fraction": tesseract.get("repeated_token_fraction"),
+        "legacy_repetition_threshold_diagnostic_only": thresholds["maximum_repeated_token_fraction"],
+        "repetition_v2_candidate_b": repetition["repetition_v2_candidate_b"],
+        "candidate_b_trigger_reasons": repetition["candidate_b_trigger_reasons"],
         "accepted": accepted,
     }
 

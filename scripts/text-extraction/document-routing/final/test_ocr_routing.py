@@ -94,6 +94,80 @@ class TesseractIntegrityTests(unittest.TestCase):
         self.assertIn("tesseract_plain_text_invalid_no_usable_tsv",result["warnings"])
 
 
+class RepetitionCandidateBTests(unittest.TestCase):
+    def route_text(self, text):
+        quality = ROUTING.parse_tesseract_tsv(integrity_tsv(), text)
+        features = ROUTING.compute_quality_features(text, tesseract_quality=quality,
+                                                   docling_uses_tesseract=True)
+        return ROUTING.route_page(features, mode="enabled", is_scan_candidate=True)
+
+    def test_english_and_french_connectors_are_telemetry_not_failures(self):
+        fixtures = [
+            " ".join(f"the finding{i} of value{i} and report{i} in section{i} to item{i}" for i in range(100)),
+            " ".join(f"de la le les des et observation{i} mesure{i} rapport{i}" for i in range(100)),
+        ]
+        for text in fixtures:
+            with self.subTest(text=text[:30]):
+                decision = self.route_text(text)
+                acceptance = decision["tesseract_acceptance"]
+                self.assertGreater(acceptance["legacy_repeated_token_fraction"], 0.12)
+                self.assertFalse(acceptance["repetition_v2_candidate_b"])
+                self.assertTrue(acceptance["accepted"])
+                self.assertEqual(decision["selected_text_source"], "tesseract")
+                self.assertFalse(decision["submit"])
+                self.assertNotIn("tesseract_repeated_tokens", decision["reasons"])
+                self.assertNotIn("tesseract_repetition_loop", decision["reasons"])
+
+    def test_true_loop_families_route_with_specific_provenance(self):
+        import random
+        rng = random.Random(7)
+        collapsed = " ".join("signal " + rng.choice(
+            ["matrix", "stack", "rotor", "drive", "phase", "flux", "coil", "field", "shaft", "load"])
+            for _ in range(200))
+        fixtures = [
+            ("total " * 80, "R"),
+            ("alpha beta gamma delta epsilon zeta theta lambda " * 20, "P"),
+            ("alpha beta gamma delta epsilon\n" * 20, "L_AND_NGRAM3"),
+            (collapsed, "D_AND_NGRAM2"),
+        ]
+        for text, trigger in fixtures:
+            with self.subTest(trigger=trigger):
+                evidence = ROUTING.repetition_v2_features(text)
+                self.assertTrue(evidence["repetition_v2_candidate_b"])
+                self.assertIn(trigger, evidence["candidate_b_trigger_reasons"])
+                decision = self.route_text(text)
+                self.assertTrue(decision["submit"])
+                self.assertIn("tesseract_repetition_loop", decision["reasons"])
+                self.assertNotIn("tesseract_repeated_tokens", decision["reasons"])
+
+    def test_table_numeric_legal_and_short_edges(self):
+        fixtures = [
+            "total " * 39,
+            "\n".join(f"Total category{i} value{i} report{i} item{i}" for i in range(100)),
+            " ".join(f"The patent claim{i} provides method{i} for embodiment{i} and apparatus{i}" for i in range(100)),
+            "\n".join(f"year{i} 2020 100 0.5 value{i}" for i in range(100)),
+        ]
+        for text in fixtures:
+            with self.subTest(text=text[:30]):
+                self.assertFalse(ROUTING.repetition_v2_features(text)["repetition_v2_candidate_b"])
+
+    def test_recovery_repairs_before_features_and_cache_tracks_selected_text(self):
+        tsv = integrity_tsv()
+        raw = "Normal OCR prose\n" + "\n".join(tsv.splitlines()[2:])
+        with test_directory() as root:
+            path = root / "page.tsv"; path.write_text(tsv)
+            quality = ROUTING.validated_tesseract_quality({"text": raw,
+                "raw_tsv_file": str(path), "repeated_token_fraction": 0.99})
+            self.assertNotIn("\t", quality["text"])
+            self.assertEqual(quality["original_repeated_token_fraction"], 0.99)
+            self.assertFalse(quality["repetition_v2"]["repetition_v2_candidate_b"])
+            self.assertEqual(path.read_text(), tsv)
+            changed = ROUTING.validated_tesseract_quality({**quality, "text": "total " * 80})
+            self.assertTrue(changed["repetition_v2"]["repetition_v2_candidate_b"])
+            self.assertNotEqual(changed["repetition_v2"]["selected_text_sha256"],
+                                quality["repetition_v2"]["selected_text_sha256"])
+
+
 class OcrRoutingTests(unittest.TestCase):
     def test_clean_digital_page_does_not_route(self) -> None:
         text = "This is a clean Government of Canada report with useful text."

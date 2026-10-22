@@ -1,6 +1,6 @@
 {
   "schema_version": "ocr-routing-policy-2.0",
-  "policy_version": "ocr-routing-policy-2.0-conservative-enabled",
+  "policy_version": "ocr-routing-policy-2.1-repetition-v2-candidate-b",
   "deployment_status": "production",
   "thresholds": {
     "minimum_word_count": 8,
