@@ -1053,6 +1053,29 @@ def assemble_document(
                 source_value = tesseract_quality.get("raw_text_file")
             source_path = resolve_run_path(output_folder, source_value)
             text = read_optional_text(source_path) if source_path else ""
+            if extraction_source == "tesseract":
+                tsv_path = resolve_run_path(output_folder, tesseract_quality.get("raw_tsv_file"))
+                tsv_text = read_optional_text(tsv_path) if tsv_path else ""
+                try:
+                    validated = parse_tesseract_tsv(tsv_text or "", text or "")
+                except ValueError as error:
+                    validated = parse_tesseract_tsv("", text or "")
+                    validated.setdefault("warnings", []).append("tesseract_tsv_invalid: " + str(error))
+                text = validated["text"]
+                record["tesseract_text_integrity"] = {
+                    "original_artifact": str(source_value) if source_value else None,
+                    "selected_text_source": validated["selected_text_source"],
+                    "evidence": validated["text_integrity"],
+                    "warnings": validated["warnings"],
+                }
+                if validated["text_integrity"]["invalid"]:
+                    tesseract_quality = validated
+                    requirements.append({
+                        "requirement": "tesseract_plain_text_integrity", "page_number": page_number,
+                        "satisfied": validated["execution_succeeded"],
+                        "status": "reconstructed" if validated["execution_succeeded"] else "invalid",
+                        "detail": validated["warnings"],
+                    })
             if (text or "").strip():
                 final_source = extraction_source
                 page_tables = [element for element in docling_page if element["kind"] == "table"]

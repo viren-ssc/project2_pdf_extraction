@@ -125,6 +125,78 @@ class PipelineIoTests(unittest.TestCase):
             self.assertEqual(len(before["tables"]), 4)
             self.assertEqual(json.loads((run / "document.json").read_text()), exported)
 
+    def test_probe_quotes_atomic_write_failure_and_restart(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from test_ocr_routing import integrity_tsv
+        tsv=integrity_tsv().replace("\tgovernment\n", '\t"government\n')
+        completed=SimpleNamespace(returncode=0,stdout=tsv,stderr="diagnostic only")
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);image=root/"page.png";image.write_bytes(b"fixture")
+            with patch.object(PIPELINE.subprocess,"run",return_value=completed) as sender:
+                quality,invocation=PIPELINE.run_tesseract_tsv_probe(image,["eng","fra"],root,1)
+                self.assertEqual(sender.call_count,1)
+                self.assertIn('"government', (root/"page_001.txt").read_text())
+                self.assertNotIn("\t", (root/"page_001.txt").read_text())
+                self.assertEqual((root/"page_001.tsv").read_text(),tsv)
+                self.assertEqual(invocation["stderr"],"diagnostic only")
+                original=PIPELINE.write_text_secure
+                for suffix in (".tsv",".txt"):
+                    def interrupted(path,text,suffix=suffix):
+                        if path.name=="page_001"+suffix:raise OSError("interrupted atomic output")
+                        return original(path,text)
+                    with patch.object(PIPELINE,"write_text_secure",side_effect=interrupted):
+                        failed,_=PIPELINE.run_tesseract_tsv_probe(image,["eng","fra"],root,1)
+                    self.assertFalse(failed["execution_succeeded"])
+                    self.assertEqual(failed["text"],"")
+                    recovered,_=PIPELINE.run_tesseract_tsv_probe(image,["eng","fra"],root,1)
+                    self.assertEqual(recovered["text"],quality["text"])
+                    self.assertEqual(recovered["repeated_token_fraction"],quality["repeated_token_fraction"])
+                with patch("ocr_routing.parse_tesseract_tsv",side_effect=ValueError("interrupted validation")):
+                    failed,_=PIPELINE.run_tesseract_tsv_probe(image,["eng","fra"],root,1)
+                self.assertFalse(failed["execution_succeeded"])
+                self.assertFalse((root/"routing_manifest.json").exists())
+
+    def test_routing_manifest_interruption_preserves_deterministic_ocr_selection(self):
+        import json
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from test_ocr_routing import TSV_HEADER
+        from document_assembly import assemble_document
+        with tempfile.TemporaryDirectory() as tmp:
+            run=Path(tmp)/"run";run.mkdir();document,_=artifact_fixture(run)
+            inspection=json.loads((run/"pymupdf_inspection.json").read_text())
+            inspection["pages"][0]["is_scanned_candidate"]=True
+            inspection["pages"][0]["native_text_characters"]=0
+            Path(inspection["pages"][0]["native_text_file"]).write_text("")
+            COMMON.write_json(run/"pymupdf_inspection.json",inspection)
+            text='The "report presents the annual results for Canada and the public.'
+            tsv=TSV_HEADER+"1\t1\t0\t0\t0\t0\t0\t0\t1000\t1000\t-1\t\n"+"".join(
+                f"5\t1\t1\t1\t1\t{i}\t10\t20\t80\t20\t95\t{word}\n"
+                for i,word in enumerate(text.split(),1))
+            completed=SimpleNamespace(returncode=0,stdout=tsv,stderr="")
+            converter=SimpleNamespace(convert=lambda p:SimpleNamespace(document=document))
+            original=PIPELINE.write_json
+            def interrupted(path,value):
+                if path.name=="routing_manifest.json":raise OSError("interrupted manifest")
+                return original(path,value)
+            with patch.object(PIPELINE.subprocess,"run",return_value=completed) as sender, \
+                 patch.object(PIPELINE,"render_pdf_page_at_dpi",return_value={"width":1000,"height":1000,"dpi":300}), \
+                 patch("ocr_routing.compute_image_quality",return_value={}):
+                with patch.object(PIPELINE,"write_json",side_effect=interrupted):
+                    with self.assertRaisesRegex(OSError,"interrupted manifest"):
+                        PIPELINE.run_docling_extraction(run/"source.pdf",run,run/"pymupdf_inspection.json",["eng","fra"],"enabled",set(),converter=converter)
+                first=(run/"pages/tesseract/page_001.txt").read_bytes()
+                self.assertEqual(sender.call_count,1)
+                PIPELINE.run_docling_extraction(run/"source.pdf",run,run/"pymupdf_inspection.json",["eng","fra"],"enabled",set(),converter=converter)
+                self.assertEqual(sender.call_count,2)  # One per extraction attempt, none for validation.
+            self.assertEqual((run/"pages/tesseract/page_001.txt").read_bytes(),first)
+            page=json.loads((run/"routing_manifest.json").read_text())["pages"][0]
+            self.assertEqual(page["selected_text_source"],"tesseract")
+            canonical=assemble_document(run)
+            self.assertIn(text,canonical["training_text"])
+            self.assertNotIn("5\t1\t",canonical["training_text"])
+
     def test_secure_text_write_replaces_regular_file(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_folder:
             target = Path(temporary_folder) / "result.txt"

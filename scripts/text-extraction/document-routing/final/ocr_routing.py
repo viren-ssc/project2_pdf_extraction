@@ -110,6 +110,37 @@ def corrupt_text_layer_features(text: str) -> dict[str, Any]:
     }
 
 
+def tesseract_plain_text_integrity(plain_text: str, tsv_text: str = "") -> dict[str, Any]:
+    """Recognize sustained TSV serialization, not ordinary numeric/tabular prose."""
+    evidence = {"invalid": False, "schema_lines": 0, "matching_rows": 0, "maximum_run": 0,
+                "quoted_tsv_word": False}
+    if "\t" not in plain_text:
+        return evidence
+    evidence["quoted_tsv_word"] = "\t\"" in tsv_text
+    raw_rows = set(tsv_text.splitlines()) if tsv_text else set()
+    run = 0
+    for line in plain_text.splitlines():
+        fields = line.split("\t")
+        valid = False
+        if len(fields) == 12:
+            try:
+                ids = [int(value) for value in fields[:10]]
+                confidence = float(fields[10])
+                valid = (1 <= ids[0] <= 5 and ids[1] >= 1
+                         and all(v >= 0 for v in ids[2:])
+                         and -1 <= confidence <= 100)
+            except ValueError:
+                pass
+        run = run + 1 if valid else 0
+        evidence["schema_lines"] += int(valid)
+        evidence["matching_rows"] += int(valid and line in raw_rows)
+        evidence["maximum_run"] = max(evidence["maximum_run"], run)
+    evidence["invalid"] = (evidence["maximum_run"] >= 5 or
+                           evidence["matching_rows"] >= 2 or
+                           evidence["matching_rows"] >= 1 and evidence["quoted_tsv_word"])
+    return evidence
+
+
 def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
     """Summarize word confidence and layout evidence from Tesseract TSV."""
 
@@ -121,11 +152,15 @@ def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
     occupied_lines: set[tuple[str, str, str, str]] = set()
     candidate_lines: set[tuple[str, str, str, str]] = set()
     if tsv_text.strip():
-        reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t")
+        # Tesseract text fields are literal words, NOT CSV-quoted strings.
+        # An OCR word beginning with a quote must never consume later records.
+        reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t", quoting=csv.QUOTE_NONE)
         expected = {"level", "page_num", "block_num", "par_num", "line_num", "text", "conf"}
         if not reader.fieldnames or not expected.issubset(reader.fieldnames):
             raise ValueError("Tesseract TSV is missing required columns")
         for row in reader:
+            if None in row:
+                raise ValueError("Tesseract TSV has extra columns")
             level = str(row.get("level") or "")
             try:
                 width = max(int(float(row.get("width") or 0)), 0)
@@ -161,7 +196,17 @@ def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
             structured_lines.append("")
         structured_lines.append(" ".join(line_words))
         previous_line = line_key
-    text = plain_text if plain_text else "\n".join(structured_lines)
+    integrity = tesseract_plain_text_integrity(plain_text, tsv_text)
+    reconstructed = "\n".join(structured_lines)
+    warnings = []
+    if integrity["invalid"]:
+        warnings.append("tesseract_plain_text_invalid_reconstructed_from_tsv" if words
+                        else "tesseract_plain_text_invalid_no_usable_tsv")
+        if not words:
+            return {**failed_tesseract_features("Invalid plain OCR text and no usable TSV words"),
+                    "text_integrity": integrity, "warnings": warnings,
+                    "selected_text_source": "none"}
+    text = plain_text if plain_text and not integrity["invalid"] else reconstructed
     tokens = [token.casefold() for token in WORD_PATTERN.findall(text)]
     lexical_hits = sum(token in COMMON_ENGLISH or token in COMMON_FRENCH for token in tokens)
     token_counts = Counter(tokens)
@@ -171,8 +216,12 @@ def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
     low_confidence = sum(value < 60.0 for value in confidences)
     return {
         "execution_succeeded": True,
+        "text_integrity": integrity,
+        "warnings": warnings,
+        "selected_text_source": "plain_text" if plain_text and not integrity["invalid"] else "tsv_reconstruction",
         "text": text,
-        "word_count": len(words),
+        "word_count": len(tokens),
+        "tsv_word_count": len(words),
         "mean_confidence": round(statistics.fmean(confidences), 4) if confidences else 0.0,
         "median_confidence": round(statistics.median(confidences), 4) if confidences else 0.0,
         "low_confidence_fraction": round(_ratio(low_confidence, len(confidences)), 6),

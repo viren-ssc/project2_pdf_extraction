@@ -33,6 +33,67 @@ def test_directory():
         shutil.rmtree(root, ignore_errors=True)
 
 
+TSV_HEADER = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+
+
+def integrity_tsv():
+    words = ['The', 'government', 'of', 'Canada', 'reports', 'the', 'results', 'of',
+             'the', 'review', 'and', 'the', 'findings', 'in', 'this', 'report',
+             'are', 'clear', 'for', 'everyone']
+    return TSV_HEADER + "1\t1\t0\t0\t0\t0\t0\t0\t1000\t1000\t-1\t\n" + "".join(
+        f"5\t1\t1\t1\t1\t{i}\t10\t20\t30\t40\t95\t{w}\n"
+        for i, w in enumerate(words, 1))
+
+
+class TesseractIntegrityTests(unittest.TestCase):
+    def test_literal_quotes_cannot_consume_following_records(self):
+        tsv = integrity_tsv().replace("\tgovernment\n", '\t"government\n')
+        result = ROUTING.parse_tesseract_tsv(tsv)
+        self.assertIn('"government', result["text"])
+        self.assertNotIn("\t", result["text"])
+        self.assertEqual(result["word_count"], 20)
+
+    def test_corrupt_plain_text_reconstructs_and_records_warning(self):
+        tsv = integrity_tsv();plain = "Normal OCR prose\n" + "\n".join(tsv.splitlines()[2:])
+        result = ROUTING.parse_tesseract_tsv(tsv, plain)
+        self.assertEqual(result["text"], ROUTING.parse_tesseract_tsv(tsv)["text"])
+        self.assertNotIn("\t", result["text"])
+        self.assertIn("tesseract_plain_text_invalid_reconstructed_from_tsv", result["warnings"])
+        self.assertEqual(result["word_count"], 20)
+        self.assertEqual(result["mean_confidence"], 95)
+        self.assertEqual(result["lexicality"], ROUTING.parse_tesseract_tsv(tsv)["lexicality"])
+        features = ROUTING.compute_quality_features(result["text"],tesseract_quality=result)
+        self.assertEqual(features["tesseract_quality"]["text"], result["text"])
+        self.assertEqual(ROUTING.parse_tesseract_tsv(tsv,plain),result)
+        self.assertEqual(ROUTING.route_page(features,mode="enabled",is_scan_candidate=True),
+                         ROUTING.route_page(features,mode="enabled",is_scan_candidate=True))
+
+    def test_tables_numbered_clauses_and_single_schema_line_are_retained(self):
+        tsv = integrity_tsv()
+        for plain in ("1. Legal clause\n2. Another clause", "year\ttotal\n2020\t50\n2021\t60",
+                      "Normal prose\n" + tsv.splitlines()[2],
+                      "\n".join("\t".join(str(i+j) for j in range(12)) for i in range(10,30))):
+            with self.subTest(plain=plain):
+                result=ROUTING.parse_tesseract_tsv(tsv,plain)
+                self.assertEqual(result["text"],plain)
+                self.assertFalse(result["text_integrity"]["invalid"])
+
+    def test_empty_and_valid_plain_text_keep_existing_selection(self):
+        tsv=integrity_tsv()
+        self.assertTrue(ROUTING.parse_tesseract_tsv(tsv)["text"])
+        valid=ROUTING.parse_tesseract_tsv(tsv,"Valid OCR text")
+        self.assertEqual(valid["text"],"Valid OCR text")
+        self.assertEqual(valid["word_count"],3)
+        self.assertEqual(valid["tsv_word_count"],20)
+
+    def test_corrupt_plain_without_tsv_is_explicit_failure(self):
+        plain="OCR prefix\n" + "\n".join(integrity_tsv().splitlines()[2:])
+        result=ROUTING.parse_tesseract_tsv("",plain)
+        self.assertEqual(result["text"],"")
+        self.assertFalse(result["execution_succeeded"])
+        self.assertIn("tesseract_plain_text_invalid_no_usable_tsv",result["warnings"])
+
+
 class OcrRoutingTests(unittest.TestCase):
     def test_clean_digital_page_does_not_route(self) -> None:
         text = "This is a clean Government of Canada report with useful text."

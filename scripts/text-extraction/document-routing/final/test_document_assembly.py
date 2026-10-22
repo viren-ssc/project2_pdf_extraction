@@ -335,6 +335,32 @@ class AssemblyIntegrationTests(unittest.TestCase):
         )
         return run
 
+    def test_historical_contaminated_tesseract_recovers_without_artifact_writes(self):
+        from test_ocr_routing import integrity_tsv
+        for missing_tsv in (False,True):
+            with self.subTest(missing_tsv=missing_tsv), tempfile.TemporaryDirectory() as tmp:
+                run=self.build_run(Path(tmp),"failed")
+                manifest=json.loads((run/"routing_manifest.json").read_text())
+                page=manifest["pages"][1];page["routes"]=[];page["selected_text_source"]="tesseract"
+                tsv=integrity_tsv();folder=run/"pages/tesseract";folder.mkdir(parents=True)
+                txt=folder/"page_002.txt";raw=folder/"page_002.tsv"
+                txt.write_text("Normal prose\n"+"\n".join(tsv.splitlines()[2:]));raw.write_text(tsv)
+                page["tesseract_quality"]={"raw_text_file":str(txt),"raw_tsv_file":str(raw)}
+                write_json(run/"routing_manifest.json",manifest)
+                if missing_tsv:raw.unlink()
+                before=txt.read_bytes();document=ASSEMBLY.assemble_document(run)
+                self.assertEqual(txt.read_bytes(),before)
+                self.assertEqual(ASSEMBLY.assemble_document(run),document)
+                record=document["pages"][1]
+                self.assertTrue(record["tesseract_text_integrity"]["warnings"])
+                self.assertNotIn("5\t1\t",document["training_text"])
+                if missing_tsv:
+                    self.assertEqual(record["final_text_source"],"docling")
+                    self.assertEqual(document["assembly"]["status"],"incomplete")
+                else:
+                    self.assertEqual(record["final_text_source"],"tesseract")
+                    self.assertIn("The government of Canada",document["training_text"])
+
     def test_accepted_chandra_page_and_granite_visual(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             document = ASSEMBLY.assemble_document(self.build_run(Path(temporary), "success"))
