@@ -124,7 +124,18 @@ def _pool(scope, path, root):
     return 'processing'
 
 
-def _guard(controller, scope):
+def _guard(controller, scope, state):
+    # Caller owns admission. Compaction cannot seal a unit with any active
+    # document reservation, and admission refuses already compacted units.
+    # This coherent reservation is therefore sufficient authority for its
+    # document or shared-unit writer; do not wait under admission on unrelated
+    # control-state readers. Scopes without that reservation still check
+    # historical authority, including a crash after the compact DB commit.
+    if ((scope[0] == 'document' and
+            state['active'].get(scope[2], {}).get('unit_id') == scope[1]) or
+            (scope[0] == 'unit' and any(item['unit_id'] == scope[1]
+                                      for item in state['active'].values()))):
+        return
     if scope[0] != 'system':
         from control_state import ControlState
         from work_units import LeaseHeld
@@ -224,7 +235,7 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
         recover_pending(controller, view, scope)
         actual = measure(controller, view, scope)
         with controller.locked() as state:
-            _guard(controller, scope)
+            _guard(controller, scope, state)
             # A locator ticket may have appeared/disappeared while the detached
             # system census ran. Recheck under admission only on that overlap;
             # the monotonic epoch detects even a create+finish ABA interval.
@@ -330,3 +341,72 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
             _local.scope = None
             _local.exclusive = False
             _local.dirty_files = None
+
+
+class PreparedWrites:
+    """Buffer only encoded same-document bytes; lock only during short writes.
+
+    Preparation/inference happens before add(). Large single files keep the
+    individual path. A flush reuses the durable upper bound/crash protocol,
+    never a guessed whole-document allowance or a lease expiration.
+    """
+    def __init__(self):
+        self.pending = []
+        self.bytes = 0
+
+    def add(self, path, data):
+        if not isinstance(data, bytes):
+            raise TypeError('Prepared writes require encoded bytes')
+        if '..' in Path(path).parts:
+            raise ValueError('Prepared writes require direct document paths')
+        if self.pending and Path(path).parent != self.pending[0][0].parent:
+            from resource_admission import charged_path
+            found = charged_path(self.pending[0][0])
+            if found and scope_for(found[0].root, Path(path)) != scope_for(found[0].root, self.pending[0][0]):
+                raise ValueError('Prepared writes escape their document scope')
+        if self.pending and (Path(path).parent != self.pending[0][0].parent or
+                             len(self.pending) >= 32 or self.bytes + len(data) > 8*1024*1024):
+            self.flush()
+        self.pending.append((Path(path), data))
+        self.bytes += len(data)
+        if self.bytes >= 8*1024*1024:
+            self.flush()
+
+    def flush(self):
+        if not self.pending:
+            return
+        from common import write_bytes_secure
+        from resource_admission import charged_path, artifact_limit, ResourcePaused, _local
+        files = self.pending
+        found = charged_path(files[0][0])
+        if found is None:
+            for path, data in files:
+                write_bytes_secure(path, data)
+        else:
+            controller = found[0]
+            scope = scope_for(controller.root, files[0][0])
+            if scope[0] != 'document' or getattr(_local, 'root', None) is not None:
+                raise ValueError('Prepared writes require an independent document scope')
+            missing, parents = set(), set()
+            for path, data in files:
+                if '..' in path.parts or any(p.is_symlink() for p in [path, *path.parents]
+                                             if controller.root in p.parents):
+                    raise ValueError('Prepared writes require direct document paths')
+                if scope_for(controller.root, path) != scope:
+                    raise ValueError('Prepared writes escape their document scope')
+                limit = artifact_limit(path)
+                if limit is not None and len(data) > limit:
+                    raise ResourcePaused('oversized_artifact', path=str(path), bytes=len(data), limit=limit)
+                parents.add(path.parent)
+                missing.update(p for p in [path.parent, *path.parent.parents]
+                               if p != controller.root and controller.root in p.parents and not p.exists())
+            # Final entries plus one sequential atomic temp, missing directories,
+            # and one quantum per touched parent cover metadata growth.
+            # Reuse operation's entries*quantum allocation allowance. Its own
+            # missing-parent allowance can conservatively charge some twice.
+            entries = len(files) + 1 + len(missing) + len(parents)
+            with operation(controller, files[0][0], self.bytes, entries):
+                for path, data in files:
+                    write_bytes_secure(path, data)
+        self.pending = []
+        self.bytes = 0

@@ -804,6 +804,8 @@ def run_docling_extraction(
     for widget in inspection.get("widgets", []):
         widgets_by_page[int(widget["page_number"])].append(widget)
 
+    from resource_accounting import PreparedWrites
+    prepared_text = PreparedWrites()
     pages: list[dict[str, Any]] = []
     routing_decisions: list[dict[str, Any]] = []
     chandra_tasks: list[dict[str, Any]] = []
@@ -855,7 +857,7 @@ def run_docling_extraction(
         ]
 
         page_text_path = page_text_folder / f"page_{page_number:03d}.txt"
-        write_text_secure(page_text_path, text)
+        prepared_text.add(page_text_path, text.encode("utf-8"))
 
         page_width = float(inspection_page.get("width", 0.0) or 0.0)
         page_height = float(inspection_page.get("height", 0.0) or 0.0)
@@ -1271,6 +1273,7 @@ def run_docling_extraction(
             }
         )
 
+    prepared_text.flush()
     reliable_document_parts: list[str] = []
     for page in pages:
         source = page.get("selected_text_source")

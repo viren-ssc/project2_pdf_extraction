@@ -88,6 +88,40 @@ with artifact(target,1024):
             self.assertEqual(proc.returncode,0,err)
         self.assertTrue(all((folder/'output').read_bytes()==b'document' for folder in self.folders))
 
+    def test_active_document_writers_do_not_wait_for_unrelated_control_state(self):
+        from control_state import record_lock
+        code = """
+from pathlib import Path
+from common import write_bytes_secure
+write_bytes_secure(Path(sys.argv[2]),b'independent document')
+Path(sys.argv[3]).touch()
+"""
+        targets = [folder/'output' for folder in self.folders] + [self.unit.folder/'shared-output']
+        ready = [self.root/f'control-ready-{i}' for i in range(len(targets))]
+        with record_lock(self.root, '.state.lock'):
+            procs = [self.child(code, target, ready[i]) for i, target in enumerate(targets)]
+            self.wait_for(*ready)
+        for proc in procs:
+            _, error = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, error)
+        state = self.admission.read_state()
+        self.assertEqual(len(state['active']), 2)
+        self.assertTrue(all(not item.get('write_in_progress') for item in state['active'].values()))
+        self.assertTrue(all(target.read_bytes() == b'independent document' for target in targets))
+        self.assertFalse(state['units'][self.unit.unit_id].get('write_in_progress'))
+
+    def test_inactive_or_wrong_unit_document_still_checks_compact_authority(self):
+        from resource_accounting import _guard
+        from work_units import LeaseHeld
+        doc = self.docs[0]['document_id']
+        # A stale path must never borrow another unit's reservation.
+        for state in ({'active': {}}, {'active': {doc: {'unit_id': 'g0001-u00001'}}}):
+            with self.subTest(state=state), patch('control_state.ControlState.get', return_value={'authoritative': True}):
+                with self.assertRaises(LeaseHeld):
+                    _guard(self.admission, ('document', self.unit.unit_id, doc), state)
+                with self.assertRaises(LeaseHeld):
+                    _guard(self.admission, ('unit', self.unit.unit_id), state)
+
     def test_killed_writer_cannot_free_or_double_spend_reserved_capacity(self):
         quantum=2*os.statvfs(self.root).f_frsize
         self.admission.configure({'reserve_bytes_per_document':1,'reserve_entries_per_document':1,
@@ -375,6 +409,176 @@ with artifact(target,180000):
         with self.assertRaisesRegex(ValueError,'Unsupported admission ledger'):
             self.admission.configure({})
         self.assertEqual(self.admission.path.read_bytes(),before)
+
+
+    def test_prepared_writes_barriers_follow_batches_and_exact_scope_census(self):
+        from resource_accounting import PreparedWrites
+        from resource_admission import _atomic
+        batch = PreparedWrites()
+        with patch('resource_admission._atomic', wraps=_atomic) as atomic, \
+                patch('resource_admission.census', wraps=census) as scan:
+            for i in range(100):
+                batch.add(self.folders[0]/'new'/'nested'/str(i), b'prepared text')
+            batch.flush()
+        self.assertEqual(atomic.call_count, 8)  # four <=32-file batches, reserve+settle
+        self.assertEqual(scan.call_count, 8)  # existing pre/post census protocol
+        state = json.loads(self.admission.path.read_text())
+        item = state['active'][self.docs[0]['document_id']]
+        self.assertNotIn('write_in_progress', item)
+        self.assertEqual(item['usage'], census([self.folders[0]]))
+        self.assertEqual(len(list((self.folders[0]/'new/nested').iterdir())), 100)
+
+    def test_prepared_scope_escape_and_individual_size_refused_before_any_write(self):
+        from resource_accounting import PreparedWrites
+        for destination in (self.folders[1]/'other', self.unit.folder/'models/other',
+                            self.root/'dataset/other', self.root/'plan/other',
+                            self.folders[0]/'..'/self.docs[1]['document_id']/'other'):
+            batch = PreparedWrites()
+            batch.add(self.folders[0]/'first', b'a')
+            with self.assertRaises(ValueError):
+                batch.add(destination, b'b')
+                batch.flush()
+            self.assertFalse((self.folders[0]/'first').exists())
+            self.assertFalse(destination.exists())
+        self.admission.configure({'max_artifact_bytes': 8})
+        batch = PreparedWrites()
+        batch.add(self.folders[0]/'small', b'a')
+        batch.add(self.folders[0]/'large', b'x'*9)
+        with self.assertRaises(ResourcePaused): batch.flush()
+        self.assertFalse((self.folders[0]/'small').exists())
+        self.assertFalse((self.folders[0]/'large').exists())
+
+    def test_prepared_topup_is_durable_before_write_and_capacity_failure_writes_nothing(self):
+        from resource_accounting import PreparedWrites
+        import common
+        original = common.write_bytes_secure
+        def checked(path, data):
+            state = json.loads(self.admission.path.read_text())
+            item = state['active'][self.docs[0]['document_id']]
+            marker = item['write_in_progress']
+            self.assertEqual(marker['upper'], item['usage'])
+            self.assertGreater(marker['bytes'], len(data))
+            self.assertGreater(marker['entries'], 1)
+            return original(path, data)
+        batch = PreparedWrites()
+        for i in range(4): batch.add(self.folders[0]/str(i), b'x'*1024)
+        with patch('common.write_bytes_secure', side_effect=checked): batch.flush()
+        usage = self.admission.snapshot()['telemetry']['usage']['allocated_bytes']
+        self.admission.configure({'max_temp_bytes': usage+1})
+        batch.add(self.folders[1]/'refused', b'x'*10000)
+        with self.assertRaises(ResourcePaused): batch.flush()
+        self.assertFalse((self.folders[1]/'refused').exists())
+
+    def test_prepared_compute_has_no_lock_and_each_flush_releases_stripe(self):
+        from resource_accounting import PreparedWrites
+        from resource_admission import _local
+        import resource_accounting
+        original = resource_accounting.scope_lock
+        batch = PreparedWrites()
+        with patch('resource_accounting.scope_lock', wraps=original) as stripe:
+            batch.add(self.folders[0]/'first', b'a')
+            self.assertEqual(stripe.call_count, 0)
+            self.assertIsNone(getattr(_local, 'root', None))
+            batch.flush()
+            self.assertEqual(stripe.call_count, 1)
+            self.assertIsNone(getattr(_local, 'root', None))
+        self.assertFalse(self.admission.retire(self.unit))
+
+    def test_prepared_process_death_bound_survives_and_recovery_is_exact(self):
+        from resource_accounting import PreparedWrites
+        stages = ('before_reserve', 'after_reserve', 'first_file', 'mid_files',
+                  'payload_before_fsync', 'some_fsynced', 'before_census',
+                  'after_census', 'final_replace', 'topup')
+        code = r'''
+from pathlib import Path
+import os,json
+import common,resource_accounting as acc,resource_admission as adm
+stage,folder=sys.argv[2],Path(sys.argv[3]); controller=adm.Admission(Path(sys.argv[4]))
+atomic,measure,write,fsync,replace=adm._atomic,acc.measure,common.write_bytes_secure,os.fsync,os.replace
+counts={'atomic':0,'measure':0,'write':0}
+def die():os._exit(73)
+def a(path,state):
+    counts['atomic']+=1
+    if counts['atomic']==1 and stage=='before_reserve':die()
+    if counts['atomic']==2 and stage=='after_census':die()
+    value=atomic(path,state)
+    if counts['atomic']==1 and stage in ('after_reserve','topup'):die()
+    return value
+def m(*args,**kwargs):
+    counts['measure']+=1
+    if counts['measure']==2 and stage=='before_census':die()
+    return measure(*args,**kwargs)
+def w(path,data):
+    value=write(path,data);counts['write']+=1
+    if stage=='first_file' and counts['write']==1:die()
+    if stage=='mid_files' and counts['write']==2:die()
+    return value
+def sync(fd):
+    name=os.readlink('/proc/self/fd/'+str(fd))
+    if '.partial' in name and stage=='payload_before_fsync':die()
+    value=fsync(fd)
+    if '.partial' in name and stage=='some_fsynced':die()
+    return value
+def rename(source,destination):
+    if Path(destination)==controller.path and counts['atomic']==2 and stage=='final_replace':die()
+    return replace(source,destination)
+adm._atomic=a;acc.measure=m;common.write_bytes_secure=w;os.fsync=sync;os.replace=rename
+batch=acc.PreparedWrites()
+for i in range(4):batch.add(folder/str(i),b'x'*20000)
+batch.flush()
+raise AssertionError('crash point not reached')
+'''
+        for stage in stages:
+            with self.subTest(stage=stage):
+                folder = self.folders[0]/stage
+                proc = self.child(code, stage, folder, self.root)
+                out, err = proc.communicate(timeout=20)
+                self.assertEqual(proc.returncode, 73, err)
+                state = json.loads(self.admission.path.read_text())
+                item = state['active'][self.docs[0]['document_id']]
+                if stage != 'before_reserve':
+                    self.assertIn('write_in_progress', item)
+                    physical = census([self.folders[0]])
+                    for key in ('entries','allocated_bytes'):
+                        self.assertLessEqual(physical[key], item['usage'][key])
+                self.assertFalse(self.admission.retire(self.unit))
+                batch = PreparedWrites()
+                for i in range(4): batch.add(folder/str(i), b'x'*20000)
+                batch.flush()
+                item = json.loads(self.admission.path.read_text())['active'][self.docs[0]['document_id']]
+                self.assertNotIn('write_in_progress', item)
+                self.assertEqual(item['usage'], census([self.folders[0]]))
+                # Interrupted atomic temp files stay charged until normal cleanup.
+                self.assertEqual([(folder/str(i)).read_bytes() for i in range(4)], [b'x'*20000]*4)
+                cleanup(folder)
+
+
+    def test_prepared_parent_removal_between_preparation_and_scope_ownership(self):
+        from contextlib import contextmanager
+        import resource_accounting as accounting
+        from resource_accounting import PreparedWrites
+        deep = self.folders[0]/'a'/'b'/'c'/'d'/'e'/'f'/'g'/'h'
+        mkdir(deep, parents=True, mode=0o700)
+        batch = PreparedWrites()
+        batch.add(self.folders[0]/'first', b'first')
+        batch.add(deep/'second', b'second')
+        original = accounting.scope_lock
+        removed = []
+        @contextmanager
+        def competing_mutation(controller, scope):
+            if not removed:
+                removed.append(True)
+                # Another authorized same-scope operation wins the stripe
+                # after preparation, before this batch acquires ownership.
+                cleanup(self.folders[0]/'a')
+            with original(controller, scope): yield
+        with patch('resource_accounting.scope_lock', side_effect=competing_mutation):
+            batch.flush()
+        self.assertEqual((self.folders[0]/'first').read_bytes(), b'first')
+        self.assertEqual((deep/'second').read_bytes(), b'second')
+        item = json.loads(self.admission.path.read_text())['active'][self.docs[0]['document_id']]
+        self.assertEqual(item['usage'], census([self.folders[0]]))
+        self.assertNotIn('write_in_progress', item)
 
 
 if __name__ == '__main__':

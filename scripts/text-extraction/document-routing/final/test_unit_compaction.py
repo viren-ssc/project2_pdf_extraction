@@ -276,6 +276,35 @@ class CompactTests(unittest.TestCase):
             self.assertEqual(compact_unit(self.root,unit.unit_id)['reason'],'active_document_reservation_or_claim')
         self.assertTrue(unit.folder.exists())
 
+    def test_prepared_batch_excludes_compaction_until_normal_release(self):
+        from resource_accounting import PreparedWrites
+        from resource_admission import mkdir, cleanup
+        import common
+        unit, ids = sealed(self.root)
+        admission = Admission(self.root)
+        admission.admit(unit, {'document_id':ids[0]}, reopen=True)
+        folder = unit.scratch/ids[0]
+        mkdir(folder, parents=True, mode=0o700)
+        original = common.write_bytes_secure
+        observed = []
+        def write(path, data):
+            state = json.loads(admission.path.read_text())
+            self.assertIn('write_in_progress', state['active'][ids[0]])
+            result = compact_unit(self.root, unit.unit_id)
+            self.assertIn(result['reason'], ('scratch_or_cleanup_pending',
+                                             'active_document_reservation_or_claim'))
+            observed.append(result)
+            return original(path, data)
+        batch = PreparedWrites()
+        batch.add(folder/'a', b'a')
+        batch.add(folder/'b', b'b')
+        with patch('common.write_bytes_secure', side_effect=write): batch.flush()
+        self.assertEqual(len(observed), 2)
+        cleanup(folder)
+        self.assertTrue(admission.release(unit, ids[0]))
+        cleanup(unit.scratch)
+        self.assertEqual(compact_unit(self.root, unit.unit_id)['state'], 'compacted')
+
     def test_model_and_commit_lease_refused(self):
         unit,_=sealed(self.root)
         for name in ('lease.json','lease-chandra.json','lease-granite.json'):

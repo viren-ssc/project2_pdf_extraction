@@ -691,7 +691,7 @@ def process_task(
 
 
 def write_result(task: dict[str, Any], result: dict[str, Any]) -> None:
-    from common import write_text_secure
+    from resource_accounting import PreparedWrites
     output_folder = Path(task["output_folder"])
     outputs = {
         "result.json": json.dumps(result, ensure_ascii=False, indent=2) + "\n",
@@ -700,5 +700,7 @@ def write_result(task: dict[str, Any], result: dict[str, Any]) -> None:
         "layout_blocks.json": json.dumps(result.get("layout_blocks") or [], ensure_ascii=False, indent=2) + "\n",
         "equations.json": json.dumps(result.get("equations") or [], ensure_ascii=False, indent=2) + "\n",
     }
+    prepared = PreparedWrites()
     for name, text in outputs.items():
-        write_text_secure(output_folder / name, text)
+        prepared.add(output_folder / name, text.encode("utf-8"))
+    prepared.flush()

@@ -102,10 +102,9 @@ DOCLING_SECONDS_PER_PAGE = 60
 
 
 def _extract_jobs(next_job, workers: int, *, unit_jobs=True) -> None:
-    """Persistent CPU slots; each advisory job retains its own logical unit."""
+    """Independent CPU slots, including per-PDF result persistence and release."""
     if workers < 1:
         raise ValueError('workers must be positive')
-    result_lock = threading.Lock()
 
     def drive():
         process = None
@@ -142,8 +141,7 @@ def _extract_jobs(next_job, workers: int, *, unit_jobs=True) -> None:
                             code = process.wait()
                             result = {'doc':document_id,'ok':False,'state':'resource_failure',
                                       'error':f'extraction worker exited with {code}'}
-                        with result_lock:
-                            on_result(result)
+                        on_result(result)
                 finally:
                     release()
         finally:
@@ -319,15 +317,19 @@ def _cpu_stage(unit: WorkUnit, protected: list[Path], capacity_wait: float = 0):
             controller.pause(unit,{**result['detail'],'document':doc})
             try: unit.record(doc,'resource_paused',stage='extract',detail=result['detail'])
             except ResourcePaused: pass
-            counts['paused'] += 1; paused_detail.append(result['detail']); return
+            with summary_lock:
+                counts['paused'] += 1; paused_detail.append(result['detail'])
+            return
         if not result['ok']:
             unit.record(doc,result['state'],stage='extract',error=result.get('error'),seconds=result.get('seconds'))
-            counts['failed'] += 1; return
+            with summary_lock: counts['failed'] += 1
+            return
         added_tasks = append_model_tasks(unit,[doc])
-        for kind,added in added_tasks.items(): task_counts[kind] += added
+        with summary_lock:
+            for kind,added in added_tasks.items(): task_counts[kind] += added
         unit.record(doc,'running',stage='extracted',seconds=result.get('seconds'))
         controller.transition(unit,doc,'waiting_models' if any(added_tasks.values()) else 'ready_to_commit')
-        counts['extracted'] += 1
+        with summary_lock: counts['extracted'] += 1
 
     def finish():
         if started_event[0]:

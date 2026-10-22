@@ -446,5 +446,37 @@ class ChandraWorkerTests(unittest.TestCase):
             self.assertTrue(result["attempts"][0]["retryable"])
 
 
+    def test_result_bundle_uses_one_durable_batch_and_preserves_all_bytes(self):
+        import gzip, hashlib, json, tempfile
+        from resource_admission import Admission, mkdir, _atomic
+        from work_units import WorkUnit, write_atomic
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            admission = Admission(root)
+            admission.configure({})
+            unit = WorkUnit(root, 'g0001-u00000')
+            doc = hashlib.sha256(b'chandra-bundle').hexdigest()
+            write_atomic(unit.folder/'plan.jsonl.gz', gzip.compress(
+                (json.dumps({'document_id':doc, 'sources':[]})+'\n').encode()))
+            admission.admit(unit)
+            folder = unit.scratch/doc/'chandra/page_001'
+            result = dict(status='success', raw_html='<p>é ∑</p>', parsed_markdown='é ∑',
+                          layout_blocks=[{'text':'é'}], equations=['∑'])
+            expected = {'result.json':json.dumps(result,ensure_ascii=False,indent=2)+'\n',
+                        'raw.html':'<p>é ∑</p>', 'page.md':'é ∑',
+                        'layout_blocks.json':json.dumps([{'text':'é'}],ensure_ascii=False,indent=2)+'\n',
+                        'equations.json':json.dumps(['∑'],ensure_ascii=False,indent=2)+'\n'}
+            for _ in range(2):
+                with mock.patch('resource_admission._atomic', wraps=_atomic) as atomic:
+                    WORKER.write_result({'output_folder':str(folder)}, result)
+                self.assertEqual(atomic.call_count, 2)
+                self.assertEqual({p.name:p.read_bytes() for p in folder.iterdir()},
+                                 {name:text.encode('utf-8') for name,text in expected.items()})
+            from resource_admission import census
+            item = json.loads(admission.path.read_text())['active'][doc]
+            self.assertEqual(item['usage'], census([unit.scratch/doc]))
+            self.assertNotIn('write_in_progress', item)
+
+
 if __name__ == "__main__":
     unittest.main()
