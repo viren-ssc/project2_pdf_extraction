@@ -36,6 +36,28 @@ class AccountingTests(unittest.TestCase):
         for folder in self.folders:
             mkdir(folder, parents=True)
 
+    def test_large_docling_projection_interruption_and_bounded_restart(self):
+        from canonical_document import read_docling_intermediate, write_docling_intermediate
+        from common import write_json
+        self.admission.configure({'max_artifact_bytes': 4096})
+        path = self.folders[0] / 'document.json'
+        logical = {'pages': {'1': {'size': {'width': 600, 'height': 800},
+                                   'image': {'uri': 'x' * 65536}}}, 'texts': []}
+        self.assertGreater(len(json.dumps(logical)), 4096)
+        child = self.child("from pathlib import Path;from canonical_document import write_docling_intermediate;"
+                           "import json,os;write_docling_intermediate(Path(sys.argv[2]),json.loads(sys.argv[3]));"
+                           "os._exit(73)", path, json.dumps(logical))
+        self.assertEqual(child.wait(10), 73)
+        self.assertTrue(path.is_file())
+        self.assertFalse((path.parent / 'routing_manifest.json').exists())
+        metadata = write_docling_intermediate(path, logical)
+        write_json(path.parent / 'routing_manifest.json', {'docling_intermediate': metadata})
+        self.assertEqual(read_docling_intermediate(path, metadata)['pages']['1']['size'],
+                         logical['pages']['1']['size'])
+        self.assertTrue(all(p.stat().st_size <= 4096 for p in path.parent.iterdir() if p.is_file()))
+        item = self.admission.read_state()['active'][self.docs[0]['document_id']]
+        self.assertEqual(item['usage'], census([path.parent]))
+
     def child(self, code, *args):
         proc = subprocess.Popen([sys.executable, '-B', '-c',
                                  'import sys;sys.path.insert(0,sys.argv[1]);'+code,

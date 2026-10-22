@@ -38,6 +38,7 @@ from common import (
     write_text_secure,
 )
 from forms import analyze_form_structure
+from canonical_document import write_docling_intermediate
 
 
 # ---------------------------------------------------------------------------
@@ -621,7 +622,9 @@ def run_docling_extraction(
 
     document_markdown = document.export_to_markdown()
     write_text_secure(output_folder / "document.md", document_markdown)
-    write_json(output_folder / "document.json", document.export_to_dict())
+    docling_intermediate = write_docling_intermediate(
+        output_folder / "document.json", document.export_to_dict()
+    )
 
     document_language_detection = detect_english_french_language(
         surrounding_language_text(document_markdown)
@@ -1325,6 +1328,7 @@ def run_docling_extraction(
 
     manifest = {
         "schema_version": "routing-manifest-2.2",
+        "docling_intermediate": docling_intermediate,
         "pipeline_version": PIPELINE_VERSION,
         "source_pdf": str(pdf_path),
         "output_folder": str(output_folder),

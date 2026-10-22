@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from canonical_document import (
+    read_docling_intermediate,
     build_canonical_forms,
     build_tables,
     docling_document_index,
@@ -150,7 +151,9 @@ def load_run_inputs(output_folder: Path) -> dict[str, Any]:
     return {
         "output_folder": output_folder,
         "manifest": manifest,
-        "docling": optional_json("document.json", {}),
+        "docling": read_docling_intermediate(
+            output_folder / "document.json", manifest.get("docling_intermediate")
+        ),
         "inspection_pages": {
             int(page["page_number"]): page for page in inspection.get("pages", [])
         },

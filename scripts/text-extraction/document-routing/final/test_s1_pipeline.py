@@ -403,8 +403,23 @@ class CommitAndPublishTests(unittest.TestCase):
     def test_crash_after_segment_before_journal_is_recovered_without_rewrite(self) -> None:
         import unit_runner as RUNNER
 
+        from canonical_document import write_docling_intermediate
+        from unittest.mock import patch
         with workspace() as root:
             unit, ids = self.prepare(root, 2)
+            for doc in ids:
+                folder = unit.scratch / doc
+                exported = json.loads((folder / "document.json").read_text())
+                exported["pages"] = {"1": {"image": {"uri": "x" * 65536}}}
+                metadata = write_docling_intermediate(folder / "document.json", exported)
+                manifest = json.loads((folder / "routing_manifest.json").read_text())
+                manifest["docling_intermediate"] = metadata
+                (folder / "routing_manifest.json").write_text(json.dumps(manifest))
+            UNITS.append_jsonl(unit.folder / "models/chandra.tasks.jsonl", [
+                {"key": ids[0] + ":chandra:1:0", "doc": ids[0], "task": {}}])
+            with patch.object(RUNNER, "_run_chandra_task", return_value={"status": "success"}) as model:
+                RUNNER.run_models(unit, "chandra", "http://fixture", "m")
+                self.assertEqual(model.call_count, 1)
             original = unit.record_many
             calls = []
 
@@ -425,6 +440,15 @@ class CommitAndPublishTests(unittest.TestCase):
             self.assertEqual(unit.summary(), {"complete": 2})
             self.assertEqual(len(list((unit.folder / "segments").glob("seg-*.json"))), 1)
             self.assertTrue(unit.is_committed())
+            # Restart finds authoritative CPU/model/commit results; no repeated work.
+            with patch.object(RUNNER, "_extract") as cpu, patch.object(RUNNER, "_run_chandra_task") as model:
+                RUNNER.run_cpu(unit, [], workers=1)
+                self.assertEqual(cpu.call_args.args[1], [])
+                RUNNER.run_models(unit, "chandra", "http://fixture", "m")
+                model.assert_not_called()
+                self.assertEqual(RUNNER.run_commit(unit)["committed"], 0)
+            finals = list(UNITS.read_jsonl(unit.folder / "models/chandra.results.jsonl"))
+            self.assertEqual(sum(row.get("final") is True for row in finals), 1)
 
 
 if __name__ == "__main__":

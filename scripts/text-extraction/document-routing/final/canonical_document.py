@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from common import sha256_file
+from common import read_json, sha256_file, write_json
 
 
 PDF_FIELD_IS_PASSWORD = 1 << 13
@@ -612,6 +612,38 @@ def resolve_document_id(source_pdf: Path) -> str:
     raise FileNotFoundError(
         "Canonical document identity requires source.pdf or the original source PDF"
     )
+
+
+def write_docling_intermediate(path: Path, document: dict[str, Any]) -> dict[str, Any]:
+    """Persist assembly inputs without unused rendered page images.
+
+    Crops/routing still use the unchanged live Docling object. Only page.image
+    is omitted: assembly consumes page.size and never deserializes these images.
+    Encoding and hashing occur outside artifact/accounting write scopes.
+    """
+    projected = dict(document)
+    projected["pages"] = {
+        number: {key: value for key, value in page.items() if key != "image"}
+        for number, page in (document.get("pages") or {}).items()
+    }
+    write_json(path, projected)
+    return {
+        "format": "docling-assembly-1",
+        "size_bytes": path.stat().st_size,
+        "sha256": sha256_file(path),
+    }
+
+
+def read_docling_intermediate(path: Path, metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Verify new checkpoints; retain compatibility with historical full exports."""
+    if metadata is not None:
+        if not path.is_file() or metadata != {
+            "format": "docling-assembly-1",
+            "size_bytes": path.stat().st_size,
+            "sha256": sha256_file(path),
+        }:
+            raise ValueError("Docling intermediate missing or integrity mismatch")
+    return read_json(path) if path.is_file() else {}
 
 
 def docling_page_number(item: dict[str, Any]) -> int | None:
