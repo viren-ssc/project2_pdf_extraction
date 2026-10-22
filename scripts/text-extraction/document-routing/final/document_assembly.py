@@ -671,21 +671,8 @@ def granite_visual(
     else:
         summary = read_optional_text(folder / "picture_summary.txt")
     compatible = bool(metadata and granite_result_is_compatible(metadata, task_type))
-    success = bool(
-        metadata
-        and metadata.get("status") == "success"
-        and compatible
-        and (chart_data if task_type == "chart" else summary)
-    )
-    status = (
-        "success" if success
-        else "language_mismatch" if metadata and metadata.get("status") == "language_mismatch"
-        else "failed" if metadata and metadata.get("status") == "failed"
-        else "missing"
-    )
     visual["granite_task_type"] = task_type
     visual["granite"] = {
-        "status": status,
         "compatible": compatible,
         "model_id": (metadata or {}).get("model_id"),
         "prompt_versions": copy.deepcopy((metadata or {}).get("prompt_versions")),
@@ -716,6 +703,15 @@ def granite_visual(
             description_status = "complete"
         except ValueError as error:
             description_status, description_reason = "invalid", str(error)
+    visual["granite"]["status"] = (
+        "success" if description_status == "complete"
+        else "language_mismatch" if metadata and (
+            metadata.get("status") == "language_mismatch"
+            or (metadata.get("response_language_validation") or {}).get("confident_mismatch")
+        )
+        else "failed" if metadata and metadata.get("status") == "failed"
+        else "missing"
+    )
     data_status = "not_requested" if task_type != "chart" else "missing"
     data_reason = None
     if task_type == "chart" and chart_data:

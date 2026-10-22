@@ -257,6 +257,26 @@ class CommitAndPublishTests(unittest.TestCase):
         unit.record_many((document_id, "running", {"stage": "extracted"}) for document_id in ids)
         return unit, ids
 
+    def test_commit_requires_every_planned_model_final(self) -> None:
+        import unit_runner as RUNNER
+        with workspace() as root:
+            unit, ids = self.prepare(root, 1)
+            doc = ids[0]
+            keys = [f"{doc}:granite:28:1", f"{doc}:granite:29:1"]
+            UNITS.append_jsonl(unit.folder / 'models/granite.tasks.jsonl',
+                              [{'key': key, 'doc': doc, 'task': {}} for key in keys])
+            for entries in ([], [{'key': keys[0], 'doc': doc, 'final': True}],
+                            [{'key': keys[1], 'doc': doc, 'final': False}]):
+                if entries:
+                    UNITS.append_jsonl(unit.folder / 'models/granite.results.jsonl', entries)
+                self.assertEqual(RUNNER.run_commit(unit)['committed'], 0)
+                self.assertTrue((unit.scratch / doc).exists())
+                self.assertFalse(list((unit.folder / 'segments').glob('*.parquet')))
+            UNITS.append_jsonl(unit.folder / 'models/granite.results.jsonl',
+                              [{'key': keys[1], 'doc': doc, 'final': True, 'status': 'failed'}])
+            # Terminal model failure is final, independently of content quality.
+            self.assertEqual(RUNNER.run_commit(unit)['committed'], 1)
+
     def test_q2_evidence_survives_commit_cleanup(self) -> None:
         import content_coverage as COVERAGE
         import dataset_output as OUTPUT

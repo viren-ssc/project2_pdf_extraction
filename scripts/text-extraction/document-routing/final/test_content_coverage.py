@@ -34,10 +34,53 @@ class VisualPublicationTests(unittest.TestCase):
     def test_description_survives_csv_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:
             v = self.visual(Path(tmp), data=None, output_warnings=[{'code': 'chart_csv_rejected', 'detail': 'Chart CSV rows have inconsistent column counts'}])
-            self.assertEqual(v['granite']['status'], 'missing')
+            self.assertEqual(v['granite']['status'], 'success')
             self.assertEqual(v['description']['summary'], 'The chart compares annual sales.')
             self.assertIsNone(v['description']['chart_data'])
             self.assertEqual(v['structured_data']['status'], 'invalid')
+            self.assertIsNone(v['structured_data']['data'])
+            self.assertEqual(v['representation']['description_status'], 'complete')
+            self.assertEqual(v['representation']['structured_data_status'], 'invalid')
+            self.assertEqual(v['granite']['evidence']['execution_status'], 'success')
+            self.assertEqual(v['granite']['evidence']['warnings'][0]['code'], 'chart_csv_rejected')
+            self.assertIn('inconsistent column counts', v['structured_data']['failure_reason'])
+
+    def test_result_status_negative_cases(self):
+        cases = [
+            ({'status': 'failed'}, 'failed'),
+            ({'status': 'language_mismatch'}, 'language_mismatch'),
+            ({'response_language_validation': {'publishable': False, 'confident_mismatch': True}}, 'language_mismatch'),
+            ({'prompt_versions': ['incompatible']}, 'missing'),
+            ({'summary': None}, 'missing'),
+            ({'summary': '```broken```'}, 'missing'),
+        ]
+        for changes, expected in cases:
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(self.visual(Path(tmp), **changes)['granite']['status'], expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.visual(root)
+            (root / 'charts/v/granite_metadata.json').unlink()
+            picture = {'page_picture_number': 1, 'granite_task_type': 'chart',
+                       'granite_output_folder': str(root / 'charts/v')}
+            self.assertEqual(A.granite_visual(root, 1, picture)['granite']['status'], 'missing')
+
+    def test_rejected_csv_satisfies_execution_requirement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = AssemblyIntegrationTests().build_run(Path(tmp), 'success')
+            v = self.visual(run, data=None, output_warnings=[
+                {'code': 'chart_csv_rejected', 'detail': 'Chart CSV rows have inconsistent column counts'}])
+            manifest = json.loads((run / 'routing_manifest.json').read_text())
+            manifest['pages'][0]['pictures'][0].update(
+                granite_task_type='chart', granite_output_folder=str(run / 'charts/v'))
+            write_json(run / 'routing_manifest.json', manifest)
+            d = A.assemble_document(run)
+            self.assertFalse(d['assembly']['unsatisfied_requirements'])
+            self.assertEqual(d['visuals'][0]['granite']['status'], 'success')
+            self.assertEqual(d['assembly']['status'], 'complete')
+            self.assertEqual(d['visuals'][0]['structured_data']['status'], 'invalid')
+            self.assertIsNone(d['visuals'][0]['structured_data']['data'])
+            self.assertEqual(d['visuals'][0]['description'], v['description'])
 
     def test_retained_description_without_data_is_not_training(self):
         from canonical_training import serialize_visual
