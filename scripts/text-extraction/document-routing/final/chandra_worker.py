@@ -484,6 +484,8 @@ def process_task(
     sender: Callable[[str, dict[str, Any], float], dict[str, Any]] = post_json,
     timeout_seconds: float = 900.0,
     max_attempts: int = MAX_ATTEMPTS,
+    previous_attempts: list[dict[str, Any]] | None = None,
+    on_attempt: Callable | None = None,
     request_id_prefix: str | None = None,
 ) -> dict[str, Any]:
     """Process one page at most twice; retain the best available failed output."""
@@ -507,6 +509,9 @@ def process_task(
     layout_blocks: list[dict[str, Any]] = []
     equations: list[dict[str, Any]] = []
     output_warnings: list[dict[str, str]] = []
+    previous_attempts = previous_attempts or []
+    if len(previous_attempts) > max_attempts:
+        raise ValueError("Semantic attempt budget exceeded in durable progress")
     for attempt_number in range(1, max_attempts + 1):
         attempt_started = time.perf_counter()
         request_started_epoch = int(time.time() * 1000) / 1000
@@ -522,12 +527,15 @@ def process_task(
         validation_started: float | None = None
         try:
             inference_started = time.perf_counter()
-            if sender is post_json:
-                response = sender(
-                    endpoint, payload, timeout_seconds, request_id=request_id
-                )
+            if attempt_number <= len(previous_attempts):
+                response = previous_attempts[attempt_number-1].get("raw_response")
+                if response is None:
+                    raise ValueError(previous_attempts[attempt_number-1].get("error", "Prior semantic request failed"))
             else:
-                response = sender(endpoint, payload, timeout_seconds)
+                from model_services import guarded_request
+                response = guarded_request(endpoint, lambda: (
+                    sender(endpoint, payload, timeout_seconds, request_id=request_id)
+                    if sender is post_json else sender(endpoint, payload, timeout_seconds)))
             inference_seconds = time.perf_counter() - inference_started
             validation_started = time.perf_counter()
             final_text = extract_response_text(response)
@@ -593,7 +601,6 @@ def process_task(
             })
             if not repeated:
                 status = "success"
-                break
         except (OSError, ValueError, urllib.error.URLError) as error:
             if inference_seconds == 0.0:
                 inference_seconds = time.perf_counter() - inference_started
@@ -615,6 +622,10 @@ def process_task(
                 "retryable": request_failure_is_retryable(error),
                 "raw_response": response,
             })
+        if attempt_number > len(previous_attempts) and on_attempt is not None:
+            on_attempt(attempts)
+        if status == "success":
+            break
     best_effort = status == "failed" and best is not None
     if best_effort:
         _, final_text, parsed_markdown, layout_blocks, equations = best

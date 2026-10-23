@@ -239,6 +239,10 @@ class Admission:
 
     def _check_reservations(self, state, path=None, operation_bytes=0, operation_entries=0, new_document=False):
         limits = state['limits']
+        if new_document and state.get('model_services') and len(state['active']) > self.cpu_admission_limit(state):
+            raise AdmissionBlocked('active_work_budget', counter='model_backlog',
+                                   pressure=state.get('model_pressure', {}).get('state'),
+                                   limit=self.cpu_admission_limit(state))
         processing, staging = self._pools(state)
         # Separate document reservations from shared unit state and staging.
         estimated = dict(processing)
@@ -375,6 +379,9 @@ class Admission:
                              'claimed_epoch':time.time()}
             if model_kind is not None:
                 item['claim'].update(model_kind=model_kind, endpoint=endpoint)
+                if hasattr(endpoint, 'record'):
+                    item['claim'].update(endpoint_generation=endpoint.record['generation'],
+                                         logical_service=endpoint.record['logical_service'])
             item['state'] = role
             _atomic(self.path, state)
         try:
@@ -386,12 +393,66 @@ class Admission:
                     del item['claim']
                     _atomic(self.path, state)
 
-    def transition(self, unit, doc, phase):
+    def transition(self, unit, doc, phase, *, model_kind=None, model_finals=0):
         with self.locked() as state:
             item = state['active'].get(doc)
             if item and item['unit_id'] == unit.unit_id:
                 item['state'] = phase
+                if model_kind and model_finals and state.get('model_services'):
+                    now = time.time(); history = state.setdefault('model_terminal_bins', {}).setdefault(model_kind, {})
+                    bucket = str(int(now//10)); ready = state.get('model_pressure', {}).get('models', {}).get(model_kind, {}).get('ready', 0)
+                    history.setdefault(bucket, dict(count=0, ready=ready))['count'] += model_finals
+                    for key in list(history):
+                        if now-int(key)*10 > 300: del history[key]
                 _atomic(self.path, state)
+
+    @staticmethod
+    def cpu_admission_limit(state):
+        cap = state['limits']['max_active_documents']
+        if not state.get('model_services'): return cap
+        p = state.get('model_pressure', {})
+        if time.time()-p.get('observed_at', 0) > 75 or p.get('state') == 'PAUSED': return 0
+        return max(1, cap//2) if p.get('state') == 'THROTTLED' else cap
+
+    def bind_model_services(self, root, **thresholds):
+        config = dict(root=str(Path(root).resolve()), throttle_minutes=10, pause_minutes=30,
+                      pause_resume_minutes=15, resume_minutes=5, rate_started_at=time.time())
+        if any(k not in config or k in ('root','rate_started_at') or not isinstance(v, (int,float)) or v <= 0 for k,v in thresholds.items()):
+            raise ValueError('Invalid model pressure thresholds')
+        config.update(thresholds)
+        if not config['resume_minutes'] < config['throttle_minutes'] < config['pause_resume_minutes'] < config['pause_minutes']:
+            raise ValueError('Pressure hysteresis thresholds must be ordered')
+        with self.locked() as state:
+            prior = state.get('model_services')
+            if prior:
+                if prior['root'] != config['root']: raise ValueError('Model service deployment cannot change within a run')
+                return
+            state['model_services'] = config
+            state['model_pressure'] = dict(state='PAUSED', observed_at=0, models={})
+            _atomic(self.path, state)
+
+    def endpoint_lost(self, endpoint):
+        with self.locked() as state:
+            losses = state.setdefault('model_endpoint_losses', {})
+            key = endpoint.record['logical_service']
+            losses[key] = dict(generation=endpoint.record['generation'], retry_after=time.time()+30)
+            _atomic(self.path, state)
+
+    def refresh_model_pressure(self, pending):
+        from model_services import discover, pressure, event
+        state = self.read_state(); config = state.get('model_services')
+        if not config: return None
+        now = time.time()
+        if now-state.get('model_pressure', {}).get('observed_at', 0) < 15: return state['model_pressure']
+        ready = {k:len(discover(config['root'], k)) for k in ('chandra','granite')}
+        with self.locked() as state:
+            if now-state.get('model_pressure', {}).get('observed_at', 0) < 15: return state['model_pressure']
+            prior = state.get('model_pressure', {}).get('state', 'NORMAL')
+            value = pressure(prior, pending, ready, state.get('model_terminal_bins', {}), now, config)
+            state['model_pressure'] = value
+            _atomic(self.path, state)
+        if prior != value['state']: event(config['root'], 'admission_pressure', run_root=str(self.root), **value)
+        return value
 
     def pause(self, unit, detail):
         with self.locked() as state:
@@ -519,7 +580,11 @@ class Admission:
             inspection = self.root/'scratch'/item['unit_id']/doc/'pymupdf_inspection.json'
             try:
                 pages = int(json.loads(inspection.read_text()).get('page_count') or 0)
-            except FileNotFoundError:
+            except (FileNotFoundError, NotADirectoryError):
+                # Optional telemetry from an unlocked, possibly stale ledger view.
+                # Commit cleanup can remove the scratch hierarchy while observed.
+                # ENOTDIR is equivalent to ENOENT only for this observation;
+                # permission/I/O errors and malformed data must still propagate.
                 pages = 0
             tasks = pending = 0
             for kind in ('chandra','granite'):

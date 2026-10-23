@@ -380,7 +380,8 @@ def _run_chandra_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
     task = item["task"]
     run_folder = Path(task["source_run_folder"]).resolve()
     result = chandra_worker.process_task(task, {run_folder}, endpoint=endpoint, model_id=model_id,
-                                         request_id_prefix=item["key"])
+                                         request_id_prefix=item["key"], previous_attempts=item.get("semantic_attempts"),
+                                         on_attempt=item.get("on_semantic_attempt"))
     chandra_worker.write_result(task, result)
     from content_coverage import compact_model_evidence
     return {"status": result.get("status"), "error": result.get("error"),
@@ -455,15 +456,54 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
 
     results_path = unit.folder / "models" / f"{kind}.results.jsonl"
     lock = threading.Lock()
+    lost = threading.Event()
     counts = {"processed": 0, "failed": 0, "transient": 0}
 
     def process(item: dict[str, Any]) -> None:
         started = time.perf_counter()
         previous = done.get(item["key"], {})
         attempt = int(previous.get("attempt", 0)) + 1
+        from model_services import ServiceLost, Endpoint
+        import hashlib
+        progress_path = unit.scratch/item['doc']/'model_progress'/(hashlib.sha256(item['key'].encode()).hexdigest()+'.json')
+        def progress(attempts):
+            entry = dict(key=item['key'], doc=item['doc'], attempt=attempt,
+                         status='semantic_progress', final=False, semantic_progress_file=str(progress_path),
+                         semantic_model_attempts=len(attempts), endpoint=str(endpoint),
+                         endpoint_generation=getattr(endpoint, 'record', {}).get('generation'),
+                         finished_epoch=time.time())
+            try:
+                write_json(progress_path, attempts)
+                with lock:
+                    append_jsonl(results_path, [entry]); done[item['key']] = entry
+            except OSError as error:
+                raise ResourcePaused('model_progress_durability', error=str(error)) from error
         try:
-            outcome = runner(item, endpoint, model_id)
+            if isinstance(endpoint, Endpoint) and not endpoint.valid():
+                raise ServiceLost('Endpoint unavailable before task dispatch')
+            try:
+                semantic_attempts = (json.loads(progress_path.read_text()) if progress_path.exists()
+                                     else previous.get('semantic_attempts', [])) if isinstance(endpoint, Endpoint) else []
+                if not isinstance(semantic_attempts, list) or len(semantic_attempts) > 2 or any(not isinstance(a, dict) for a in semantic_attempts):
+                    raise ValueError('Invalid durable semantic-attempt checkpoint')
+            except (OSError, ValueError) as error:
+                raise ResourcePaused('semantic_progress_corrupt', error=str(error)) from error
+            work = dict(item, semantic_attempts=semantic_attempts,
+                        on_semantic_attempt=progress) if isinstance(endpoint, Endpoint) else item
+            outcome = runner(work, endpoint, model_id)
             final = True
+        except ServiceLost as error:
+            partial = done.get(item['key'], previous)
+            outcome = dict(status='infrastructure_retry', error=str(error),
+                           semantic_progress_file=str(progress_path),
+                           semantic_model_attempts=partial.get('semantic_model_attempts', 0),
+                           transport_failures=previous.get('transport_failures', 0)+1,
+                           endpoint_generation=getattr(endpoint, 'record', {}).get('generation'))
+            attempt = int(previous.get('attempt', 0))
+            final = False
+            lost.set()
+            counts['infrastructure_retries'] = counts.get('infrastructure_retries', 0)+1
+            if isinstance(endpoint, Endpoint): Admission(unit.root).endpoint_lost(endpoint)
         except Exception as error:
             from content_coverage import compact_model_evidence
             outcome = {"status": "failed" if kind == "chandra" else "transient_failure",
@@ -480,6 +520,11 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                  "finished_epoch": time.time(),
                  "task_wait_seconds": (round(time.time()-float(item["created_epoch"])-(time.perf_counter()-started),3)
                                        if item.get("created_epoch") else None), **outcome}
+        if isinstance(endpoint, Endpoint):
+            entry['endpoint_generation'] = endpoint.record['generation']
+            entry.setdefault('transport_failures', previous.get('transport_failures', 0))
+            if final and kind == 'chandra':
+                entry['semantic_model_attempts'] = outcome.get('evidence', {}).get('attempt_count', 0)
         if previous.get("final") is True:
             entry["retry_base"] = attempt - 1
         elif "retry_base" in previous:
@@ -488,8 +533,18 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
             append_jsonl(results_path, [entry])
             done[item["key"]] = entry
             counts["processed"] += 1
-            counts["failed"] += outcome.get("status") != "success"
+            counts["failed"] += outcome.get("status") not in ("success", "infrastructure_retry")
             counts["transient"] += not final
+        if final and isinstance(endpoint, Endpoint) and progress_path.exists():
+            with mutation(progress_path):
+                progress_path.unlink(missing_ok=True)
+                fsync_directory(progress_path.parent)
+        if isinstance(endpoint, Endpoint):
+            from model_services import event
+            event(endpoint.folder.parent.parent, 'task_model_result', kind=kind, key=item['key'],
+                  final=final, status=entry['status'], generation=endpoint.record['generation'],
+                  semantic_model_attempts=entry.get('semantic_model_attempts'),
+                  transport_failures=entry.get('transport_failures', 0))
 
     @controlled_stage
     def process_document(unit, pair):
@@ -504,6 +559,7 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                 # The claim, not the initial task snapshot, is final-result
                 # authority. Another endpoint may have completed this PDF while
                 # we were choosing it. Never repeat an already final task.
+                claim_started = time.time()
                 current = _model_results(unit, kind)
                 for item in batch:
                     previous = current.get(item['key'], {})
@@ -513,6 +569,7 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                                 previous.get('attempt') != original.get('attempt')):
                             continue
                     done[item['key']] = previous
+                    if lost.is_set(): break
                     process(item)
                     current[item['key']] = done[item['key']]
 
@@ -520,7 +577,14 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                     _model_results(unit,k).get(task['key'],{}).get('final') is True
                     for k in MODEL_KINDS for task in read_jsonl(unit.folder/'models'/f'{k}.tasks.jsonl')
                     if task['doc']==doc)
-                Admission(unit.root).transition(unit,doc,'ready_to_commit' if all_final else 'waiting_models')
+                phase = 'ready_to_commit' if all_final else 'waiting_models'
+                from model_services import Endpoint
+                if isinstance(endpoint, Endpoint):
+                    Admission(unit.root).transition(unit, doc, phase, model_kind=kind,
+                        model_finals=sum(done.get(t['key'], {}).get('final') is True and
+                                         done.get(t['key'], {}).get('finished_epoch', 0) >= claim_started for t in batch))
+                else:
+                    Admission(unit.root).transition(unit, doc, phase)
             return True
         except AdmissionBlocked as error:
             if error.detail.get('reason') == 'unit_compacted':
@@ -531,6 +595,7 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
     seen = set()
 
     def candidates():
+        if lost.is_set(): return {}
         # Advisory skip avoids repeatedly contending for the first owned
         # PDF. Liveness queries stay outside global admission ownership;
         # claim() still arbitrates every race and is final authority.
@@ -609,6 +674,8 @@ def run_model_pool(units, kind: str, endpoint: str, model_id: str, concurrency: 
 
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='model-endpoint') as executor:
         while True:
+            from model_services import Endpoint
+            if isinstance(endpoint, Endpoint) and not endpoint.valid(): halt = True
             if not halt and len(running) < concurrency:
                 refresh()
             for key, stage in stages.items():

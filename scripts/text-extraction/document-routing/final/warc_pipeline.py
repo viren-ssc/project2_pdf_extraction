@@ -144,7 +144,20 @@ def command_models(args: argparse.Namespace) -> None:
 
     root = checked_root(args.root)
     endpoint = endpoint_from(args.endpoint)
-    verify_endpoint_model(endpoint, args.model_id)
+    service_record = getattr(args, 'service_record', None)
+    if service_record:
+        from model_services import current_record, Endpoint, locked
+        record = current_record(Path(service_record).parent)
+        if record is None: return 0
+        if record['model_id'] != args.model_id or args.concurrency != 1:
+            raise ValueError('Dynamic service requires expected model identity and concurrency=1')
+        endpoint = Endpoint(record, Path(service_record).parent)
+        if not endpoint.valid(force=True):
+            from resource_admission import Admission
+            Admission(root).endpoint_lost(endpoint)
+            return 0
+    else:
+        verify_endpoint_model(endpoint, args.model_id)
     exit_code = 0
     def units():
         return [unit for unit in selected_units(root, args.unit)
@@ -154,8 +167,16 @@ def command_models(args: argparse.Namespace) -> None:
         nonlocal exit_code
         print(json.dumps({"unit": unit.unit_id, "kind": args.kind, **result}), flush=True)
         exit_code = max(exit_code, stage_exit(result))
-    run_model_pool(units, args.kind, endpoint, args.model_id,
-                   args.concurrency, args.retry_failed, on_result=report)
+    if service_record:
+        try:
+            with locked(root/'locks'/f"endpoint-{args.kind}-{record['replica']}.lock", blocking=False):
+                run_model_pool(units, args.kind, endpoint, args.model_id,
+                               1, args.retry_failed, on_result=report)
+        except BlockingIOError:
+            return 0
+    else:
+        run_model_pool(units, args.kind, endpoint, args.model_id,
+                       args.concurrency, args.retry_failed, on_result=report)
     return exit_code
 
 
@@ -455,6 +476,7 @@ def build_parser() -> argparse.ArgumentParser:
     models = sub.add_parser("models", help="Run one model kind over unit task batches")
     models.add_argument("--unit", nargs="*")
     models.add_argument("--kind", choices=("chandra", "granite"), required=True)
+    models.add_argument("--service-record", type=Path)
     models.add_argument("--endpoint", required=True, help="host:port, URL, or endpoint.ready file")
     models.add_argument("--model-id", required=True)
     models.add_argument("--concurrency", type=int, default=1,

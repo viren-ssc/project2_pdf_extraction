@@ -247,11 +247,17 @@ class WorkUnit:
         return UnitLease(self.folder / "lease.json", owner or default_owner(), seconds)
 
 
+def pid_namespace() -> str:
+    """PID numbers are meaningful only within the same kernel PID namespace."""
+    try: return str(os.stat('/proc/self/ns/pid').st_ino)
+    except OSError: return 'unknown'
+
+
 def default_owner() -> str:
     array, task = os.environ.get("SLURM_ARRAY_JOB_ID"), os.environ.get("SLURM_ARRAY_TASK_ID")
     job = f"{array}_{task}" if array and task else os.environ.get("SLURM_JOB_ID", "local")
     cluster = os.environ.get("SLURM_CLUSTER_NAME", "")
-    return f"{socket.gethostname()}:{os.getpid()}:{job}:{cluster}"
+    return f"{socket.gethostname()}:{os.getpid()}:{job}:{cluster}:pidns={pid_namespace()}"
 
 
 def owner_is_alive(owner: str) -> bool:
@@ -261,6 +267,15 @@ def owner_is_alive(owner: str) -> bool:
     if len(parts) < 4:
         return True
     host, pid, job, cluster = parts[:4]
+    namespace = pid_namespace()
+    same_namespace = (namespace != 'unknown' and len(parts) > 4 and
+                      parts[4] == f'pidns={namespace}')
+    if host == socket.gethostname() and same_namespace:
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except ProcessLookupError: return False
+        except (PermissionError, ValueError): pass
     if job != "local":
         import subprocess
 
@@ -272,7 +287,7 @@ def owner_is_alive(owner: str) -> bool:
         if "Invalid job id" in listed.stderr:
             return False
         return listed.returncode != 0 or job in listed.stdout
-    if host != socket.gethostname():
+    if host != socket.gethostname() or (len(parts) > 4 and not same_namespace):
         return True
     try:
         os.kill(int(pid), 0)

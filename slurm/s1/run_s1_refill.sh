@@ -23,6 +23,9 @@ RAG_PYTHON=/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python
 REFILL="$PROJECT_ROOT/scripts/text-extraction/document-routing/final/pipeline_refill.py"
 args=(--root "$S1_ROOT" --role "$REFILL_ROLE" --budget-seconds "$REFILL_BUDGET_SECONDS"
       --interval "${REFILL_INTERVAL_SECONDS:-1}" --max-passes "${REFILL_MAX_PASSES:-1000}")
+if [[ -n "${MODEL_SERVICES_ROOT:-}" ]]; then
+    args+=(--service-root "$MODEL_SERVICES_ROOT")
+fi
 client_python="$RAG_PYTHON"
 case "$REFILL_ROLE" in
     cpu) args+=(--workers "${EXTRACT_WORKERS:-4}") ;;
@@ -31,7 +34,12 @@ case "$REFILL_ROLE" in
         : "${MODEL_KIND:?MODEL_KIND must be chandra or granite}"
         : "${SERVICE_ROOT:?Supply the existing resident service root}"
         replica="${MODEL_REPLICA:-${SLURM_ARRAY_TASK_ID:-0}}"
-        args+=(--kind "$MODEL_KIND" --endpoint "$SERVICE_ROOT/replica-$replica/endpoint.ready")
+        args+=(--kind "$MODEL_KIND")
+        if [[ -n "${MODEL_SERVICES_ROOT:-}" ]]; then
+            args+=(--replica "$replica")
+        else
+            args+=(--endpoint "$SERVICE_ROOT/replica-$replica/endpoint.ready")
+        fi
         case "$MODEL_KIND" in
             chandra)
                 client_python=/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-chandra-ocr2/bin/python

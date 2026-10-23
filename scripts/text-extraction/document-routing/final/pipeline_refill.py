@@ -24,7 +24,7 @@ CLI = Path(__file__).with_name('warc_pipeline.py')
 
 
 def work_view(root):
-    """Read existing bounded active state; no active-tree filesystem census."""
+    """Read bounded queues and refresh configured admission pressure, without census."""
     from generation_plan import planning_snapshot
     from control_state import ControlState
     state = Admission(root).snapshot()
@@ -84,7 +84,8 @@ def work_view(root):
     terminal = (totals['nonterminal_units']==0 and not state['active'] and
                 totals['unpublished_segments']==0 and control['backlog']==0 and
                 control['cleanup_pending']==0 and not state['units'])
-    return dict(**totals,models=backlog,live_claims=live_claims,
+    model_pressure = Admission(root).refresh_model_pressure({k:v['total_tasks'] for k,v in backlog.items()})
+    return dict(**totals,models=backlog,model_pressure=model_pressure,live_claims=live_claims,
                 cpu_claims=cpu_claims,model_claims=model_claims,
                 active_documents=len(state['active']),published_shards=state.get('published_shards',0),
                 compacted_units=control['compacted_units'],compaction_backlog=control['backlog'],
@@ -97,9 +98,19 @@ def commands(args, view):
     if args.role=='cpu':
         return [prefix+['cpu',*selected,'--workers',str(args.workers),'--capacity-wait','0']] if view['cpu'] else []
     if args.role=='models':
+        service = []
+        if getattr(args, 'service_root', None):
+            from model_services import discover
+            found = [e for e in discover(args.service_root, args.kind) if e.record['replica'] == args.replica]
+            if not found: return []
+            blocked = Admission(args.root).read_state().get('model_endpoint_losses', {}).get(found[0].record['logical_service'], {})
+            if blocked.get('generation') == found[0].record['generation'] and time.time() < blocked.get('retry_after', 0):
+                return []
+            args.endpoint = str(found[0])
+            service = ['--service-record', str(found[0].folder/'state.json')]
         return [prefix+['models',*selected,'--kind',args.kind,'--endpoint',args.endpoint,
                         '--model-id',args.model_id,'--concurrency',str(args.chandra_concurrency if args.kind=='chandra'
-                            else args.granite_concurrency)]] if view['models'][args.kind]['runnable_documents'] else []
+                            else args.granite_concurrency)]+service] if view['models'][args.kind]['runnable_documents'] else []
     # Existing commit/publish/compact transactions remain the only authority.
     # Flush terminal units so a small staged tail cannot block rolling admission.
     return [prefix+['commit',*selected],prefix+['publish','--flush'],prefix+['compact']]
@@ -135,12 +146,14 @@ def progress(view):
 def run(args, *, snapshot=work_view, execute=invoke, sleep=time.sleep, clock=time.monotonic, stop=None):
     if args.budget_seconds<=args.stop_margin or args.interval<1 or args.max_passes<1:
         raise ValueError('Budget must exceed stop margin; interval/max passes must be positive')
-    if args.role=='models' and not all((args.kind,args.endpoint,args.model_id)):
+    if args.role=='models' and not all((args.kind,args.endpoint or getattr(args, 'service_root', None),args.model_id)):
         raise ValueError('A model lane requires kind, endpoint and model ID')
     if not all(1 <= cap <= 32 for cap in (args.chandra_concurrency,args.granite_concurrency)):
         raise ValueError('Endpoint concurrency must be in 1..32')
     from control_state import checked_run
     args.root=checked_run(args.root)
+    if getattr(args, 'service_root', None):
+        Admission(args.root).bind_model_services(args.service_root)
     stop=stop or threading.Event()
     invocation=uuid.uuid4().hex
     deadline=clock()+args.budget_seconds-args.stop_margin
@@ -203,6 +216,8 @@ def parser():
     p.add_argument('--workers',type=int,default=4)
     p.add_argument('--kind',choices=('chandra','granite'))
     p.add_argument('--endpoint')
+    p.add_argument('--service-root', type=Path)
+    p.add_argument('--replica', type=int, default=0)
     p.add_argument('--model-id')
     p.add_argument('--chandra-concurrency',type=int,default=1,
                    help='Maximum in-flight Chandra PDF request chains per endpoint (1..32)')
