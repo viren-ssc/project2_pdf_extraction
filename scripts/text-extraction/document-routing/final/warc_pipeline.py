@@ -110,8 +110,27 @@ def command_cpu(args: argparse.Namespace) -> None:
     from cpu_scheduler import run_cpu_pool
 
     root = checked_root(args.root)
+    import os
+    import threading
+    from memory_guard import Config, actor_watchdog, supervised_cpu
+    actor = os.environ.get('PDF_MEMORY_ACTOR')
+    if os.environ.get('SLURM_JOB_ID') and not actor:
+        return supervised_cpu(root)
+    stopped = threading.Event()
+    if actor:
+        binding = json.loads(actor)
+        from resource_admission import Admission
+        registered = Admission(root).read_state().get('memory_guards', {}).get(os.environ.get('SLURM_JOB_ID'))
+        if (not registered or registered['token'] != binding['token'] or
+                registered['path'] != binding['path'] or os.getpid() != os.getpgrp() or
+                os.getsid(0) != os.getpid()):
+            raise RuntimeError('Unverified CPU memory-guard actor binding')
+        threading.Thread(target=actor_watchdog,
+                         args=(binding['path'], binding['token'], Config(**binding['config']), stopped),
+                         daemon=True).start()
     result = run_cpu_pool(root, protected_roots(), args.workers,
                           getattr(args, 'capacity_wait', 0), args.unit)
+    stopped.set()
     print(json.dumps(result))
     return stage_exit(result)
 

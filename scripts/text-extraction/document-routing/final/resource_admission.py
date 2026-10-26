@@ -239,6 +239,8 @@ class Admission:
 
     def _check_reservations(self, state, path=None, operation_bytes=0, operation_entries=0, new_document=False):
         limits = state['limits']
+        if new_document:
+            self.check_memory(state)
         if new_document and state.get('model_services') and len(state['active']) > self.cpu_admission_limit(state):
             raise AdmissionBlocked('active_work_budget', counter='model_backlog',
                                    pressure=state.get('model_pressure', {}).get('state'),
@@ -297,6 +299,8 @@ class Admission:
         if HistoricalUnitState(self.root, unit.unit_id).compact:
             return {'state': 'retired'}
         with self.locked() as state:
+            if materializing:
+                self.check_memory(state)
             if unit.unit_id in state['units']:
                 return {'state':'open'}
             if unit.is_committed() and self._retirable(unit):
@@ -343,7 +347,8 @@ class Admission:
                 result = {'unit_id':unit.unit_id, 'state':'admitted',
                           'reserved_entries':state['limits']['reserve_entries_per_document'],
                           'reserved_bytes':state['limits']['reserve_bytes_per_document'],
-                          'observed_pages':0, 'observed_tasks':0, 'admitted_at':int(time.time())}
+                          'observed_pages':0, 'observed_tasks':0, 'admitted_at':int(time.time()),
+                          'admitted_epoch':time.time()}
                 state['active'][doc] = result
                 added = True
             self._check_reservations(state,new_document=added)
@@ -351,6 +356,13 @@ class Admission:
             ControlState(self.root).reserve(unit.unit_id, state['limits'].get('max_uncompacted_units', DEFAULTS['max_uncompacted_units']))
             _atomic(self.path, state)
             return result or {'state':'open'}
+
+    @staticmethod
+    def check_memory(state):
+        from memory_guard import admission_status, NORMAL
+        status = admission_status(state)
+        if status != NORMAL:
+            raise AdmissionBlocked('memory_pressure', pressure=status)
 
     @contextmanager
     def claim(self, unit, document, role, *, reopen=False, model_kind=None, endpoint=None):
@@ -369,6 +381,8 @@ class Admission:
                     raise LeaseHeld('Document is already terminal')
         self.admit(unit, document, reopen=reopen)
         with self.locked() as state:
+            if role == 'cpu_processing':
+                self.check_memory(state)
             item = state['active'].get(doc)
             if item is None:
                 raise LeaseHeld('Document was released before claim')
@@ -383,6 +397,10 @@ class Admission:
                     item['claim'].update(endpoint_generation=endpoint.record['generation'],
                                          logical_service=endpoint.record['logical_service'])
             item['state'] = role
+            guard = state.get('memory_guards', {}).get(os.environ.get('SLURM_JOB_ID'))
+            if role == 'cpu_processing' and guard:
+                guard['last_cpu_claim_epoch'] = item['claim']['claimed_epoch']
+                guard['cpu_claim_count'] = guard.get('cpu_claim_count', 0)+1
             _atomic(self.path, state)
         try:
             yield

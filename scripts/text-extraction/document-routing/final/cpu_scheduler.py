@@ -153,13 +153,25 @@ class CPUScheduler:
                 if self.fatal:
                     return None
                 state = self.controller.read_state()
+                try:
+                    self.controller.check_memory(state)
+                except AdmissionBlocked as error:
+                    self.detail = error.detail
+                    self.deadline = None
+                    self.lock.wait(timeout=.25)
+                    self.deferred.clear()
+                    continue
                 candidate = self._candidate(state)
                 if candidate:
                     stage, doc = candidate
                     self.detail = {}
                     return (stage.unit, doc, stage.prepare, stage.on_result,
                             lambda: self._release(stage, doc))
-                free = len(state['active']) < self.controller.cpu_admission_limit(state)
+                # Selected documents may still be preparing their authoritative
+                # claims outside this condition. Pace materialization against
+                # those pending slots too; Admission remains the final authority.
+                pending = sum(doc not in state['active'] for _, doc in self.assigned)
+                free = len(state['active'])+pending < self.controller.cpu_admission_limit(state)
                 # One producer per process. M/P2 and Q3B arbitrate other hosts.
                 if free and not self.producing:
                     self.producing = True
