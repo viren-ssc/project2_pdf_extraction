@@ -15,6 +15,7 @@ document scratch folder is that folder; it is deleted after durable commit.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -74,8 +75,8 @@ def _materialize_and_inspect(unit: WorkUnit, document: dict[str, Any], protected
 
     folder = unit.scratch / document["document_id"]
     ensure_outside(folder, protected)
-    cleanup(folder)
-    resource_mkdir(folder, mode=0o700, parents=True)
+    # Replay overwrites only preparation outputs; retain unrelated document state.
+    resource_mkdir(folder, mode=0o700, parents=True, exist_ok=True)
     source = document["sources"][0]
     is_archive = source["archive"].endswith((".warc.gz", ".warc", ".arc.gz", ".arc"))
     limit = min(SourceLimits().max_payload_bytes, artifact_limit(folder / "source.pdf"))
@@ -83,8 +84,74 @@ def _materialize_and_inspect(unit: WorkUnit, document: dict[str, Any], protected
         raise ResourcePaused('oversized_document', document=document['document_id'], source_bytes=source['size_bytes'], limit=limit)
     with artifact(folder / 'source.pdf', limit * (2 if source.get('zip_member') else 1), entries=3):
         (materialize if is_archive else materialize_file)(source, folder / "source.pdf", SourceLimits(max_payload_bytes=limit))
+    with (folder / "source.pdf").open("rb") as source_file:
+        os.fsync(source_file.fileno())
+    fsync_directory(folder)
     run_inspection(folder / "source.pdf", folder, unit.scratch)
 
+
+
+def preparation_manifest(folder: Path, document_id: str) -> dict[str, Any]:
+    """Validate prerequisites and bind their exact bytes to journal authority.
+
+    Empty native text and an empty widgets list are valid. JSON objects/lists,
+    page identities, and referenced native text must match the inspection schema.
+    All paths must belong to this document, including historical references.
+    """
+    paths = [folder/'source.pdf', folder/'pymupdf_inspection.json',
+             folder/'forms/native_widgets.json']
+    details = json.loads(paths[1].read_text())
+    widgets = json.loads(paths[2].read_text())
+    if not isinstance(details, dict):
+        raise ValueError('inspection must be an object')
+    count = details.get('page_count')
+    pages = details.get('pages')
+    if type(count) is not int or count < 1 or not isinstance(pages, list) or len(pages) != count:
+        raise ValueError('invalid inspection page schema')
+    if type(details.get('document_is_scanned_candidate')) is not bool:
+        raise ValueError('invalid scanned flag')
+    if not isinstance(widgets, list) or any(not isinstance(w, dict) for w in widgets):
+        raise ValueError('native widgets must be a list of objects')
+    for widget in widgets:
+        if type(widget.get('page_number')) is not int or not 1 <= widget['page_number'] <= count:
+            raise ValueError('invalid widget page number')
+        if not isinstance(widget.get('bbox'), list) or len(widget['bbox']) != 4 or any(type(v) not in (int,float) for v in widget['bbox']):
+            raise ValueError('invalid widget bounding box')
+    if details.get('widgets') != widgets or details.get('total_widgets') != len(widgets):
+        raise ValueError('inspection/widgets mismatch')
+    for number, page in enumerate(pages, 1):
+        if not isinstance(page, dict) or type(page.get('page_number')) is not int or page['page_number'] != number:
+            raise ValueError('invalid inspection page identity')
+        expected = folder/'pages/native-text'/f'page_{number:03d}.txt'
+        if not isinstance(page.get('native_text_file'), str) or Path(page['native_text_file']).resolve() != expected.resolve():
+            raise ValueError('invalid native text reference')
+        expected.read_text(encoding='utf-8')
+        paths.append(expected)
+    hashes = {}
+    for path in paths:
+        if path.is_symlink() or not path.resolve().is_relative_to(folder.resolve()):
+            raise ValueError('preparation path escapes document')
+        digest = hashlib.sha256()
+        with path.open('rb') as stream:
+            for block in iter(lambda: stream.read(1024*1024), b''):
+                digest.update(block)
+        hashes[str(path.relative_to(folder))] = digest.hexdigest()
+    if hashes['source.pdf'] != document_id:
+        raise ValueError('source_hash_mismatch')
+    return dict(version=1, document_id=document_id, files=hashes)
+
+
+def reusable_preparation(entry: dict[str, Any] | None, folder: Path, doc: str) -> bool:
+    # Historical running/inspected is durable only after run_inspection returned.
+    # A newer preparing record invalidates that evidence before any replay write.
+    if document_stage(entry) != 'inspected':
+        return False
+    try:
+        manifest = preparation_manifest(folder, doc)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+    authority = entry.get('preparation')
+    return authority == manifest if 'preparation' in entry else True
 
 def _classify_cpu_error(error: BaseException, stage: str) -> str:
     if isinstance(error, MemoryError):
@@ -294,10 +361,13 @@ def _cpu_stage(unit: WorkUnit, protected: list[Path], capacity_wait: float = 0):
             return False
         folder = unit.scratch/doc
         try:
-            if not (folder/'pymupdf_inspection.json').exists():
+            if not reusable_preparation(current, folder, doc):
                 controller.transition(unit,doc,'materializing')
+                unit.record(doc,'running',stage='preparing',preparation_version=1)
                 _materialize_and_inspect(unit,document,protected)
-                unit.record(doc,'running',stage='inspected')
+                manifest = preparation_manifest(folder, doc)
+                # Existing fsync-backed journal is the sole completion authority.
+                unit.record(doc,'running',stage='inspected',preparation=manifest)
             controller.transition(unit,doc,'cpu_processing')
             return True
         except ResourcePaused as error:

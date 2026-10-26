@@ -216,7 +216,11 @@ class CPUSchedulerTests(unittest.TestCase):
         self.assertEqual(compact_unit(self.root,original.unit_id)['state'],'compacted')
         from warc_pipeline import command_retry
         with contextlib.redirect_stdout(io.StringIO()):command_retry(argparse.Namespace(root=str(self.root),unit=[original.unit_id],states=['extraction_failure'],reopen=True,document=None,reason='P3A'))
-        with patch('unit_runner._materialize_and_inspect',lambda *a:None),patch('cpu_scheduler._extract_jobs',simulated_jobs(lambda u,d:None)):
+        def prepare_saved(unit,document,protected):
+            source=self.root/'saved'/document['document_id']/'source.pdf'
+            document={**document,'sources':[{**document['sources'][0],'archive':str(source),'size_bytes':source.stat().st_size}]}
+            fixture_materialize(unit,document,protected)
+        with patch('unit_runner._materialize_and_inspect',prepare_saved),patch('cpu_scheduler._extract_jobs',simulated_jobs(lambda u,d:None)):
             result=run_cpu_pool(self.root,[],2,units=[original.unit_id],emit=lambda row:None)
         self.assertEqual(result['extracted'],1);self.assertFalse(original.folder.exists())
         self.assertEqual(list_units(self.root)[0].documents()[0]['document_id'],ids[0])
