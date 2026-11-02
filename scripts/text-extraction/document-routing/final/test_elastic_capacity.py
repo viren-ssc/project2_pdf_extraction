@@ -103,10 +103,10 @@ class CapacityTests(unittest.TestCase):
     def test_queue_age_and_sustained_growth(self):
         s=state();p=Policy(s,Config())
         for now in range(100,301,5):p.step(observation(now,queue=now*5),now)
-        self.assertEqual(s['active'],0)
+        self.assertEqual(s['active'],1)  # Performance pressure retains recovery supply.
         self.assertTrue(any(e['event']=='model_backlog_throttle' for e in s['events']))
         s=state();p=Policy(s,Config());p.step(observation(100,queue=1,age=1300),100)
-        self.assertEqual(s['active'],0)
+        self.assertEqual(s['active'],1)  # Performance pressure retains recovery supply.
 
     def test_dynamic_mix_does_not_change_healthy_slots(self):
         self.assertEqual(next_gpu(dict(chandra=6,granite=2),dict(chandra=.4,granite=.1)),'chandra')

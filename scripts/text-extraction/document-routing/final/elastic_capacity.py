@@ -165,7 +165,7 @@ def initial(run_id, deployment, config):
                 config=dataclasses.asdict(config), observed_at=0, lanes={}, rates={},
                 desired_gpu=dict(DESIRED), retained_gpu=dict(DESIRED), ready={}, healthy_since=None, deficit_since=None,
                 last_ramp=0, last_slow=0, last_gpu=0, rotation=0, last_rotation=0,
-                desired_allocated=0, active_target=0, pending_actions=[], events=[], capacity_estimator_version=3)
+                desired_allocated=0, active_target=0, pending_actions=[], events=[], capacity_estimator_version=4)
 
 
 def model_limit(ready, rates, safety=.85):
@@ -174,9 +174,10 @@ def model_limit(ready, rates, safety=.85):
         r=rates[k]
         if ready[k] <= 0: return 0
         # Zero observed demand doesn't license infinite capacity: bootstrap fallback.
-        if r.get('arrival_lane',0) <= 0 or r.get('service_replica',0) <= 0: return None
+        if any(not math.isfinite(r.get(f,0)) or r.get(f,0)<=0 for f in ('arrival_lane','service_replica')): return None
         limits.append(ready[k]*r['service_replica']/r['arrival_lane'])
-    return math.floor(safety*min(limits))
+    capacity=safety*min(limits)
+    return math.floor(capacity) if math.isfinite(capacity) else None
 
 
 def next_gpu(desired, pressure):
@@ -198,40 +199,102 @@ class Policy:
             for rate in state['rates'].values():
                 rate.pop('service_replica',None);rate['service_seconds']=0
             state['capacity_estimator_version']=3
+        if state.get('capacity_estimator_version',1)<4:
+            for rate in state['rates'].values():
+                for name,field in (('demand','arrival_lane'),('service','service_replica')):
+                    rate[name]=dict(value=rate.get(field),status='INVALID',observed_at=None,
+                        window_start=None,window_end=None,window_seconds=0,sample_count=0,
+                        qualifying_work_count=0,source_generation=None)
+            state['capacity_estimator_version']=4
         if state['config'] != dataclasses.asdict(config): raise ValueError('Restart configuration differs from durable policy')
 
     def event(self, name, now, **detail):
         self.s['events'].append(dict(timestamp=now,event=name,**detail))
 
     def update_rates(self, obs, now, ready):
+        """Rate endpoints belong to counters, never the policy tick or ACTIVE gate.
+
+        All values are tasks/minute per producer/replica. Exposure is sampled
+        from working/progressing lanes, including paused and retiring producers.
+        Missing history invalidates a window instead of guessing its denominator.
+        """
         s,c=self.s,self.c
-        prior=s.get('previous_observation'); dt=now-prior['timestamp'] if prior else 0
-        if dt <= 0: return
-        lanes=prior.get('active',0)
+        ttl=3*c.slow_seconds+c.telemetry_grace
+        samples=s.setdefault('exposure_samples',[])
+        jobs=obs.get('jobs',{})
+        working=sum(j.get('state')=='RUNNING' and j.get('heartbeat_identity_valid',True)
+                    and 0<=now-j.get('memory',{}).get('timestamp',0)<=c.memory_fresh_seconds
+                    and (j.get('inflight',0)>0 or 0<=now-(j.get('progress',{}).get('last_productive') or -1e99)<=c.productivity_window)
+                    for j in jobs.values())
+        # Legacy replay observations without per-lane progress may supply a
+        # validated productive count; never substitute admission eligibility.
+        if not any(j.get('progress') or j.get('inflight') for j in jobs.values()):
+            working=obs.get('productive_lanes',0)
+        sample=dict(timestamp=now,productive=working,ready=ready)
+        if not samples or now>samples[-1]['timestamp']:samples.append(sample)
+        s['exposure_samples']=[x for x in samples if x['timestamp']>=now-4*ttl]
+        samples=s['exposure_samples']
+        def exposure(start,end):
+            if not samples or samples[0]['timestamp']>start:return None
+            productive=0.;replicas={k:0. for k in KINDS};count=0
+            for left,right in zip(samples,samples[1:]):
+                seconds=max(0,min(end,right['timestamp'])-max(start,left['timestamp']))
+                if not seconds:continue
+                if right['timestamp']-left['timestamp']>c.telemetry_grace:return None
+                productive+=left['productive']*seconds
+                for k in KINDS:replicas[k]+=left['ready'][k]*seconds
+                count+=1
+            return productive,replicas,count
+        previous=s.setdefault('rate_observations',{})
         for k in KINDS:
-            row=obs['models'][k]; old=prior['models'][k]
             r=s['rates'].setdefault(k,{})
-            # Collector supplies rates from compact durable bins, never summed RSS or 32-worker baselines.
-            if 'finals_per_min' in row:
-                finals=max(0,row['finals_per_min'])
-                arrivals=max(0,finals+(row['queue']-old['queue'])*60/dt)
-            else:
-                delta=row['finals']-old['finals']
-                if delta < 0: continue  # reset/compaction is not negative work
-                finals=delta*60/dt
-                arrivals=max(0,(row['queue']-old['queue'])*60/dt+finals)
-            previous_ready=prior['ready'].get(k,0)
-            if (previous_ready and finals>0 and min(old['queue'],row['queue'])>=previous_ready
-                    and min(old.get('busy_replicas',previous_ready),row.get('busy_replicas',previous_ready))>=previous_ready):
-                r['service_seconds']=r.get('service_seconds',0)+dt
-                r['service_replica']=ewma(r.get('service_replica'),finals/previous_ready,dt,c.ewma_tau)
-            if lanes and arrivals>0:
-                r['demand_seconds']=r.get('demand_seconds',0)+dt
-                r['arrival_lane']=ewma(r.get('arrival_lane'),arrivals/lanes,dt,c.ewma_tau)
-            r['arrivals_min']=ewma(r.get('arrivals_min'),arrivals,dt,c.ewma_tau)
-            r['finals_min']=ewma(r.get('finals_min'),finals,dt,c.ewma_tau)
-            r['slope']=ewma(r.get('slope'),(row['queue']-old['queue'])*60/dt,dt,c.ewma_tau)
-            r.setdefault('started',now)
+            row=obs['models'][k]
+            end=row.get('observed_at',obs['timestamp'])
+            old=previous.get(k)
+            if old and end>old['observed_at']:
+                start=old['observed_at'];dt=end-start
+                exp=exposure(start,end)
+                direct='created' in row and 'created' in old
+                generation_ok=json.dumps(row.get('source_generation'),sort_keys=True)==json.dumps(old.get('source_generation'),sort_keys=True)
+                finals=row.get('finals',0)-old.get('finals',0)
+                created=row.get('created',0)-old.get('created',0)
+                valid=(direct and generation_ok and created>=0 and finals>=0 and exp is not None and dt>0 and end<=now
+                       and max(row.get('observation_span_seconds',0),old.get('observation_span_seconds',0))<=min(c.fast_seconds,dt*.05))
+                # Queue slope is diagnostics/pressure, with its own snapshot time.
+                slope=(row['queue']-old['queue'])*60/dt
+                r['slope']=ewma(r.get('slope'),slope,dt,c.ewma_tau)
+                r['arrivals_min']=created*60/dt if valid else max(0,slope+max(0,finals)*60/dt)
+                r['finals_min']=max(0,finals)*60/dt
+                lane_seconds,replica_seconds,n=exp if exp else (0,{k:0},0)
+                meta=dict(observed_at=end,window_start=start,window_end=end,window_seconds=dt,
+                          sample_count=n,created_count=created if direct else None,final_count=finals,
+                          productive_lane_seconds=lane_seconds,ready_replica_seconds=replica_seconds[k],
+                          source_generation=row.get('source_generation'),observation_span_seconds=row.get('observation_span_seconds',0))
+                for name,field,denom,work in [('demand','arrival_lane',lane_seconds,created),
+                                               ('service','service_replica',replica_seconds[k],finals)]:
+                    prior=r.get(name,{})
+                    saturated=(min(old['queue'],row['queue'])>=max(1,ready[k]) and
+                               min(old.get('busy_replicas',0),row.get('busy_replicas',0))>=max(1,ready[k]))
+                    qualifies=valid and denom>0 and work>0 and (name=='demand' or saturated)
+                    status='VALID' if qualifies and work>=5 and dt>=c.rate_warmup else 'WARMING' if qualifies else 'INSUFFICIENT_EVIDENCE' if valid else 'INVALID'
+                    metadata=dict(meta,status=status,qualifying_work_count=max(0,work),value=prior.get('value',r.get(field)),
+                                  last_qualified_at=prior.get('last_qualified_at'),confidence='established' if status=='VALID' else 'weak')
+                    if qualifies:
+                        metadata.update(value=work*60/denom,last_qualified_at=end)
+                        r[field]=metadata['value']
+                        r[name+'_seconds']=dt
+                    r[name]=metadata
+            if not old or end>old['observed_at']:
+                previous[k]=dict(row,observed_at=end)
+            for name in ('demand','service'):
+                meta=r.setdefault(name,dict(value=None,observed_at=None,window_start=None,window_end=None,
+                    window_seconds=0,sample_count=0,qualifying_work_count=0,status='UNINITIALIZED',source_generation=None))
+                qualified=meta.get('last_qualified_at')
+                meta['age']=now-qualified if qualified is not None else None
+                meta['ttl_seconds']=ttl
+                if qualified is not None and now-qualified>ttl:meta['status']='STALE'
+                field='arrival_lane' if name=='demand' else 'service_replica'
+                if any(v is not None and (not math.isfinite(v) or v<0) for v in (meta.get('value'),r.get(field))):meta['status']='INVALID'
 
     def step(self, obs, now):
         s,c=self.s,self.c; s['events']=[]; actions=[]
@@ -246,7 +309,26 @@ class Policy:
             if now-s['missing_since'] >= c.telemetry_grace:
                 for lane in s['lanes'].values():
                     if lane['status']=='ACTIVE': lane['status']='PAUSED'
-                s['active_target']=0
+                prior_target=s.get('active_target',0)
+                s.update(active_target=0,safety_target=0,performance_target=0,liveness_floor=0,zero_target_reason='systemic_telemetry_failure')
+                for rate in s['rates'].values():
+                    for name in ('demand','service'):
+                        meta=rate.get(name,{})
+                        qualified=meta.get('last_qualified_at')
+                        if qualified is not None:
+                            meta['age']=now-qualified
+                            if meta['age']>3*c.slow_seconds+c.telemetry_grace:meta['status']='STALE'
+                decision=dict(s.get('capacity_decision',{}))
+                decision.update(timestamp=now,work_remaining=decision.get('work_remaining'),previous_target=prior_target,
+                    previous_desired_allocation=s.get('desired_allocated'),safety_target=0,candidate_performance_target=0,
+                    performance_target=0,liveness_floor=0,final_active_target=0,desired_allocated=s.get('desired_allocated'),
+                    zero_target_reason='systemic_telemetry_failure',reasons=['systemic_telemetry_failure'],
+                    estimators={k:{n:s['rates'].get(k,{}).get(n) for n in ('demand','service')} for k in KINDS},
+                    ready={k:len(s.get('ready',{}).get(k,[])) for k in KINDS},
+                    queues=s.get('previous_observation',{}).get('models'),
+                    lane_state_counts={status:sum(l['status']==status for l in s['lanes'].values()) for status in {l['status'] for l in s['lanes'].values()}})
+                s['capacity_decision']=decision;s['last_decision_target']=0
+                s['last_decision_allocation']=s.get('desired_allocated')
                 self.event('stale_telemetry_throttle',now)
             s['active']=sum(l['status']=='ACTIVE' for l in s['lanes'].values())
             s['paused']=sum(l['status']=='PAUSED' for l in s['lanes'].values())
@@ -268,17 +350,22 @@ class Policy:
         if 'root_cpu_supply' in obs:s['root_cpu_supply']=obs['root_cpu_supply']
         self.update_rates(obs,now,ready)
         total=sum(ready.values()); ceiling=min(c.max_lanes,interpolate(total))
-        warm=all(k in s['rates'] and min(s['rates'][k].get('service_seconds',0),s['rates'][k].get('demand_seconds',0))>=c.rate_warmup for k in KINDS)
+        warm=all(all(s['rates'].get(k,{}).get(name,{}).get('status')=='VALID' for name in ('demand','service')) for k in KINDS)
         prior_rates={k:dict(service_replica=getattr(c,'bootstrap_service_'+k),
                              arrival_lane=getattr(c,'bootstrap_arrival_'+k)) for k in KINDS}
         bootstrap_limit=model_limit(ready,prior_rates,c.safety)
         limit=model_limit(ready,s['rates'],c.safety) if warm else None
         target=min(ceiling,limit if limit is not None else min(interpolate(total,BOOT),bootstrap_limit))
+        learned=any('arrival_lane' in s['rates'].get(k,{}) for k in KINDS)
+        if not warm and learned and not changed:
+            # Uncertain estimates limit growth without destroying healthy supply.
+            target=max(target,sum(l['status']=='ACTIVE' for l in s['lanes'].values()))
+            target=min(target,ceiling)
         if not all(ready.values()): target=0
         pressure={}; growth=False; severe=False; material=False
         for k in KINDS:
             r=s['rates'].get(k,{})
-            observed=r.get('service_seconds',0)>=c.rate_warmup
+            observed=r.get('service',{}).get('status')=='VALID'
             service=max(1,ready[k]*(r.get('service_replica',getattr(c,'bootstrap_service_'+k)) if observed else getattr(c,'bootstrap_service_'+k)))
             slope=r.get('slope',0); q=obs['models'][k]
             fraction=slope/service
@@ -400,7 +487,28 @@ class Policy:
                  memory_throttled_lanes=memory_pressure['warning_lanes'])
         if not productive:target=min(target,current if current else 1)
         if not obs.get('clients_safe',True) or obs.get('authority_uncertain',False):target=0
-        target=max(0,int(target))
+        candidate_performance_target=max(0,int(target))
+        zero_causes=[]
+        if obs.get('shutdown_requested',False):zero_causes.append('operator_shutdown')
+        if not obs.get('clients_safe',True) or obs.get('authority_uncertain',False):zero_causes.append('integrity_unsafe')
+        if not all(ready.values()):zero_causes.append('no_required_model_service')
+        if obs['storage']['free_bytes']<c.floor_bytes:zero_causes.append('storage_hard_floor')
+        if obs['storage']['free_inodes']<c.floor_inodes:zero_causes.append('inode_hard_floor')
+        if not s.get('startup_verified') and not zero_causes:zero_causes.append('startup_storage_unverified')
+        if obs.get('storage_lane_cap',c.max_lanes)<=0:zero_causes.append('storage_reservation_floor')
+        if obs.get('inode_lane_cap',c.max_lanes)<=0:zero_causes.append('inode_reservation_floor')
+        if memory_pressure.get('hard_lanes',0):zero_causes.append('hard_memory')
+        if any('telemetry_loss' in r for r in memory_pressure.get('reasons',[])):zero_causes.append('systemic_telemetry_failure')
+        if obs.get('systemic_control_failure',False):zero_causes.append('systemic_control_failure')
+        if obs.get('cpu_schedulable',0)<=0:zero_causes.append('scheduler_capacity')
+        safety_target=0 if zero_causes else min(c.max_lanes,obs.get('cpu_schedulable',0),obs.get('storage_lane_cap',c.max_lanes),obs.get('inode_lane_cap',c.max_lanes))
+        floor=1 if safety_target>0 and obs.get('work_remaining',False) else 0
+        performance_target=max(candidate_performance_target,floor)
+        target=min(safety_target,performance_target)
+        s.update(safety_target=safety_target,candidate_performance_target=candidate_performance_target,performance_target=performance_target,liveness_floor=floor,
+                 zero_target_reason=zero_causes[0] if not target and zero_causes else 'no_work_remaining' if not target else None)
+        assert not (floor and target==0), 'Healthy unfinished work lost recovery supply'
+
         reason='healthy'
         if not all(ready.values()) or total<4: reason='minimum_model_capacity'
         elif not productive:reason='CPU_productivity_unproven'
@@ -422,6 +530,7 @@ class Policy:
         if target<current: allowed=target
         elif target>current and stable and healthy_long and now-s['last_ramp']>=c.ramp_interval:
             allowed=min(target,current+c.lane_batch);s['last_ramp']=now
+        if floor and not productive and not current:allowed=max(allowed,1)
         eligible=[(name,l) for name,l in s['lanes'].items() if l['status'] not in ('DRAINING','RETIRED','LOST')
                   and l.get('scheduler_state')=='RUNNING' and l.get('telemetry_state')=='HEALTHY'
                   and 0<=now-l['memory'].get('timestamp',0)<=c.memory_fresh_seconds]
@@ -443,25 +552,39 @@ class Policy:
         selected=set(selected)
         for name,lane in s['lanes'].items():
             if lane['status'] not in ('DRAINING','RETIRED','LOST'):
+                if lane['status']=='ACTIVE' and name not in selected and safety_target>0 and target<current:
+                    lane.setdefault('retire_pending_since',now)
                 lifecycle=lane.get('telemetry_state')
-                lane['status']='ACTIVE' if name in selected else lifecycle if lifecycle in ('STARTING_UNREADY','TELEMETRY_STALE','STARTUP_FAILED','MEMORY_THROTTLED') else 'PAUSED'
-                if name in selected:lane['admission_ever_granted']=True
+                lane['status']='ACTIVE' if name in selected else lifecycle if lifecycle in ('STARTING_UNREADY','TELEMETRY_STALE','STARTUP_FAILED','MEMORY_THROTTLED') else 'RETIRE_PENDING' if lane.get('retire_pending_since') is not None else 'PAUSED'
+                if name in selected:
+                    lane['admission_ever_granted']=True
+                    if lane.pop('retire_pending_since',None) is not None:self.event('retirement_cancelled',now,lane=name)
         active=len(selected);s['active_target']=target
         allocated=sum(l['status'] not in ('LOST','RETIRED') for l in s['lanes'].values())
         model_allocation_cap=math.ceil(target/c.allocation_headroom_factor)+c.allocation_reserve_lanes if target else 0
         allocation_target=min(ceiling,model_allocation_cap,obs.get('cpu_schedulable',0),obs.get('storage_lane_cap',c.max_lanes),obs.get('inode_lane_cap',c.max_lanes))
         if not productive or not control_healthy:allocation_target=min(allocation_target,max(allocated,1))
         if not all(ready.values()) or not safe: allocation_target=0
+        allocation_target=min(safety_target,max(allocation_target,floor))
         s['desired_allocated']=allocation_target
         s['healthy_capacity_deficit']=max(0,target-effective)
         s['provisioning_deficit']=max(0,target-effective-pending)
         s['paused_allocation_overhead']=max(0,allocated-effective-pending)
         s['allocation_overhead_budget']=max(0,allocation_target-target)
+        pending_retire=[(n,l) for n,l in s['lanes'].items() if l.get('retire_pending_since') is not None and l['status']!='DRAINING']
+        retirement_evidence=warm or not learned
+        keep=max(0,allocated-target) if retirement_evidence else 0
+        for name,lane in pending_retire[keep:]:
+            if lane.get('telemetry_state')!='HEALTHY':continue
+            lane.pop('retire_pending_since',None)
+            if lane['status']=='RETIRE_PENDING':lane['status']='PAUSED'
+            self.event('retirement_cancelled',now,lane=name)
         deficit=allocated>allocation_target
         if deficit:
             if s['deficit_since'] is None:s['deficit_since']=now
         else:s['deficit_since']=None
         utilized=(current>=max(1,math.floor(.8*max(target,1))) and any(
+            all(s['rates'].get(k,{}).get(n,{}).get('status')=='VALID' for n in ('demand','service')) and
             s['rates'].get(k,{}).get('arrivals_min',0) >= .75*ready[k]*s['rates'].get(k,{}).get('service_replica',float('inf'))
             for k in KINDS))
         model_demand=any(v>0 and obs['models'][k].get('parallel_documents',float('inf'))>ready[k] for k,v in pressure.items()) or utilized
@@ -487,10 +610,17 @@ class Policy:
                     self.event('persistent_telemetry_lane_drain',now,lane=name)
             if deficit and now-s['deficit_since']>=c.deficit_dwell:
                 excess=allocated-allocation_target
-                candidates=sorted([(n,l) for n,l in s['lanes'].items() if l['status']=='PAUSED' or l['status']=='MEMORY_THROTTLED' and l.get('inflight',0)==0],key=lambda x:(-x[1].get('memory',{}).get('current',0),x[0]))
-                for name,lane in candidates[:min(c.lane_batch,excess)]:
-                    lane['status']='DRAINING'; actions.append(dict(action='drain',lane=name));self.event('scale_down',now,lane=name)
-            elif allocated<allocation_target and (s['provisioning_deficit']>0 or not s['lanes']) and healthy_long and stable and not any(l.get('scheduler_state') not in ('RUNNING',*DEAD_STATES) and l['status'] not in ('LOST','RETIRED') for l in s['lanes'].values()) and obs.get('schedulable_free_lanes',0)>0 and any(s.get('root_cpu_supply',{'bootstrap':True}).values()):
+                candidates=sorted([(n,l) for n,l in s['lanes'].items() if l['status'] in ('PAUSED','RETIRE_PENDING') or l['status']=='MEMORY_THROTTLED' and l.get('inflight',0)==0],key=lambda x:(-x[1].get('memory',{}).get('current',0),x[0]))
+                # Performance retirements remain cancellable while claims run.
+                # Weak/stale learned evidence cannot initiate more retirement.
+                if retirement_evidence:
+                    for name,lane in candidates[:min(c.lane_batch,excess)]:
+                        lane.setdefault('retire_pending_since',now)
+                        lane['status']='RETIRE_PENDING'
+                        if not lane.get('inflight',0) and now-lane['retire_pending_since']>=c.deficit_dwell:
+                            lane['status']='DRAINING'; actions.append(dict(action='drain',lane=name));self.event('scale_down',now,lane=name)
+
+            elif allocated<allocation_target and (s['provisioning_deficit']>0 or not s['lanes']) and ((healthy_long and stable) or (floor and not healthy and effective+pending==0)) and not any(l.get('scheduler_state') not in ('RUNNING',*DEAD_STATES) and l['status'] not in ('LOST','RETIRED') for l in s['lanes'].values()) and obs.get('schedulable_free_lanes',0)>0 and any(s.get('root_cpu_supply',{'bootstrap':True}).values()):
                 count=min(c.lane_batch,allocation_target-allocated,max(1,s['provisioning_deficit']),obs['schedulable_free_lanes'])
                 actions.append(dict(action='allocate_cpu',count=count));self.event('scale_up',now,lanes=count)
             if (now-s['last_gpu']>=c.gpu_cooldown and demand_long and stable and
@@ -543,5 +673,18 @@ class Policy:
                                   +(['no_additional_ready_lanes'] if len(eligible)<=active and target>active else []))
         s['lane_state_counts']={name:sum((l['status'] if l['status'] in ('DRAINING','LOST','RETIRED') else l.get('telemetry_state','ALLOCATED'))==name for l in s['lanes'].values())
                                 for name in ('HEALTHY','STARTING_UNREADY','TELEMETRY_STALE','MEMORY_THROTTLED','STARTUP_FAILED','DRAINING','LOST','RETIRED','ALLOCATED','MEMORY_HARD_STOP','MEMORY_EMERGENCY')}
+        capacities={k:(c.safety*ready[k]*s['rates'][k].get('service_replica',0)/s['rates'][k]['arrival_lane']
+                       if s['rates'][k].get('arrival_lane',0)>0 else None) for k in KINDS}
+        capacities={k:v if v is not None and math.isfinite(v) else None for k,v in capacities.items()}
+        s['capacity_decision']=dict(timestamp=now,work_remaining=obs.get('work_remaining',False),
+            previous_target=s.get('last_decision_target'),previous_desired_allocation=s.get('last_decision_allocation'),
+            safety_target=safety_target,candidate_performance_target=candidate_performance_target,performance_target=performance_target,liveness_floor=floor,liveness_floor_applied=candidate_performance_target<floor,final_active_target=target,
+            desired_allocated=allocation_target,zero_target_reason=s['zero_target_reason'],reasons=[reason]+zero_causes+(['model_capacity_estimate'] if warm and limit is not None and limit<ceiling else [])+(['liveness_probe'] if candidate_performance_target<floor else []),
+            estimator_source='learned' if warm else 'bootstrap_fallback',learned_raw_model_capacity=min((v for v in capacities.values() if v is not None),default=None),rounded_learned_model_capacity=limit,
+            raw_capacity=capacities,integer_capacity={k:math.floor(v) if v is not None and math.isfinite(v) else None for k,v in capacities.items()},
+            estimators={k:{n:s['rates'][k].get(n) for n in ('demand','service')} for k in KINDS},
+            lane_state_counts=s['lane_state_counts'],active_lane_count=active,productive_lane_count=healthy_productive,
+            retiring_lane_count=sum(l['status']=='RETIRE_PENDING' for l in s['lanes'].values()),ready=ready,queues=obs['models'])
+        s['last_decision_target']=target;s['last_decision_allocation']=allocation_target
         s['pending_actions']=actions
         return actions

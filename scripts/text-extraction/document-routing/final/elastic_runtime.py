@@ -148,6 +148,7 @@ class Slurm:
         obs.update(charged_memory_sum=sum(memories),charged_memory_max=max(memories,default=0))
         waits=[j.get('progress',{}).get('lock_wait_p95') for j in obs['jobs'].values() if j['state']=='RUNNING']
         obs['lock_wait_p95']=max((w for w in waits if w is not None),default=None)
+        obs['cpu_observed_at']=now
         obs['extracted_pdfs']=sum(j.get('progress',{}).get('extracted',0) for j in obs['jobs'].values())
         obs['productive_lanes']=sum(0<=now-(j.get('progress',{}).get('last_productive') or -1e99)<=s['config'].get('productivity_window',300) for j in obs['jobs'].values() if j['state']=='RUNNING' and 0<=now-j.get('memory',{}).get('timestamp',0)<=15)
         # Consumer liveness is always fast/fresh, even while slow scans stall.
@@ -176,6 +177,9 @@ class Slurm:
         durable=0;admitted=0;remaining=False;clients_safe=True;root_supply={}
         outstanding_bytes=0;outstanding_inodes=0;reserve_bytes=0;reserve_inodes=0
         memories=[]
+        counter_generations=[]
+        counter_totals={k:dict(created=0,finals=0) for k in KINDS}
+        from capacity_observations import record as record_capacity, snapshot as capacity_snapshot
         for root in self.roots:
             fault=read(self.directory/f'{Path(root).name}.consumer-fault.json')
             if fault and fault.get('category')=='D':raise PermissionError('Consumer integrity fault requires admission pause')
@@ -200,6 +204,7 @@ class Slurm:
             for unit in list_units(Path(root)):
                 logical=HistoricalUnitState(Path(root),unit.unit_id).refill_snapshot()
                 if logical['compacted']:continue
+                record_capacity(root, unit.unit_id, logical['models'])
                 states=logical['states']
                 durable+=sum(row.get('state')=='complete' for row in states.values())
                 root_remaining |= bool(logical['workable']) or not logical['committed'] or bool(logical['unpublished_segments'])
@@ -227,9 +232,19 @@ class Slurm:
                 owned=s.get('support_jobs',{}).get('support-'+Path(root).name,{})
                 clients_safe &= (consumers.get('job_id')==owned.get('job_id') and
                     0<=time.time()-consumers.get('timestamp',0)<=20 and wanted<=set(consumers.get('roles',[])))
+        counter_read_start=time.time()
+        for root in self.roots:
+            generation,counts=capacity_snapshot(root)
+            counter_generations.append((root,generation))
+            for kind in KINDS:
+                for field in ('created','finals'):counter_totals[kind][field]+=counts[kind][field]
         for k in KINDS:
             models[k]['busy_replicas']=len(busy[k])
             models[k]['finals_per_min']=sum(now-60<=t<=now+5 for t in epochs[k].values())
+        counter_at=time.time()
+        for k in KINDS:
+            models[k].update(counter_totals[k],observed_at=counter_at,observation_span_seconds=counter_at-counter_read_start,
+                source_generation=counter_generations)
         jobs=self.jobs(s)
         memories=[j['memory']['current'] for j in jobs.values() if j['state']=='RUNNING' and 'current' in j['memory'] and -1<=time.time()-j['memory'].get('timestamp',0)<=10]
         fs=os.statvfs(self.roots[0]);free=sum(r['schedulable_free_lanes'] for r in resources.values())
@@ -476,6 +491,7 @@ def run(directory,services,project,roots,config,budget,*,mutate=False):
                             obs['ready'][k]=obs['ready'][k][:n]
                         obs['health_mask']=True
                     if (directory/'DRAIN').exists():
+                        obs['shutdown_requested']=True
                         for lane in s['lanes'].values():
                             if lane['status'] not in ('LOST','RETIRED'):lane['status']='DRAINING'
                         obs['cpu_schedulable']=0
@@ -489,16 +505,18 @@ def run(directory,services,project,roots,config,budget,*,mutate=False):
                     append(directory/'incident-log.jsonl',dict(timestamp=now,event='infrastructure_query_failure',error=repr(exc),category='B'))
                 actions=policy.step(obs,now);persist()
                 for ev in s['events']:append(directory/'incident-log.jsonl',ev)
+                if s.get('capacity_decision'):append(directory/'capacity-decisions.jsonl',s['capacity_decision'])
                 prior=s.get('throughput_observation');rates={}
                 if obs.get('valid'):
-                    if prior and now>prior['timestamp']:
+                    counter_time=obs.get('reconciled_at',obs['timestamp'])
+                    if prior and counter_time>prior['timestamp']:
                         for field in ('durable_pdfs','admitted_pdfs'):
                             delta=obs[field]-prior[field]
-                            rates[field+'_per_min']=max(0,delta)*60/(now-prior['timestamp'])
-                    s['throughput_observation']=dict(timestamp=now,durable_pdfs=obs['durable_pdfs'],admitted_pdfs=obs['admitted_pdfs'])
+                            rates[field+'_per_min']=max(0,delta)*60/(counter_time-prior['timestamp'])
+                    s['throughput_observation']=dict(timestamp=counter_time,durable_pdfs=obs['durable_pdfs'],admitted_pdfs=obs['admitted_pdfs'])
                 append(directory/'telemetry.jsonl',dict(timestamp=now,valid=obs.get('valid',False),ready={k:len(s['ready'].get(k,[])) for k in KINDS},desired=s['desired_gpu'],
                     allocated=s.get('allocated',0),active=s.get('active',0),paused=s.get('paused',0),draining=s.get('draining',0),
-                    rates=s['rates'],throughput=rates,models=obs.get('models'),storage=obs.get('storage'),durable_pdfs=obs.get('durable_pdfs'),admitted_pdfs=obs.get('admitted_pdfs'),
+                    decision=s.get('capacity_decision'),rates=s['rates'],throughput=rates,models=obs.get('models'),storage=obs.get('storage'),durable_pdfs=obs.get('durable_pdfs'),admitted_pdfs=obs.get('admitted_pdfs'),
                     memory_sum=obs.get('charged_memory_sum'),memory_max=obs.get('charged_memory_max'),actions=actions,reason=s.get('scale_reason'),fleet_memory=s.get('fleet_memory'),effective_supply=s.get('effective_supply'),healthy_productive_lanes=s.get('healthy_productive_lanes'),memory_throttled_lanes=s.get('memory_throttled_lanes'),healthy_capacity_deficit=s.get('healthy_capacity_deficit'),paused_allocation_overhead=s.get('paused_allocation_overhead'),allocation_overhead_budget=s.get('allocation_overhead_budget'),lane_state_counts=s.get('lane_state_counts'),scale_up_blockers=s.get('scale_up_blockers'),provisioning_deficit=s.get('provisioning_deficit'),admission_blockers=s.get('admission_blockers'),cpu_scale_decision=s.get('cpu_scale_decision'),health_mask=obs.get('health_mask',False)))
                 if now-last_history>=300 and obs.get('valid'):
                     append(directory/'resource-history.jsonl',dict(timestamp=now,clusters=obs['resources'],ready=obs['ready'],active=s.get('active',0),durable_pdfs=obs['durable_pdfs']))

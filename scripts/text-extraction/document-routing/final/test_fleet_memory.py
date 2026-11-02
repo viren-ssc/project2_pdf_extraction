@@ -112,7 +112,7 @@ class FleetMemoryTests(unittest.TestCase):
             o=self.obs(now,warnings=4)
             for k in o['models']:o['models'][k].update(queue=10000,oldest_age=1300)
             a+=p.step(o,now)
-        self.assertFalse(any(x['action']=='allocate_cpu' for x in a));self.assertEqual(s['active'],0)
+        self.assertFalse(any(x['action']=='allocate_cpu' for x in a));self.assertEqual(s['active'],1)  # Healthy probe under GPU pressure.
 
     def test_missing_productivity_prevents_scale_out(self):
         c,s,p=self.fixture();a=[]
