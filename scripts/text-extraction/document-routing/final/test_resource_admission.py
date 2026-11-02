@@ -50,6 +50,66 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(second.scratch.exists())
         self.assertEqual(self.a.snapshot()['telemetry']['active_units'], 1)
 
+    def test_snapshot_optional_inspection_parent_replaced_after_ledger_read(self):
+        import shutil
+        unit = self.unit()
+        self.a.admit(unit)
+        doc = next(iter(self.a.read_state()['active']))
+        folder = unit.scratch / doc
+        folder.mkdir(parents=True, exist_ok=True)
+        inspection = folder / 'pymupdf_inspection.json'
+        inspection.write_text('{"page_count": 4}')
+        before = self.a.path.read_bytes()
+        self.assertEqual(self.a.snapshot()['telemetry']['pages_in_scratch'], 4)
+        original = self.a.read_state
+        def stale_view():
+            view = original()
+            # A real filesystem ENOTDIR, not a mocked raised exception. The
+            # observation sees a stale hierarchy after reading its ledger view.
+            shutil.rmtree(folder)
+            folder.write_text('replacement object')
+            return view
+        with patch.object(self.a, 'read_state', side_effect=stale_view):
+            view = self.a.snapshot()
+        self.assertEqual(view['telemetry']['pages_in_scratch'], 0)
+        self.assertEqual(self.a.path.read_bytes(), before)
+        self.assertIsNone(view.get('fatal_error'))
+        self.assertEqual(set(view['active']), {doc})
+
+    def test_snapshot_optional_inspection_unexpected_errors_propagate(self):
+        import errno
+        unit = self.unit()
+        self.a.admit(unit)
+        doc = next(iter(self.a.read_state()['active']))
+        target = unit.scratch / doc / 'pymupdf_inspection.json'
+        original = Path.read_text
+        before = self.a.path.read_bytes()
+        for error in (PermissionError(errno.EACCES, 'denied'),
+                      PermissionError(errno.EPERM, 'forbidden'),
+                      OSError(errno.EIO, 'I/O failure'),
+                      OSError(errno.ENOSPC, 'no space')):
+            def read(path, *args, **kwargs):
+                if path == target:
+                    raise error
+                return original(path, *args, **kwargs)
+            with self.subTest(errno=error.errno), patch.object(Path, 'read_text', read):
+                with self.assertRaises(type(error)) as caught:
+                    self.a.snapshot()
+                self.assertEqual(caught.exception.errno, error.errno)
+            self.assertEqual(self.a.path.read_bytes(), before)
+
+    def test_snapshot_optional_inspection_malformed_data_propagates(self):
+        unit = self.unit()
+        self.a.admit(unit)
+        doc = next(iter(self.a.read_state()['active']))
+        folder = unit.scratch / doc
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'pymupdf_inspection.json').write_text('{broken')
+        before = self.a.path.read_bytes()
+        with self.assertRaises(json.JSONDecodeError):
+            self.a.snapshot()
+        self.assertEqual(self.a.path.read_bytes(), before)
+
     def test_process_reconstruction_and_concurrent_admission(self):
         self.a.configure({'max_active_documents':1})
         first = self.unit(); second = self.unit('g0002-u00000')

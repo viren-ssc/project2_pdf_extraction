@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 from resource_admission import mkdir as resource_mkdir
+from resource_accounting import PreparedWrites
 from pathlib import Path
 from typing import Any
 
@@ -102,6 +103,7 @@ def run_inspection(
     resource_mkdir(native_text_folder, parents=True, exist_ok=True)
     resource_mkdir(forms_folder, parents=True, exist_ok=True)
 
+    prepared_text = PreparedWrites()
     pages: list[dict[str, Any]] = []
     all_widgets: list[dict[str, Any]] = []
     start_time = time.perf_counter()
@@ -148,7 +150,7 @@ def run_inspection(
             native_text_path = (
                 native_text_folder / f"page_{page_number:03d}.txt"
             )
-            write_text_secure(native_text_path, native_text)
+            prepared_text.add(native_text_path, native_text.encode("utf-8"))
 
             pages.append(
                 {
@@ -171,6 +173,7 @@ def run_inspection(
                 }
             )
 
+    prepared_text.flush()
     inspection_runtime = time.perf_counter() - start_time
 
     # This document-level flag is used only to decide whether Docling should

@@ -33,6 +33,141 @@ def test_directory():
         shutil.rmtree(root, ignore_errors=True)
 
 
+TSV_HEADER = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+
+
+def integrity_tsv():
+    words = ['The', 'government', 'of', 'Canada', 'reports', 'the', 'results', 'of',
+             'the', 'review', 'and', 'the', 'findings', 'in', 'this', 'report',
+             'are', 'clear', 'for', 'everyone']
+    return TSV_HEADER + "1\t1\t0\t0\t0\t0\t0\t0\t1000\t1000\t-1\t\n" + "".join(
+        f"5\t1\t1\t1\t1\t{i}\t10\t20\t30\t40\t95\t{w}\n"
+        for i, w in enumerate(words, 1))
+
+
+class TesseractIntegrityTests(unittest.TestCase):
+    def test_literal_quotes_cannot_consume_following_records(self):
+        tsv = integrity_tsv().replace("\tgovernment\n", '\t"government\n')
+        result = ROUTING.parse_tesseract_tsv(tsv)
+        self.assertIn('"government', result["text"])
+        self.assertNotIn("\t", result["text"])
+        self.assertEqual(result["word_count"], 20)
+
+    def test_corrupt_plain_text_reconstructs_and_records_warning(self):
+        tsv = integrity_tsv();plain = "Normal OCR prose\n" + "\n".join(tsv.splitlines()[2:])
+        result = ROUTING.parse_tesseract_tsv(tsv, plain)
+        self.assertEqual(result["text"], ROUTING.parse_tesseract_tsv(tsv)["text"])
+        self.assertNotIn("\t", result["text"])
+        self.assertIn("tesseract_plain_text_invalid_reconstructed_from_tsv", result["warnings"])
+        self.assertEqual(result["word_count"], 20)
+        self.assertEqual(result["mean_confidence"], 95)
+        self.assertEqual(result["lexicality"], ROUTING.parse_tesseract_tsv(tsv)["lexicality"])
+        features = ROUTING.compute_quality_features(result["text"],tesseract_quality=result)
+        self.assertEqual(features["tesseract_quality"]["text"], result["text"])
+        self.assertEqual(ROUTING.parse_tesseract_tsv(tsv,plain),result)
+        self.assertEqual(ROUTING.route_page(features,mode="enabled",is_scan_candidate=True),
+                         ROUTING.route_page(features,mode="enabled",is_scan_candidate=True))
+
+    def test_tables_numbered_clauses_and_single_schema_line_are_retained(self):
+        tsv = integrity_tsv()
+        for plain in ("1. Legal clause\n2. Another clause", "year\ttotal\n2020\t50\n2021\t60",
+                      "Normal prose\n" + tsv.splitlines()[2],
+                      "\n".join("\t".join(str(i+j) for j in range(12)) for i in range(10,30))):
+            with self.subTest(plain=plain):
+                result=ROUTING.parse_tesseract_tsv(tsv,plain)
+                self.assertEqual(result["text"],plain)
+                self.assertFalse(result["text_integrity"]["invalid"])
+
+    def test_empty_and_valid_plain_text_keep_existing_selection(self):
+        tsv=integrity_tsv()
+        self.assertTrue(ROUTING.parse_tesseract_tsv(tsv)["text"])
+        valid=ROUTING.parse_tesseract_tsv(tsv,"Valid OCR text")
+        self.assertEqual(valid["text"],"Valid OCR text")
+        self.assertEqual(valid["word_count"],3)
+        self.assertEqual(valid["tsv_word_count"],20)
+
+    def test_corrupt_plain_without_tsv_is_explicit_failure(self):
+        plain="OCR prefix\n" + "\n".join(integrity_tsv().splitlines()[2:])
+        result=ROUTING.parse_tesseract_tsv("",plain)
+        self.assertEqual(result["text"],"")
+        self.assertFalse(result["execution_succeeded"])
+        self.assertIn("tesseract_plain_text_invalid_no_usable_tsv",result["warnings"])
+
+
+class RepetitionCandidateBTests(unittest.TestCase):
+    def route_text(self, text):
+        quality = ROUTING.parse_tesseract_tsv(integrity_tsv(), text)
+        features = ROUTING.compute_quality_features(text, tesseract_quality=quality,
+                                                   docling_uses_tesseract=True)
+        return ROUTING.route_page(features, mode="enabled", is_scan_candidate=True)
+
+    def test_english_and_french_connectors_are_telemetry_not_failures(self):
+        fixtures = [
+            " ".join(f"the finding{i} of value{i} and report{i} in section{i} to item{i}" for i in range(100)),
+            " ".join(f"de la le les des et observation{i} mesure{i} rapport{i}" for i in range(100)),
+        ]
+        for text in fixtures:
+            with self.subTest(text=text[:30]):
+                decision = self.route_text(text)
+                acceptance = decision["tesseract_acceptance"]
+                self.assertGreater(acceptance["legacy_repeated_token_fraction"], 0.12)
+                self.assertFalse(acceptance["repetition_v2_candidate_b"])
+                self.assertTrue(acceptance["accepted"])
+                self.assertEqual(decision["selected_text_source"], "tesseract")
+                self.assertFalse(decision["submit"])
+                self.assertNotIn("tesseract_repeated_tokens", decision["reasons"])
+                self.assertNotIn("tesseract_repetition_loop", decision["reasons"])
+
+    def test_true_loop_families_route_with_specific_provenance(self):
+        import random
+        rng = random.Random(7)
+        collapsed = " ".join("signal " + rng.choice(
+            ["matrix", "stack", "rotor", "drive", "phase", "flux", "coil", "field", "shaft", "load"])
+            for _ in range(200))
+        fixtures = [
+            ("total " * 80, "R"),
+            ("alpha beta gamma delta epsilon zeta theta lambda " * 20, "P"),
+            ("alpha beta gamma delta epsilon\n" * 20, "L_AND_NGRAM3"),
+            (collapsed, "D_AND_NGRAM2"),
+        ]
+        for text, trigger in fixtures:
+            with self.subTest(trigger=trigger):
+                evidence = ROUTING.repetition_v2_features(text)
+                self.assertTrue(evidence["repetition_v2_candidate_b"])
+                self.assertIn(trigger, evidence["candidate_b_trigger_reasons"])
+                decision = self.route_text(text)
+                self.assertTrue(decision["submit"])
+                self.assertIn("tesseract_repetition_loop", decision["reasons"])
+                self.assertNotIn("tesseract_repeated_tokens", decision["reasons"])
+
+    def test_table_numeric_legal_and_short_edges(self):
+        fixtures = [
+            "total " * 39,
+            "\n".join(f"Total category{i} value{i} report{i} item{i}" for i in range(100)),
+            " ".join(f"The patent claim{i} provides method{i} for embodiment{i} and apparatus{i}" for i in range(100)),
+            "\n".join(f"year{i} 2020 100 0.5 value{i}" for i in range(100)),
+        ]
+        for text in fixtures:
+            with self.subTest(text=text[:30]):
+                self.assertFalse(ROUTING.repetition_v2_features(text)["repetition_v2_candidate_b"])
+
+    def test_recovery_repairs_before_features_and_cache_tracks_selected_text(self):
+        tsv = integrity_tsv()
+        raw = "Normal OCR prose\n" + "\n".join(tsv.splitlines()[2:])
+        with test_directory() as root:
+            path = root / "page.tsv"; path.write_text(tsv)
+            quality = ROUTING.validated_tesseract_quality({"text": raw,
+                "raw_tsv_file": str(path), "repeated_token_fraction": 0.99})
+            self.assertNotIn("\t", quality["text"])
+            self.assertEqual(quality["original_repeated_token_fraction"], 0.99)
+            self.assertFalse(quality["repetition_v2"]["repetition_v2_candidate_b"])
+            self.assertEqual(path.read_text(), tsv)
+            changed = ROUTING.validated_tesseract_quality({**quality, "text": "total " * 80})
+            self.assertTrue(changed["repetition_v2"]["repetition_v2_candidate_b"])
+            self.assertNotEqual(changed["repetition_v2"]["selected_text_sha256"],
+                                quality["repetition_v2"]["selected_text_sha256"])
+
+
 class OcrRoutingTests(unittest.TestCase):
     def test_clean_digital_page_does_not_route(self) -> None:
         text = "This is a clean Government of Canada report with useful text."
@@ -395,7 +530,7 @@ class OcrRoutingTests(unittest.TestCase):
             result["granite_suppression_reasons"],
         )
 
-    def test_formula_precedence_and_common_symbol_guard(self) -> None:
+    def test_formula_metadata_and_neutral_digital_routing(self) -> None:
         no_formula = ROUTING.math_span_evidence([
             {"text": "Total = 5", "font": "Arial", "bbox": [0, 0, 1, 1]}
         ])
@@ -422,8 +557,43 @@ class OcrRoutingTests(unittest.TestCase):
             page_class=page_class,
             has_formula=True,
         )
-        self.assertEqual(page_class, "formula_page")
-        self.assertTrue(decision["submit"])
+        self.assertEqual(page_class, "digital_text")
+        self.assertFalse(decision["submit"])
+        self.assertEqual(decision["selected_text_source"], "native")
+
+    def test_formula_scan_quality_and_complexity_remain_authoritative(self):
+        quality = dict(execution_succeeded=True, text="The Government of Canada report is clear today",
+                       word_count=8, mean_confidence=95, median_confidence=95,
+                       low_confidence_fraction=0, empty_line_rate=0,
+                       recognized_text_coverage=0.02, lexicality=0.5,
+                       repeated_token_fraction=0, suspicious_output=False)
+        for bad, complex_page in ((False, False), (True, False), (False, True)):
+            with self.subTest(bad=bad, complexity=complex_page):
+                q = {**quality, "suspicious_output": bad}
+                features = ROUTING.compute_quality_features(q["text"], tesseract_quality=q,
+                    docling_uses_tesseract=True, table_coverage=0.25 if complex_page else 0,
+                    picture_coverage=0.4 if complex_page else 0)
+                page_class, _ = ROUTING.classify_page(native_text="", is_scan_candidate=True,
+                    is_blank=False, is_photograph_only=False, has_formula=True, is_flattened_form=False)
+                self.assertEqual(page_class, "printed_scan")
+                decision = ROUTING.route_page(features, mode="enabled", page_class=page_class,
+                                              is_scan_candidate=True, has_formula=True)
+                self.assertEqual(decision["submit"], bad or complex_page)
+                self.assertNotIn("formula_page_always_chandra", decision["reasons"])
+                if complex_page:
+                    self.assertIn("COMPLEX_SCAN", decision["reasons"])
+                elif bad:
+                    self.assertIn("tesseract_suspicious_output", decision["reasons"])
+                else:
+                    self.assertEqual(decision["selected_text_source"], "tesseract")
+
+    def test_survey_formula_false_positive_cannot_escalate(self):
+        text = "ORG block = 2\nORG_END\nORG_C1B\nORG_Q1"
+        for legacy_class in (None, "formula_page"):
+            decision = ROUTING.route_page(ROUTING.compute_quality_features(text, text),
+                mode="enabled", has_formula=True, page_class=legacy_class)
+            self.assertFalse(decision["submit"])
+            self.assertEqual(decision["selected_text_source"], "native")
 
     def test_raster_dominated_native_layer_is_probed(self) -> None:
         page_class, reasons = ROUTING.classify_page(
@@ -523,6 +693,7 @@ class OcrRoutingTests(unittest.TestCase):
                 )
 
             self.assertEqual(metadata["status"], "success")
+            self.assertFalse((output / "chart_data.txt").exists())
             self.assertEqual(
                 metadata["response_language_retry_outcome"],
                 "language_corrected",
@@ -594,6 +765,7 @@ class OcrRoutingTests(unittest.TestCase):
                 )
 
             self.assertEqual(metadata["status"], "success")
+            self.assertFalse((output / "chart_data.txt").exists())
             self.assertEqual(metadata["output_quality"], "partial")
             self.assertEqual(
                 metadata["output_warnings"][0]["code"], "chart_csv_rejected"
@@ -601,6 +773,7 @@ class OcrRoutingTests(unittest.TestCase):
             self.assertTrue((output / "chart_summary.txt").is_file())
             self.assertTrue((output / "raw_chart_data.txt").is_file())
             self.assertFalse((output / "chart_data.csv").exists())
+            self.assertFalse((output / "chart_data.txt").exists())
 
     def test_endpoint_retries_truncated_generation_with_larger_budget(self) -> None:
         with test_directory() as run:
@@ -652,6 +825,7 @@ class OcrRoutingTests(unittest.TestCase):
                 )
 
             self.assertEqual(metadata["status"], "success")
+            self.assertFalse((output / "chart_data.txt").exists())
             self.assertEqual(len(metadata["model_requests"]), 2)
             self.assertGreater(
                 int(observed_prompts[1]["max_tokens"]),
@@ -709,6 +883,7 @@ class OcrRoutingTests(unittest.TestCase):
                 )
 
             self.assertEqual(metadata["status"], "success")
+            self.assertFalse((output / "chart_data.txt").exists())
             self.assertEqual(metadata["task_type"], "map")
             self.assertEqual(metadata["prompt_versions"], ["granite-map-1"])
             self.assertEqual(
@@ -835,6 +1010,7 @@ class OcrRoutingTests(unittest.TestCase):
                 )
 
             self.assertEqual(metadata["status"], "success")
+            self.assertFalse((output / "chart_data.txt").exists())
             self.assertEqual(
                 metadata["response_language_retry_outcome"],
                 "language_mismatch_accepted",

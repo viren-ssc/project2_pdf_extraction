@@ -191,7 +191,7 @@ class EndpointPoolTests(unittest.TestCase):
         self.assertEqual(len(reports),3);self.assertEqual(sum(c['processed'] for _,c in reports),3)
         self.assertEqual(len({u.unit_id for u,_ in reports}),3)
 
-    def test_request_failures_are_isolated_and_exhaust_original_three_pass_policy(self):
+    def test_request_failures_are_isolated_with_kind_specific_finality(self):
         for kind in ('chandra', 'granite'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as folder:
                 self.root = Path(folder)
@@ -208,9 +208,9 @@ class EndpointPoolTests(unittest.TestCase):
                 self.assertEqual(sum(r['doc']=='ok' for r in rows), 1)
                 for doc in errors:
                     history = [r for r in rows if r['doc']==doc]
-                    self.assertEqual([r['attempt'] for r in history], [1,2,3])
-                    self.assertEqual([r['final'] for r in history], [False,False,True])
-                    self.assertTrue(all(r['status']=='transient_failure' for r in history))
+                    self.assertEqual([r['attempt'] for r in history], [1] if kind == 'chandra' else [1,2,3])
+                    self.assertEqual([r['final'] for r in history], [True] if kind == 'chandra' else [False,False,True])
+                    self.assertTrue(all(r['status']==('failed' if kind == 'chandra' else 'transient_failure') for r in history))
 
     def test_internal_granite_retries_keep_one_document_slot(self):
         unit = self.unit(0, 'granite', ['a','b','c','d'])

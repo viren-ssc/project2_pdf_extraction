@@ -44,7 +44,11 @@ def fixture_materialize(unit, document, protected):
     folder = unit.scratch/document['document_id']
     mkdir(folder,parents=True,mode=0o700)
     write_bytes_secure(folder/'source.pdf',Path(document['sources'][0]['archive']).read_bytes())
-    write_bytes_secure(folder/'pymupdf_inspection.json',json.dumps({'page_count':1,'document_is_scanned_candidate':False}).encode())
+    native = folder/'pages/native-text/page_001.txt'
+    write_bytes_secure(native,b'fixture native text')
+    write_bytes_secure(folder/'forms/native_widgets.json',b'[]')
+    write_bytes_secure(folder/'pymupdf_inspection.json',json.dumps({'page_count':1,'document_is_scanned_candidate':False,
+        'pages':[{'page_number':1,'native_text_file':str(native)}],'widgets':[],'total_widgets':0}).encode())
 
 
 def fixture_extract(unit, doc):

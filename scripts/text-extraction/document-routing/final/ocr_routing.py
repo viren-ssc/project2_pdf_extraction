@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import difflib
 import io
+import hashlib
 import json
 import math
 import re
@@ -110,6 +111,126 @@ def corrupt_text_layer_features(text: str) -> dict[str, Any]:
     }
 
 
+def tesseract_plain_text_integrity(plain_text: str, tsv_text: str = "") -> dict[str, Any]:
+    """Recognize sustained TSV serialization, not ordinary numeric/tabular prose."""
+    evidence = {"invalid": False, "schema_lines": 0, "matching_rows": 0, "maximum_run": 0,
+                "quoted_tsv_word": False}
+    if "\t" not in plain_text:
+        return evidence
+    evidence["quoted_tsv_word"] = "\t\"" in tsv_text
+    raw_rows = set(tsv_text.splitlines()) if tsv_text else set()
+    run = 0
+    for line in plain_text.splitlines():
+        fields = line.split("\t")
+        valid = False
+        if len(fields) == 12:
+            try:
+                ids = [int(value) for value in fields[:10]]
+                confidence = float(fields[10])
+                valid = (1 <= ids[0] <= 5 and ids[1] >= 1
+                         and all(v >= 0 for v in ids[2:])
+                         and -1 <= confidence <= 100)
+            except ValueError:
+                pass
+        run = run + 1 if valid else 0
+        evidence["schema_lines"] += int(valid)
+        evidence["matching_rows"] += int(valid and line in raw_rows)
+        evidence["maximum_run"] = max(evidence["maximum_run"], run)
+    evidence["invalid"] = (evidence["maximum_run"] >= 5 or
+                           evidence["matching_rows"] >= 2 or
+                           evidence["matching_rows"] >= 1 and evidence["quoted_tsv_word"])
+    return evidence
+
+
+REPETITION_STOPWORDS = COMMON_ENGLISH|COMMON_FRENCH|set('a an at be been being but it its or not no we you they their our your en un une aux au qui que se ne pas ces ses son sa il elle nous vous on ou est sont'.split())
+
+
+def repetition_v2_features(text: str) -> dict[str, Any]:
+    """Frozen offline features and Candidate B for validated selected OCR text."""
+    ts = [t.casefold() for t in WORD_PATTERN.findall(text)]
+    n = len(ts)
+    counts = Counter(ts)
+    runs = []
+    last = None
+    length = 0
+    for t in ts + [None]:
+        if t == last:
+            length += 1
+        else:
+            if length >= 3:
+                runs.append(length)
+            last = t
+            length = 1
+    ng = {}
+    for size in (2, 3, 4, 8):
+        c = Counter((tuple(ts[i:i + size]) for i in range(max(0, n - size + 1))))
+        ng[size] = (sum((v - 3 for v in c.values() if v > 3)) / max(1, n - size + 1), max(c.values(), default=0))
+    lines = [' '.join(normalize_for_comparison(x).split()) for x in text.splitlines()]
+    lines = [x for x in lines if len(x.split()) >= 5]
+    lc = Counter(lines)
+    content = [x for x in ts if x not in REPETITION_STOPWORDS and (not x.isnumeric())]
+    cc = Counter(content)
+    raw = text.split()
+    garbage = sum((len(set(x)) <= 2 and len(x) >= 8 or (len(x) >= 4 and sum((ch.isalpha() for ch in x)) / len(x) < 0.2) or '�' in x for x in raw)) / max(1, len(raw))
+    values = dict(
+        words=n,
+        current_recomputed=sum((v - 3 for v in counts.values() if v > 3)) / max(1, n),
+        max_same_token_run=max(runs, default=1 if n else 0),
+        run_fraction=sum(runs) / max(1, n),
+        duplicate_line_fraction=sum((v - 1 for v in lc.values())) / max(1, len(lines)),
+        max_line_repeat_count=max(lc.values(), default=0),
+        dominant_content_fraction=max(cc.values(), default=0) / max(1, len(content)),
+        content_lexical_diversity=len(cc) / max(1, len(content)),
+        content_tokens=len(content),
+        garbage_fraction=garbage,
+        **{f'ngram_{s}_excess_fraction': ng[s][0] for s in ng},
+        **{f'ngram_{s}_max_count': ng[s][1] for s in ng},
+    )
+    triggers = []
+    if values['words'] >= 40:
+        if values['max_same_token_run'] >= 6 and values['run_fraction'] >= 0.08:
+            triggers.append('R')
+        if values['ngram_8_excess_fraction'] >= 0.15 and values['ngram_4_excess_fraction'] >= 0.2:
+            triggers.append('P')
+        if values['max_line_repeat_count'] >= 4 and values['duplicate_line_fraction'] >= 0.3 and (values['ngram_3_excess_fraction'] >= 0.15):
+            triggers.append('L_AND_NGRAM3')
+        if values['content_tokens'] >= 40 and values['dominant_content_fraction'] >= 0.25 and (values['content_lexical_diversity'] <= 0.15) and (values['ngram_2_excess_fraction'] >= 0.25):
+            triggers.append('D_AND_NGRAM2')
+    return {**values, 'repetition_v2_candidate_b': bool(triggers), 'candidate_b_trigger_reasons': triggers}
+
+
+def validated_tesseract_quality(quality: dict[str, Any]) -> dict[str, Any]:
+    """Attach Candidate B only to validated selected text, including old scratch."""
+    quality = dict(quality)
+    text = str(quality.get("text") or "")
+    tsv = ""
+    if "\t" in text and quality.get("raw_tsv_file"):
+        path = Path(str(quality["raw_tsv_file"]))
+        if path.is_file():
+            tsv = path.read_text(encoding="utf-8")
+    integrity = tesseract_plain_text_integrity(text, tsv)
+    if integrity["invalid"]:
+        original_score = quality.get("repeated_token_fraction")
+        try:
+            selected = parse_tesseract_tsv(tsv, text)
+        except ValueError as error:
+            selected = {**failed_tesseract_features(str(error)),
+                        "text_integrity": integrity,
+                        "selected_text_source": "none",
+                        "warnings": ["tesseract_plain_text_invalid_no_usable_tsv"]}
+        quality.update(selected)
+        quality["original_repeated_token_fraction"] = original_score
+        text = str(quality.get("text") or "")
+    quality.setdefault("text_integrity", integrity)
+    source_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    repetition = quality.get("repetition_v2") or {}
+    if repetition.get("selected_text_sha256") != source_hash:
+        repetition = {**repetition_v2_features(text), "selected_text_sha256": source_hash}
+    quality["repetition_v2"] = repetition
+    quality["legacy_repeated_token_fraction"] = quality.get("repeated_token_fraction")
+    return quality
+
+
 def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
     """Summarize word confidence and layout evidence from Tesseract TSV."""
 
@@ -121,11 +242,15 @@ def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
     occupied_lines: set[tuple[str, str, str, str]] = set()
     candidate_lines: set[tuple[str, str, str, str]] = set()
     if tsv_text.strip():
-        reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t")
+        # Tesseract text fields are literal words, NOT CSV-quoted strings.
+        # An OCR word beginning with a quote must never consume later records.
+        reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t", quoting=csv.QUOTE_NONE)
         expected = {"level", "page_num", "block_num", "par_num", "line_num", "text", "conf"}
         if not reader.fieldnames or not expected.issubset(reader.fieldnames):
             raise ValueError("Tesseract TSV is missing required columns")
         for row in reader:
+            if None in row:
+                raise ValueError("Tesseract TSV has extra columns")
             level = str(row.get("level") or "")
             try:
                 width = max(int(float(row.get("width") or 0)), 0)
@@ -161,7 +286,17 @@ def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
             structured_lines.append("")
         structured_lines.append(" ".join(line_words))
         previous_line = line_key
-    text = plain_text if plain_text else "\n".join(structured_lines)
+    integrity = tesseract_plain_text_integrity(plain_text, tsv_text)
+    reconstructed = "\n".join(structured_lines)
+    warnings = []
+    if integrity["invalid"]:
+        warnings.append("tesseract_plain_text_invalid_reconstructed_from_tsv" if words
+                        else "tesseract_plain_text_invalid_no_usable_tsv")
+        if not words:
+            return {**failed_tesseract_features("Invalid plain OCR text and no usable TSV words"),
+                    "text_integrity": integrity, "warnings": warnings,
+                    "selected_text_source": "none"}
+    text = plain_text if plain_text and not integrity["invalid"] else reconstructed
     tokens = [token.casefold() for token in WORD_PATTERN.findall(text)]
     lexical_hits = sum(token in COMMON_ENGLISH or token in COMMON_FRENCH for token in tokens)
     token_counts = Counter(tokens)
@@ -171,8 +306,12 @@ def parse_tesseract_tsv(tsv_text: str, plain_text: str = "") -> dict[str, Any]:
     low_confidence = sum(value < 60.0 for value in confidences)
     return {
         "execution_succeeded": True,
+        "text_integrity": integrity,
+        "warnings": warnings,
+        "selected_text_source": "plain_text" if plain_text and not integrity["invalid"] else "tsv_reconstruction",
         "text": text,
-        "word_count": len(words),
+        "word_count": len(tokens),
+        "tsv_word_count": len(words),
         "mean_confidence": round(statistics.fmean(confidences), 4) if confidences else 0.0,
         "median_confidence": round(statistics.median(confidences), 4) if confidences else 0.0,
         "low_confidence_fraction": round(_ratio(low_confidence, len(confidences)), 6),
@@ -392,14 +531,12 @@ def classify_page(
     manual_handwriting: bool = False,
     raster_coverage: float = 0.0,
 ) -> tuple[str, list[str]]:
-    """Assign exactly one primary page class using strict precedence."""
+    """Classify text routing independently of formula content attributes."""
 
     if is_blank or is_photograph_only:
         return "blank_or_photograph_only", [
             "blank_page_exclusion" if is_blank else "photograph_only_exclusion"
         ]
-    if has_formula:
-        return "formula_page", ["formula_evidence"]
     if manual_handwriting or is_flattened_form:
         return "handwriting_or_flattened_form", [
             "manual_handwriting" if manual_handwriting else "scanned_or_flattened_form"
@@ -479,7 +616,7 @@ def compute_quality_features(
     native_visible = len(_visible_characters(native_text))
     page_width = float(page_evidence.get("page_width", 0.0) or 0.0)
     page_height = float(page_evidence.get("page_height", 0.0) or 0.0)
-    tesseract = dict(tesseract_quality or {})
+    tesseract = validated_tesseract_quality(tesseract_quality) if tesseract_quality else {}
     docling_similarity = edit_similarity(str(tesseract.get("text") or ""), docling_text)
     native_similarity = edit_similarity(str(tesseract.get("text") or ""), native_text)
     independent_similarities = []
@@ -515,6 +652,8 @@ def tesseract_acceptance(
 ) -> dict[str, Any]:
     """Return every Tesseract check and a fail-closed acceptance decision."""
 
+    tesseract = validated_tesseract_quality(tesseract)
+    features["tesseract_quality"] = tesseract
     thresholds = policy["thresholds"]
     checks: list[dict[str, Any]] = []
 
@@ -557,7 +696,6 @@ def tesseract_acceptance(
         ("maximum_empty_line_rate", "empty_line_rate", "maximum_empty_line_rate", lambda a, b: float(a) <= b, "tesseract_incomplete_regions", False),
         ("minimum_text_coverage", "recognized_text_coverage", "minimum_text_coverage", lambda a, b: float(a) >= b, "tesseract_low_text_coverage", False),
         ("minimum_lexicality", "lexicality", "minimum_lexicality", lambda a, b: float(a) >= b, "tesseract_low_lexicality", False),
-        ("maximum_repeated_token_fraction", "repeated_token_fraction", "maximum_repeated_token_fraction", lambda a, b: float(a) <= b, "tesseract_repeated_tokens", True),
     )
     for name, field, threshold_name, comparison, reason, critical in specifications:
         value = tesseract.get(field)
@@ -567,6 +705,12 @@ def tesseract_acceptance(
             value is not None and comparison(value, threshold),
             reason, critical=critical,
         )
+    repetition = tesseract["repetition_v2"]
+    add_check(
+        "repetition_v2_candidate_b", repetition["repetition_v2_candidate_b"], False,
+        not repetition["repetition_v2_candidate_b"],
+        "tesseract_repetition_loop", critical=True,
+    )
     suspicious = tesseract.get("suspicious_output")
     add_check(
         "no_suspicious_output", suspicious, False,
@@ -608,6 +752,10 @@ def tesseract_acceptance(
         "failed_checks": failures,
         "critical_failures": critical_failures,
         "maximum_failed_checks": int(thresholds["maximum_failed_checks"]),
+        "legacy_repeated_token_fraction": tesseract.get("repeated_token_fraction"),
+        "legacy_repetition_threshold_diagnostic_only": thresholds["maximum_repeated_token_fraction"],
+        "repetition_v2_candidate_b": repetition["repetition_v2_candidate_b"],
+        "candidate_b_trigger_reasons": repetition["candidate_b_trigger_reasons"],
         "accepted": accepted,
     }
 
@@ -697,9 +845,11 @@ def route_page(
 
     if mode not in ROUTING_MODES:
         raise ValueError(f"Unsupported Chandra routing mode: {mode}")
+    # Formula is a content attribute, including for legacy class callers.
+    if page_class == "formula_page":
+        page_class = None
     selected_class = page_class or (
         "blank_or_photograph_only" if is_blank or is_photograph_only
-        else "formula_page" if has_formula
         else "handwriting_or_flattened_form" if manual_handwriting or is_flattened_form
         else "printed_scan" if is_scan_candidate
         else "digital_text"
@@ -728,11 +878,6 @@ def route_page(
         selected_source = "chandra"
         priority = "manual"
         reasons.extend(["manual_override", "MANUAL_CHANDRA_OVERRIDE"])
-    elif selected_class == "formula_page":
-        policy_selected = True
-        selected_source = "chandra"
-        priority = "formula_or_specialized"
-        reasons.extend(["formula_page_always_chandra", "FORMULA_PAGE"])
     elif selected_class == "handwriting_or_flattened_form":
         policy_selected = True
         selected_source = "chandra"

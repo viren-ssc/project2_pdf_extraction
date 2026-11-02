@@ -117,7 +117,7 @@ class CPUScheduler:
                         owners[owner] = owner_is_alive(owner)
                     if owners[owner]:
                         continue
-                if doc not in state['active'] and len(state['active']) >= state['limits']['max_active_documents']:
+                if doc not in state['active'] and len(state['active']) >= self.controller.cpu_admission_limit(state):
                     continue
                 self.assigned.add((name, doc))
                 # Advance on selection, including a subsequent lost claim race.
@@ -153,13 +153,27 @@ class CPUScheduler:
                 if self.fatal:
                     return None
                 state = self.controller.read_state()
+                try:
+                    self.controller.check_memory(state)
+                except AdmissionBlocked as error:
+                    self.detail = error.detail
+                    if error.detail['reason'] in ('elastic_draining','elastic_generation_mismatch','elastic_ownership_mismatch'):
+                        return None
+                    self.deadline = None
+                    self.lock.wait(timeout=.25)
+                    self.deferred.clear()
+                    continue
                 candidate = self._candidate(state)
                 if candidate:
                     stage, doc = candidate
                     self.detail = {}
                     return (stage.unit, doc, stage.prepare, stage.on_result,
                             lambda: self._release(stage, doc))
-                free = len(state['active']) < state['limits']['max_active_documents']
+                # Selected documents may still be preparing their authoritative
+                # claims outside this condition. Pace materialization against
+                # those pending slots too; Admission remains the final authority.
+                pending = sum(doc not in state['active'] for _, doc in self.assigned)
+                free = len(state['active'])+pending < self.controller.cpu_admission_limit(state)
                 # One producer per process. M/P2 and Q3B arbitrate other hosts.
                 if free and not self.producing:
                     self.producing = True

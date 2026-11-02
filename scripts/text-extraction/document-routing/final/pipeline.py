@@ -38,6 +38,7 @@ from common import (
     write_text_secure,
 )
 from forms import analyze_form_structure
+from canonical_document import write_docling_intermediate
 
 
 # ---------------------------------------------------------------------------
@@ -584,7 +585,6 @@ def run_docling_extraction(
     routing_policy = load_routing_policy(routing_policy_path)
     handwriting_pages = handwriting_pages or set()
 
-    tables_folder = output_folder / "tables"
     assets_folder = output_folder / "assets"
     charts_folder = output_folder / "charts"
     page_text_folder = output_folder / "pages" / "docling-text"
@@ -594,7 +594,6 @@ def run_docling_extraction(
     chandra_results_folder = output_folder / "chandra"
 
     for folder in (
-        tables_folder,
         assets_folder,
         charts_folder,
         page_text_folder,
@@ -621,7 +620,9 @@ def run_docling_extraction(
 
     document_markdown = document.export_to_markdown()
     write_text_secure(output_folder / "document.md", document_markdown)
-    write_json(output_folder / "document.json", document.export_to_dict())
+    docling_intermediate = write_docling_intermediate(
+        output_folder / "document.json", document.export_to_dict()
+    )
 
     document_language_detection = detect_english_french_language(
         surrounding_language_text(document_markdown)
@@ -689,7 +690,7 @@ def run_docling_extraction(
             # Docling iterator signatures.
             pass
 
-    # Export every table to a separate CSV file.
+    # Structured cells in document.json are the authoritative table output.
     table_counters: dict[int, int] = defaultdict(int)
     tables_by_page: dict[int, list[dict[str, Any]]] = defaultdict(list)
 
@@ -697,22 +698,10 @@ def run_docling_extraction(
         page_number = docling_item_page_number(table) or 1
         table_counters[page_number] += 1
         page_table_number = table_counters[page_number]
-        csv_path = tables_folder / (
-            f"page_{page_number:03d}_table_{page_table_number:02d}.csv"
-        )
-        dataframe = table.export_to_dataframe()
-        replace_output_file(
-            csv_path,
-            lambda temporary_path: dataframe.to_csv(
-                temporary_path, index=False
-            ),
-        )
-
         tables_by_page[page_number].append(
             {
                 "global_table_number": global_index,
                 "page_table_number": page_table_number,
-                "csv_file": str(csv_path),
                 "bounding_box": docling_item_bounding_box(table),
             }
         )
@@ -804,6 +793,8 @@ def run_docling_extraction(
     for widget in inspection.get("widgets", []):
         widgets_by_page[int(widget["page_number"])].append(widget)
 
+    from resource_accounting import PreparedWrites
+    prepared_text = PreparedWrites()
     pages: list[dict[str, Any]] = []
     routing_decisions: list[dict[str, Any]] = []
     chandra_tasks: list[dict[str, Any]] = []
@@ -855,7 +846,7 @@ def run_docling_extraction(
         ]
 
         page_text_path = page_text_folder / f"page_{page_number:03d}.txt"
-        write_text_secure(page_text_path, text)
+        prepared_text.add(page_text_path, text.encode("utf-8"))
 
         page_width = float(inspection_page.get("width", 0.0) or 0.0)
         page_height = float(inspection_page.get("height", 0.0) or 0.0)
@@ -1271,6 +1262,7 @@ def run_docling_extraction(
             }
         )
 
+    prepared_text.flush()
     reliable_document_parts: list[str] = []
     for page in pages:
         source = page.get("selected_text_source")
@@ -1322,6 +1314,7 @@ def run_docling_extraction(
 
     manifest = {
         "schema_version": "routing-manifest-2.2",
+        "docling_intermediate": docling_intermediate,
         "pipeline_version": PIPELINE_VERSION,
         "source_pdf": str(pdf_path),
         "output_folder": str(output_folder),
@@ -1362,10 +1355,6 @@ def run_docling_extraction(
         manifest["source_pdf_copy"] = "source.pdf"
 
     write_json(output_folder / "routing_manifest.json", manifest)
-    write_text_secure(
-        output_folder / "routing_decisions.jsonl",
-        "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in routing_decisions),
-    )
     write_text_secure(
         output_folder / "chandra_tasks.jsonl",
         "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in chandra_tasks),

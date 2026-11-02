@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import random
 import time
 
 
@@ -27,5 +28,18 @@ def acquire_exclusive(handle):
         except OSError as error:
             if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EINTR):
                 raise
-        time.sleep(delay)
+        time.sleep(random.uniform(delay/2,delay))
         delay = min(delay * 2, 0.05)
+
+
+def acquire_shared(handle):
+    """Shared readers use the same persistent POSIX inode as exclusive writers."""
+    delay=.005
+    while True:
+        try:
+            fcntl.lockf(handle,fcntl.LOCK_SH|fcntl.LOCK_NB)
+            return
+        except OSError as error:
+            if error.errno not in (errno.EACCES,errno.EAGAIN,errno.EINTR):raise
+        time.sleep(random.uniform(delay/2,delay))
+        delay=min(delay*2,.05)

@@ -9,12 +9,15 @@ artifacts, but its output does not depend on any intermediate Markdown.
 from __future__ import annotations
 
 import copy
+from collections import Counter
+from difflib import SequenceMatcher
 import re
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 from canonical_document import (
+    read_docling_intermediate,
     build_canonical_forms,
     build_tables,
     docling_document_index,
@@ -38,7 +41,68 @@ from common import (
 from vision import (granite_result_is_compatible, validated_granite_output_folder,
                     validate_chart_csv, validate_photo_description)
 from content_coverage import build_coverage, compact_model_evidence
-from ocr_routing import parse_tesseract_tsv
+from ocr_routing import (parse_tesseract_tsv, normalize_for_comparison,
+                         corrupt_text_layer_features, COMMON_ENGLISH, COMMON_FRENCH)
+
+
+def chandra_fallback_page_scoped(
+    elements: list[dict[str, Any]], indexed: dict[str, dict[str, Any]], page_number: int,
+) -> bool:
+    """A merged paragraph spanning other pages is not strong page evidence."""
+    prose = [e for e in elements if e["kind"] in PROSE_KINDS and not e.get("furniture")]
+    return bool(prose) and all(
+        {p.get("page_no") for p in indexed.get(
+            (e.get("provenance") or {}).get("self_ref"), {}
+        ).get("prov", [])} == {page_number}
+        for e in prose
+    )
+
+
+def chandra_completeness(
+    fallback: str, candidate: str, *, fallback_page_scoped: bool = True,
+) -> dict[str, Any]:
+    """Reject only a well aligned short prefix of trustworthy continued prose.
+
+    This evaluates replacement quality, never model execution. Bounded token
+    alignment keeps pathological output from making assembly expensive.
+    """
+    original = normalize_for_comparison(fallback).split()
+    retry = normalize_for_comparison(candidate).split()
+    counts = Counter(original)
+    lexicality = sum(t in COMMON_ENGLISH or t in COMMON_FRENCH for t in original) / max(1, len(original))
+    diversity = len(counts) / max(1, len(original))
+    ngrams = Counter(tuple(original[i:i + 4]) for i in range(max(0, len(original) - 3)))
+    duplicate_fraction = sum(n - 1 for n in ngrams.values()) / max(1, len(original) - 3)
+    strong = (fallback_page_scoped and len(original) >= 200 and lexicality >= 0.15 and diversity >= 0.18
+              and duplicate_fraction <= 0.35
+              and not corrupt_text_layer_features(fallback)["corrupt"])
+    ratio = len(retry) / max(1, len(original))
+    evidence = {
+        "fallback_words": len(original), "chandra_words": len(retry),
+        "fallback_page_scoped": fallback_page_scoped, "fallback_strong": strong, "fallback_lexicality": round(lexicality, 6),
+        "fallback_diversity": round(diversity, 6),
+        "fallback_duplicate_4gram_fraction": round(duplicate_fraction, 6),
+        "length_ratio": round(ratio, 6), "prefix_match": None,
+        "tail_words": None, "truncated": False,
+    }
+    if not strong or not 40 <= len(retry) <= 4000 or ratio > 0.65:
+        return evidence
+    prefix = original[:min(len(original), int(len(retry) * 1.35) + 30)]
+    blocks = [b for b in SequenceMatcher(None, retry, prefix, autojunk=False).get_matching_blocks() if b.size]
+    if not blocks:
+        evidence["prefix_match"] = 0.0
+        return evidence
+    match = sum(b.size for b in blocks) / len(retry)
+    end = blocks[-1].b + blocks[-1].size
+    tail = original[end:]
+    tail_lexicality = sum(t in COMMON_ENGLISH or t in COMMON_FRENCH for t in tail) / max(1, len(tail))
+    evidence.update(prefix_match=round(match, 6), tail_words=len(tail),
+                    prefix_start=blocks[0].b, tail_lexicality=round(tail_lexicality, 6))
+    evidence["truncated"] = (match >= 0.90 and blocks[0].b <= 30
+                             and blocks[-1].a + blocks[-1].size >= len(retry) * 0.90
+                             and len(tail) >= 120 and tail_lexicality >= 0.15
+                             and len(set(tail)) >= 40)
+    return evidence
 
 
 SCHEMA_VERSION = "canonical-document-2.1"
@@ -150,7 +214,9 @@ def load_run_inputs(output_folder: Path) -> dict[str, Any]:
     return {
         "output_folder": output_folder,
         "manifest": manifest,
-        "docling": optional_json("document.json", {}),
+        "docling": read_docling_intermediate(
+            output_folder / "document.json", manifest.get("docling_intermediate")
+        ),
         "inspection_pages": {
             int(page["page_number"]): page for page in inspection.get("pages", [])
         },
@@ -671,21 +737,8 @@ def granite_visual(
     else:
         summary = read_optional_text(folder / "picture_summary.txt")
     compatible = bool(metadata and granite_result_is_compatible(metadata, task_type))
-    success = bool(
-        metadata
-        and metadata.get("status") == "success"
-        and compatible
-        and (chart_data if task_type == "chart" else summary)
-    )
-    status = (
-        "success" if success
-        else "language_mismatch" if metadata and metadata.get("status") == "language_mismatch"
-        else "failed" if metadata and metadata.get("status") == "failed"
-        else "missing"
-    )
     visual["granite_task_type"] = task_type
     visual["granite"] = {
-        "status": status,
         "compatible": compatible,
         "model_id": (metadata or {}).get("model_id"),
         "prompt_versions": copy.deepcopy((metadata or {}).get("prompt_versions")),
@@ -716,11 +769,26 @@ def granite_visual(
             description_status = "complete"
         except ValueError as error:
             description_status, description_reason = "invalid", str(error)
+    visual["granite"]["status"] = (
+        "success" if description_status == "complete"
+        else "language_mismatch" if metadata and (
+            metadata.get("status") == "language_mismatch"
+            or (metadata.get("response_language_validation") or {}).get("confident_mismatch")
+        )
+        else "failed" if metadata and metadata.get("status") == "failed"
+        else "missing"
+    )
     data_status = "not_requested" if task_type != "chart" else "missing"
     data_reason = None
     if task_type == "chart" and chart_data:
         try:
             validate_chart_csv(chart_data)
+            if not csv_path.is_file() and metadata:
+                rejected = next((w for w in metadata.get("output_warnings", [])
+                                 if w.get("code") == "chart_csv_rejected"), None)
+                if metadata.get("structured_data_status") == "invalid" or rejected:
+                    raise ValueError(metadata.get("structured_data_failure_reason")
+                                     or (rejected or {}).get("detail") or "chart_csv_rejected")
             if not compatible:
                 raise ValueError("incompatible_result_provenance")
             data_status = "complete"
@@ -838,6 +906,7 @@ def assemble_document(
                 visual_ids[reference] = visual["visual_id"]
 
     docling_by_page = docling_elements(inputs, table_ids, visual_ids)
+    docling_index = docling_document_index(docling)
     canonical_forms = build_canonical_forms(
         inputs["structured_forms"].get("forms", []), inputs["native_widgets"]
     )
@@ -853,6 +922,9 @@ def assemble_document(
         record: dict[str, Any] = {
             "page_number": page_number,
             "page_class": page.get("page_class"),
+            "has_formula": bool((page.get("formula_evidence") or {}).get("is_formula_page") or page.get("formula_regions")),
+            "formula_evidence": copy.deepcopy(page.get("formula_evidence") or {}),
+            "formula_regions": copy.deepcopy(page.get("formula_regions") or []),
             "extraction_text_source": extraction_source,
             "is_scanned_candidate": bool(page.get("is_scanned_candidate")),
             "language": copy.deepcopy(page.get("detected_language")),
@@ -875,6 +947,8 @@ def assemble_document(
             result_path = output_folder / "chandra" / f"page_{page_number:03d}" / "result.json"
             result = read_json(result_path) if result_path.is_file() else None
             accepted = chandra_result_accepted(result)
+            best_effort = bool(result and result.get("best_effort")
+                               and str(result.get("parsed_markdown") or "").strip())
             chandra: dict[str, Any] = {
                 "routed": True,
                 "result_status": (result or {}).get("status", "missing"),
@@ -882,21 +956,25 @@ def assemble_document(
                 "output_quality": (result or {}).get("output_quality"),
                 "error": (result or {}).get("error"),
                 "accepted": accepted,
+                "best_effort": best_effort,
+                "selected_attempt": (result or {}).get("selected_attempt"),
                 "evidence": compact_model_evidence(result or {}, "chandra"),
             }
             outcome = next((r for key, r in model_results.items() if key.endswith(f":chandra:{page_number}:0")), None)
             if outcome:
                 chandra["evidence"] = copy.deepcopy(outcome.get("evidence") or compact_model_evidence(outcome, "chandra"))
-            if accepted:
-                raw_path = output_folder / "chandra" / f"page_{page_number:03d}" / "raw.html"
-                raw_html = read_optional_text(raw_path) if raw_path.is_file() else None
-                blocks = parse_chandra_blocks(raw_html or str(result.get("raw_html") or ""))
+            if accepted or best_effort:
+                raw_html = result.get("raw_html")
+                if raw_html is None:  # Historical results may only have the sidecar.
+                    raw_path = output_folder / "chandra" / f"page_{page_number:03d}" / "raw.html"
+                    raw_html = read_optional_text(raw_path)
+                blocks = parse_chandra_blocks(str(raw_html or ""))
                 equation_blocks = [
                     block for block in result.get("layout_blocks", [])
                     if str(block.get("label") or "").casefold() in FORMULA_LABELS
                 ]
                 if equation_blocks:
-                    record["page_class"] = "formula_page"
+                    record["has_formula"] = True
                     record["formula_upgrade"] = "chandra_equation_block"
                 chandra_elements, reconciliation, chandra_visuals, descriptions = chandra_page_elements(
                     blocks,
@@ -904,12 +982,15 @@ def assemble_document(
                     [element for element in docling_page if element["kind"] == "table"],
                     [element for element in docling_page if element["kind"] == "visual"],
                 )
+                if best_effort and not blocks:
+                    chandra_elements = source_text_elements(
+                        result["parsed_markdown"], page_number, "chandra", "result.json") + chandra_elements
                 chandra["reconciliation"] = reconciliation
                 chandra["equations_retained"] = sum(
                     element["kind"] == "formula" for element in chandra_elements
                 )
                 use_chandra = True
-                if "TEXT_QUALITY_OCR_FAILURE" in record["routing_reasons"]:
+                if not best_effort and "TEXT_QUALITY_OCR_FAILURE" in record["routing_reasons"]:
                     original = [
                         serialize_prose(element) for element in docling_page
                         if element["kind"] in PROSE_KINDS and not element.get("furniture")
@@ -926,6 +1007,27 @@ def assemble_document(
                         "retry_quality_score": retry_score,
                         "improved": use_chandra,
                     }
+                if accepted and not best_effort:
+                    fallback_text = "\n\n".join(
+                        serialize_prose(e) for e in docling_page
+                        if e["kind"] in PROSE_KINDS and not e.get("furniture")
+                    )
+                    candidate_text = "\n\n".join(
+                        serialize_prose(e) for e in chandra_elements
+                        if e["kind"] in PROSE_KINDS and not e.get("furniture")
+                    )
+                    completeness = chandra_completeness(
+                        fallback_text, candidate_text,
+                        fallback_page_scoped=chandra_fallback_page_scoped(
+                            docling_page, docling_index, page_number),
+                    )
+                    chandra["completeness"] = completeness
+                    if completeness["truncated"]:
+                        use_chandra = False
+                        chandra["accepted"] = False
+                        chandra["replacement_quality"] = "truncated"
+                        chandra["selection_warning"] = "chandra_truncated_strong_fallback_retained"
+                chandra["selected"] = use_chandra
                 if use_chandra:
                     final_source, elements = "chandra", chandra_elements
                     visuals.update(chandra_visuals)
@@ -940,9 +1042,9 @@ def assemble_document(
             requirements.append({
                 "requirement": "chandra_page_result",
                 "page_number": page_number,
-                "satisfied": accepted,
+                "satisfied": accepted and bool(chandra.get("selected")),
                 "status": chandra["result_status"],
-                "detail": chandra.get("error") or chandra.get("output_quality"),
+                "detail": chandra.get("selection_warning") or chandra.get("error") or chandra.get("output_quality"),
             })
         elif extraction_source in {"native", "tesseract"}:
             if extraction_source == "native":
@@ -951,6 +1053,29 @@ def assemble_document(
                 source_value = tesseract_quality.get("raw_text_file")
             source_path = resolve_run_path(output_folder, source_value)
             text = read_optional_text(source_path) if source_path else ""
+            if extraction_source == "tesseract":
+                tsv_path = resolve_run_path(output_folder, tesseract_quality.get("raw_tsv_file"))
+                tsv_text = read_optional_text(tsv_path) if tsv_path else ""
+                try:
+                    validated = parse_tesseract_tsv(tsv_text or "", text or "")
+                except ValueError as error:
+                    validated = parse_tesseract_tsv("", text or "")
+                    validated.setdefault("warnings", []).append("tesseract_tsv_invalid: " + str(error))
+                text = validated["text"]
+                record["tesseract_text_integrity"] = {
+                    "original_artifact": str(source_value) if source_value else None,
+                    "selected_text_source": validated["selected_text_source"],
+                    "evidence": validated["text_integrity"],
+                    "warnings": validated["warnings"],
+                }
+                if validated["text_integrity"]["invalid"]:
+                    tesseract_quality = validated
+                    requirements.append({
+                        "requirement": "tesseract_plain_text_integrity", "page_number": page_number,
+                        "satisfied": validated["execution_succeeded"],
+                        "status": "reconstructed" if validated["execution_succeeded"] else "invalid",
+                        "detail": validated["warnings"],
+                    })
             if (text or "").strip():
                 final_source = extraction_source
                 page_tables = [element for element in docling_page if element["kind"] == "table"]

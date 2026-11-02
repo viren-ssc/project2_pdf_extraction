@@ -298,6 +298,40 @@ class CanonicalRecordTests(unittest.TestCase):
 
 
 class AssemblyTests(unittest.TestCase):
+    def test_page_image_projection_preserves_all_canonical_semantics(self):
+        from canonical_document import write_docling_intermediate
+        with test_directory() as root:
+            write_finalize_fixture(root)
+            source = docling_fixture()
+            source["pages"] = {"1": {"size": {"width": 600, "height": 800},
+                                      "image": {"uri": "data:image/png;base64," + "x" * 10000}}}
+            (root / "document.json").write_text(json.dumps(source))
+            before = assemble(root)
+            metadata = write_docling_intermediate(root / "document.json", source)
+            manifest = json.loads((root / "routing_manifest.json").read_text())
+            manifest["docling_intermediate"] = metadata
+            (root / "routing_manifest.json").write_text(json.dumps(manifest))
+            self.assertEqual(assemble(root), before)
+            self.assertIn("image", source["pages"]["1"])
+            self.assertNotIn("image", json.loads((root / "document.json").read_text())["pages"]["1"])
+
+    def test_intermediate_integrity_rejects_missing_corrupt_and_manifest_mismatch(self):
+        from canonical_document import read_docling_intermediate, write_docling_intermediate
+        with test_directory() as root:
+            path = root / "document.json"
+            metadata = write_docling_intermediate(path, docling_fixture())
+            payload = path.read_bytes()
+            for failure in ("missing", "corrupt", "hash", "size", "format"):
+                with self.subTest(failure=failure):
+                    path.write_bytes(payload)
+                    changed = dict(metadata)
+                    if failure == "missing": path.unlink()
+                    elif failure == "corrupt": path.write_bytes(payload.replace(b"Heading", b"Changed"))
+                    elif failure == "hash": changed["sha256"] = "0" * 64
+                    elif failure == "size": changed["size_bytes"] += 1
+                    else: changed["format"] = "unknown"
+                    with self.assertRaises(ValueError): read_docling_intermediate(path, changed)
+
     def test_assembled_document_identity_sources_and_training_text(self) -> None:
         with test_directory() as root:
             write_finalize_fixture(root)

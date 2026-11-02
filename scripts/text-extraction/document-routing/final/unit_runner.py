@@ -15,6 +15,7 @@ document scratch folder is that folder; it is deleted after durable commit.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -74,8 +75,8 @@ def _materialize_and_inspect(unit: WorkUnit, document: dict[str, Any], protected
 
     folder = unit.scratch / document["document_id"]
     ensure_outside(folder, protected)
-    cleanup(folder)
-    resource_mkdir(folder, mode=0o700, parents=True)
+    # Replay overwrites only preparation outputs; retain unrelated document state.
+    resource_mkdir(folder, mode=0o700, parents=True, exist_ok=True)
     source = document["sources"][0]
     is_archive = source["archive"].endswith((".warc.gz", ".warc", ".arc.gz", ".arc"))
     limit = min(SourceLimits().max_payload_bytes, artifact_limit(folder / "source.pdf"))
@@ -83,8 +84,74 @@ def _materialize_and_inspect(unit: WorkUnit, document: dict[str, Any], protected
         raise ResourcePaused('oversized_document', document=document['document_id'], source_bytes=source['size_bytes'], limit=limit)
     with artifact(folder / 'source.pdf', limit * (2 if source.get('zip_member') else 1), entries=3):
         (materialize if is_archive else materialize_file)(source, folder / "source.pdf", SourceLimits(max_payload_bytes=limit))
+    with (folder / "source.pdf").open("rb") as source_file:
+        os.fsync(source_file.fileno())
+    fsync_directory(folder)
     run_inspection(folder / "source.pdf", folder, unit.scratch)
 
+
+
+def preparation_manifest(folder: Path, document_id: str) -> dict[str, Any]:
+    """Validate prerequisites and bind their exact bytes to journal authority.
+
+    Empty native text and an empty widgets list are valid. JSON objects/lists,
+    page identities, and referenced native text must match the inspection schema.
+    All paths must belong to this document, including historical references.
+    """
+    paths = [folder/'source.pdf', folder/'pymupdf_inspection.json',
+             folder/'forms/native_widgets.json']
+    details = json.loads(paths[1].read_text())
+    widgets = json.loads(paths[2].read_text())
+    if not isinstance(details, dict):
+        raise ValueError('inspection must be an object')
+    count = details.get('page_count')
+    pages = details.get('pages')
+    if type(count) is not int or count < 1 or not isinstance(pages, list) or len(pages) != count:
+        raise ValueError('invalid inspection page schema')
+    if type(details.get('document_is_scanned_candidate')) is not bool:
+        raise ValueError('invalid scanned flag')
+    if not isinstance(widgets, list) or any(not isinstance(w, dict) for w in widgets):
+        raise ValueError('native widgets must be a list of objects')
+    for widget in widgets:
+        if type(widget.get('page_number')) is not int or not 1 <= widget['page_number'] <= count:
+            raise ValueError('invalid widget page number')
+        if not isinstance(widget.get('bbox'), list) or len(widget['bbox']) != 4 or any(type(v) not in (int,float) for v in widget['bbox']):
+            raise ValueError('invalid widget bounding box')
+    if details.get('widgets') != widgets or details.get('total_widgets') != len(widgets):
+        raise ValueError('inspection/widgets mismatch')
+    for number, page in enumerate(pages, 1):
+        if not isinstance(page, dict) or type(page.get('page_number')) is not int or page['page_number'] != number:
+            raise ValueError('invalid inspection page identity')
+        expected = folder/'pages/native-text'/f'page_{number:03d}.txt'
+        if not isinstance(page.get('native_text_file'), str) or Path(page['native_text_file']).resolve() != expected.resolve():
+            raise ValueError('invalid native text reference')
+        expected.read_text(encoding='utf-8')
+        paths.append(expected)
+    hashes = {}
+    for path in paths:
+        if path.is_symlink() or not path.resolve().is_relative_to(folder.resolve()):
+            raise ValueError('preparation path escapes document')
+        digest = hashlib.sha256()
+        with path.open('rb') as stream:
+            for block in iter(lambda: stream.read(1024*1024), b''):
+                digest.update(block)
+        hashes[str(path.relative_to(folder))] = digest.hexdigest()
+    if hashes['source.pdf'] != document_id:
+        raise ValueError('source_hash_mismatch')
+    return dict(version=1, document_id=document_id, files=hashes)
+
+
+def reusable_preparation(entry: dict[str, Any] | None, folder: Path, doc: str) -> bool:
+    # Historical running/inspected is durable only after run_inspection returned.
+    # A newer preparing record invalidates that evidence before any replay write.
+    if document_stage(entry) != 'inspected':
+        return False
+    try:
+        manifest = preparation_manifest(folder, doc)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+    authority = entry.get('preparation')
+    return authority == manifest if 'preparation' in entry else True
 
 def _classify_cpu_error(error: BaseException, stage: str) -> str:
     if isinstance(error, MemoryError):
@@ -102,10 +169,9 @@ DOCLING_SECONDS_PER_PAGE = 60
 
 
 def _extract_jobs(next_job, workers: int, *, unit_jobs=True) -> None:
-    """Persistent CPU slots; each advisory job retains its own logical unit."""
+    """Independent CPU slots, including per-PDF result persistence and release."""
     if workers < 1:
         raise ValueError('workers must be positive')
-    result_lock = threading.Lock()
 
     def drive():
         process = None
@@ -131,7 +197,10 @@ def _extract_jobs(next_job, workers: int, *, unit_jobs=True) -> None:
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                 env={**os.environ, 'PYTHONDONTWRITEBYTECODE':'1'})
                         assert process.stdin and process.stdout
-                        payload = json.dumps(dict(doc=document_id, scratch=str(unit.scratch))) if unit_jobs else document_id
+                        from resource_admission import _local
+                        claim_token=getattr(_local,'claims',{}).get(document_id)
+                        payload = (json.dumps(dict(doc=document_id,scratch=str(unit.scratch),claim_token=claim_token))
+                                   if unit_jobs or claim_token else document_id)
                         process.stdin.write(payload+'\n')
                         process.stdin.flush()
                         result = None
@@ -142,8 +211,7 @@ def _extract_jobs(next_job, workers: int, *, unit_jobs=True) -> None:
                             code = process.wait()
                             result = {'doc':document_id,'ok':False,'state':'resource_failure',
                                       'error':f'extraction worker exited with {code}'}
-                        with result_lock:
-                            on_result(result)
+                        on_result(result)
                 finally:
                     release()
         finally:
@@ -189,6 +257,8 @@ def extract_worker(scratch: Path) -> None:
         # Legacy single-unit callers may still send a bare document ID.
         job = json.loads(value) if value.startswith('{') else dict(doc=value, scratch=str(scratch))
         document_id = job['doc']
+        from resource_admission import _local
+        _local.claims = {document_id:job['claim_token']} if job.get('claim_token') else {}
         folder = Path(job['scratch']) / document_id
         started = time.perf_counter()
         try:
@@ -296,10 +366,13 @@ def _cpu_stage(unit: WorkUnit, protected: list[Path], capacity_wait: float = 0):
             return False
         folder = unit.scratch/doc
         try:
-            if not (folder/'pymupdf_inspection.json').exists():
+            if not reusable_preparation(current, folder, doc):
                 controller.transition(unit,doc,'materializing')
+                unit.record(doc,'running',stage='preparing',preparation_version=1)
                 _materialize_and_inspect(unit,document,protected)
-                unit.record(doc,'running',stage='inspected')
+                manifest = preparation_manifest(folder, doc)
+                # Existing fsync-backed journal is the sole completion authority.
+                unit.record(doc,'running',stage='inspected',preparation=manifest)
             controller.transition(unit,doc,'cpu_processing')
             return True
         except ResourcePaused as error:
@@ -319,15 +392,19 @@ def _cpu_stage(unit: WorkUnit, protected: list[Path], capacity_wait: float = 0):
             controller.pause(unit,{**result['detail'],'document':doc})
             try: unit.record(doc,'resource_paused',stage='extract',detail=result['detail'])
             except ResourcePaused: pass
-            counts['paused'] += 1; paused_detail.append(result['detail']); return
+            with summary_lock:
+                counts['paused'] += 1; paused_detail.append(result['detail'])
+            return
         if not result['ok']:
             unit.record(doc,result['state'],stage='extract',error=result.get('error'),seconds=result.get('seconds'))
-            counts['failed'] += 1; return
+            with summary_lock: counts['failed'] += 1
+            return
         added_tasks = append_model_tasks(unit,[doc])
-        for kind,added in added_tasks.items(): task_counts[kind] += added
+        with summary_lock:
+            for kind,added in added_tasks.items(): task_counts[kind] += added
         unit.record(doc,'running',stage='extracted',seconds=result.get('seconds'))
         controller.transition(unit,doc,'waiting_models' if any(added_tasks.values()) else 'ready_to_commit')
-        counts['extracted'] += 1
+        with summary_lock: counts['extracted'] += 1
 
     def finish():
         if started_event[0]:
@@ -378,7 +455,8 @@ def _run_chandra_task(item: dict[str, Any], endpoint: str, model_id: str) -> dic
     task = item["task"]
     run_folder = Path(task["source_run_folder"]).resolve()
     result = chandra_worker.process_task(task, {run_folder}, endpoint=endpoint, model_id=model_id,
-                                         request_id_prefix=item["key"])
+                                         request_id_prefix=item["key"], previous_attempts=item.get("semantic_attempts"),
+                                         on_attempt=item.get("on_semantic_attempt"))
     chandra_worker.write_result(task, result)
     from content_coverage import compact_model_evidence
     return {"status": result.get("status"), "error": result.get("error"),
@@ -436,6 +514,7 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                  retry_failed: bool = False):
     """Prepare advisory candidates; document claims still authorize execution."""
 
+    retry_failed = retry_failed and kind != "chandra"
     runner = _run_chandra_task if kind == "chandra" else _run_granite_task
     from control_state import HistoricalUnitState
     logical = HistoricalUnitState(unit.root, unit.unit_id)
@@ -452,23 +531,63 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
 
     results_path = unit.folder / "models" / f"{kind}.results.jsonl"
     lock = threading.Lock()
+    lost = threading.Event()
     counts = {"processed": 0, "failed": 0, "transient": 0}
 
     def process(item: dict[str, Any]) -> None:
         started = time.perf_counter()
         previous = done.get(item["key"], {})
         attempt = int(previous.get("attempt", 0)) + 1
+        from model_services import ServiceLost, Endpoint
+        import hashlib
+        progress_path = unit.scratch/item['doc']/'model_progress'/(hashlib.sha256(item['key'].encode()).hexdigest()+'.json')
+        def progress(attempts):
+            entry = dict(key=item['key'], doc=item['doc'], attempt=attempt,
+                         status='semantic_progress', final=False, semantic_progress_file=str(progress_path),
+                         semantic_model_attempts=len(attempts), endpoint=str(endpoint),
+                         endpoint_generation=getattr(endpoint, 'record', {}).get('generation'),
+                         finished_epoch=time.time())
+            try:
+                write_json(progress_path, attempts)
+                with lock:
+                    append_jsonl(results_path, [entry]); done[item['key']] = entry
+            except OSError as error:
+                raise ResourcePaused('model_progress_durability', error=str(error)) from error
         try:
-            outcome = runner(item, endpoint, model_id)
+            if isinstance(endpoint, Endpoint) and not endpoint.valid():
+                raise ServiceLost('Endpoint unavailable before task dispatch')
+            try:
+                semantic_attempts = (json.loads(progress_path.read_text()) if progress_path.exists()
+                                     else previous.get('semantic_attempts', [])) if isinstance(endpoint, Endpoint) else []
+                if not isinstance(semantic_attempts, list) or len(semantic_attempts) > 2 or any(not isinstance(a, dict) for a in semantic_attempts):
+                    raise ValueError('Invalid durable semantic-attempt checkpoint')
+            except (OSError, ValueError) as error:
+                raise ResourcePaused('semantic_progress_corrupt', error=str(error)) from error
+            work = dict(item, semantic_attempts=semantic_attempts,
+                        on_semantic_attempt=progress) if isinstance(endpoint, Endpoint) else item
+            outcome = runner(work, endpoint, model_id)
             final = True
+        except ServiceLost as error:
+            partial = done.get(item['key'], previous)
+            outcome = dict(status='infrastructure_retry', error=str(error),
+                           semantic_progress_file=str(progress_path),
+                           semantic_model_attempts=partial.get('semantic_model_attempts', 0),
+                           transport_failures=previous.get('transport_failures', 0)+1,
+                           endpoint_generation=getattr(endpoint, 'record', {}).get('generation'))
+            attempt = int(previous.get('attempt', 0))
+            final = False
+            lost.set()
+            counts['infrastructure_retries'] = counts.get('infrastructure_retries', 0)+1
+            if isinstance(endpoint, Endpoint): Admission(unit.root).endpoint_lost(endpoint)
         except Exception as error:
             from content_coverage import compact_model_evidence
-            outcome = {"status": "transient_failure", "error": f"{type(error).__name__}: {error}"}
+            outcome = {"status": "failed" if kind == "chandra" else "transient_failure",
+                       "error": f"{type(error).__name__}: {error}"}
             outcome["evidence"] = compact_model_evidence({**outcome,
                 "model_requests": getattr(error, "model_requests", []),
                 "output_warnings": getattr(error, "output_warnings", []),
                 **getattr(error, "component_evidence", {})}, kind)
-            final = attempt - int(previous.get("retry_base", 0)) >= DEFAULT_MAX_ATTEMPTS
+            final = kind == "chandra" or attempt - int(previous.get("retry_base", 0)) >= DEFAULT_MAX_ATTEMPTS
         entry = {"key": item["key"], "doc": item["doc"], "attempt": attempt, "final": final,
                  "seconds": round(time.perf_counter() - started, 3),
                  "endpoint": endpoint, "owner": default_owner(),
@@ -476,6 +595,11 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                  "finished_epoch": time.time(),
                  "task_wait_seconds": (round(time.time()-float(item["created_epoch"])-(time.perf_counter()-started),3)
                                        if item.get("created_epoch") else None), **outcome}
+        if isinstance(endpoint, Endpoint):
+            entry['endpoint_generation'] = endpoint.record['generation']
+            entry.setdefault('transport_failures', previous.get('transport_failures', 0))
+            if final and kind == 'chandra':
+                entry['semantic_model_attempts'] = outcome.get('evidence', {}).get('attempt_count', 0)
         if previous.get("final") is True:
             entry["retry_base"] = attempt - 1
         elif "retry_base" in previous:
@@ -484,8 +608,18 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
             append_jsonl(results_path, [entry])
             done[item["key"]] = entry
             counts["processed"] += 1
-            counts["failed"] += outcome.get("status") != "success"
+            counts["failed"] += outcome.get("status") not in ("success", "infrastructure_retry")
             counts["transient"] += not final
+        if final and isinstance(endpoint, Endpoint) and progress_path.exists():
+            with mutation(progress_path):
+                progress_path.unlink(missing_ok=True)
+                fsync_directory(progress_path.parent)
+        if isinstance(endpoint, Endpoint):
+            from model_services import event
+            event(endpoint.folder.parent.parent, 'task_model_result', kind=kind, key=item['key'],
+                  final=final, status=entry['status'], generation=endpoint.record['generation'],
+                  semantic_model_attempts=entry.get('semantic_model_attempts'),
+                  transport_failures=entry.get('transport_failures', 0))
 
     @controlled_stage
     def process_document(unit, pair):
@@ -500,6 +634,7 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                 # The claim, not the initial task snapshot, is final-result
                 # authority. Another endpoint may have completed this PDF while
                 # we were choosing it. Never repeat an already final task.
+                claim_started = time.time()
                 current = _model_results(unit, kind)
                 for item in batch:
                     previous = current.get(item['key'], {})
@@ -509,6 +644,7 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                                 previous.get('attempt') != original.get('attempt')):
                             continue
                     done[item['key']] = previous
+                    if lost.is_set(): break
                     process(item)
                     current[item['key']] = done[item['key']]
 
@@ -516,7 +652,14 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                     _model_results(unit,k).get(task['key'],{}).get('final') is True
                     for k in MODEL_KINDS for task in read_jsonl(unit.folder/'models'/f'{k}.tasks.jsonl')
                     if task['doc']==doc)
-                Admission(unit.root).transition(unit,doc,'ready_to_commit' if all_final else 'waiting_models')
+                phase = 'ready_to_commit' if all_final else 'waiting_models'
+                from model_services import Endpoint
+                if isinstance(endpoint, Endpoint):
+                    Admission(unit.root).transition(unit, doc, phase, model_kind=kind,
+                        model_finals=sum(done.get(t['key'], {}).get('final') is True and
+                                         done.get(t['key'], {}).get('finished_epoch', 0) >= claim_started for t in batch))
+                else:
+                    Admission(unit.root).transition(unit, doc, phase)
             return True
         except AdmissionBlocked as error:
             if error.detail.get('reason') == 'unit_compacted':
@@ -527,6 +670,7 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
     seen = set()
 
     def candidates():
+        if lost.is_set(): return {}
         # Advisory skip avoids repeatedly contending for the first owned
         # PDF. Liveness queries stay outside global admission ownership;
         # claim() still arbitrates every race and is final authority.
@@ -605,6 +749,8 @@ def run_model_pool(units, kind: str, endpoint: str, model_id: str, concurrency: 
 
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='model-endpoint') as executor:
         while True:
+            from model_services import Endpoint
+            if isinstance(endpoint, Endpoint) and not endpoint.valid(): halt = True
             if not halt and len(running) < concurrency:
                 refresh()
             for key, stage in stages.items():
@@ -665,12 +811,16 @@ def _reconcile_segments(unit: WorkUnit, states: dict[str, dict[str, Any]]) -> se
     recorded: set[str] = set()
     controller = Admission(unit.root)
     plan = {d['document_id']:d for d in unit.documents()}
+    # A vanished scratch tree may still need its interrupted deletion settled.
+    unfinished = {doc for doc, item in controller.read_state()['active'].items()
+                  if item.get('write_in_progress')}
     for manifest_path in sorted((unit.folder/'segments').glob('seg-*.json')):
         manifest = json.loads(manifest_path.read_text())
         recorded.update(manifest.get('duplicate_ids',[]))
         for doc in manifest['document_ids']:
             # Published historical segments may no longer have data files.
-            if states.get(doc,{}).get('state')=='complete' and not (unit.scratch/doc).exists():
+            if (states.get(doc,{}).get('state')=='complete' and
+                    not (unit.scratch/doc).exists() and doc not in unfinished):
                 controller.release(unit,doc)
                 continue
             try:

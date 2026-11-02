@@ -680,9 +680,11 @@ def granite_service_request_record(
     # Cluster-local vLLM traffic must never use login-node HTTP proxies.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     request_started = time.time()
-    with opener.open(request, timeout=300) as response:
-        http_status = getattr(response, "status", 200)
-        result = json.loads(response.read().decode("utf-8"))
+    def send():
+        with opener.open(request, timeout=300) as response:
+            return getattr(response, "status", 200), json.loads(response.read().decode("utf-8"))
+    from model_services import guarded_request
+    http_status, result = guarded_request(endpoint, send)
     request_ended = time.time()
     try:
         choice = result["choices"][0]
@@ -945,11 +947,6 @@ def process_granite_endpoint_task(
             write_output(
                 lambda: write_text_secure(
                     destination / "chart_data.csv", chart_data + "\n"
-                )
-            )
-            write_output(
-                lambda: write_text_secure(
-                    destination / "chart_data.txt", chart_data + "\n"
                 )
             )
         summary = request(summary_prompt)

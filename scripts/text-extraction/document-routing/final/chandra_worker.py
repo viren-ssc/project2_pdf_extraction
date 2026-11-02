@@ -21,7 +21,7 @@ from ocr_routing import validate_chandra_task
 
 CHANDRA_PROMPT_VERSION = "chandra-packaged-ocr-layout-1"
 CHANDRA_RESULT_SCHEMA_VERSION = "chandra-result-2.0"
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 2
 CHANDRA_BBOX_SCALE = 1000.0
 CHANDRA_MAX_SOURCE_PIXELS = int(
     os.environ.get("CHANDRA_MAX_SOURCE_PIXELS", "100000000")
@@ -484,9 +484,11 @@ def process_task(
     sender: Callable[[str, dict[str, Any], float], dict[str, Any]] = post_json,
     timeout_seconds: float = 900.0,
     max_attempts: int = MAX_ATTEMPTS,
+    previous_attempts: list[dict[str, Any]] | None = None,
+    on_attempt: Callable | None = None,
     request_id_prefix: str | None = None,
 ) -> dict[str, Any]:
-    """Process one page with two bounded retries and retain every attempt."""
+    """Process one page at most twice; retain the best available failed output."""
 
     task = validate_chandra_task(task, trusted_run_roots)
     prompt = load_packaged_ocr_layout_prompt()
@@ -499,12 +501,17 @@ def process_task(
     started = time.perf_counter()
     final_text = ""
     status = "failed"
+    best = None
+    selected_attempt = None
     if max_attempts < 1 or max_attempts > MAX_ATTEMPTS:
         raise ValueError(f"max_attempts must be from 1 to {MAX_ATTEMPTS}")
     parsed_markdown = ""
     layout_blocks: list[dict[str, Any]] = []
     equations: list[dict[str, Any]] = []
     output_warnings: list[dict[str, str]] = []
+    previous_attempts = previous_attempts or []
+    if len(previous_attempts) > max_attempts:
+        raise ValueError("Semantic attempt budget exceeded in durable progress")
     for attempt_number in range(1, max_attempts + 1):
         attempt_started = time.perf_counter()
         request_started_epoch = int(time.time() * 1000) / 1000
@@ -520,27 +527,26 @@ def process_task(
         validation_started: float | None = None
         try:
             inference_started = time.perf_counter()
-            if sender is post_json:
-                response = sender(
-                    endpoint, payload, timeout_seconds, request_id=request_id
-                )
+            if attempt_number <= len(previous_attempts):
+                response = previous_attempts[attempt_number-1].get("raw_response")
+                if response is None:
+                    raise ValueError(previous_attempts[attempt_number-1].get("error", "Prior semantic request failed"))
             else:
-                response = sender(endpoint, payload, timeout_seconds)
+                from model_services import guarded_request
+                response = guarded_request(endpoint, lambda: (
+                    sender(endpoint, payload, timeout_seconds, request_id=request_id)
+                    if sender is post_json else sender(endpoint, payload, timeout_seconds)))
             inference_seconds = time.perf_counter() - inference_started
             validation_started = time.perf_counter()
             final_text = extract_response_text(response)
             finish_reason = response_finish_reason(response)
-            if finish_reason not in {"stop", "eos_token"}:
-                raise RetryableOutputValidationError(
-                    f"Chandra generation may be truncated: {finish_reason}"
-                )
             parsed_markdown = str(parse_markdown(final_text) or "").strip()
             layout_blocks = parse_layout_blocks(final_text, image_dimensions)
             equations = extract_equations(
                 final_text,
                 int(task["page_number"]),
                 model_id,
-                "raw.html",
+                "result.json",
             )
             attach_equation_bounding_boxes(
                 equations, layout_blocks, image_dimensions
@@ -548,6 +554,18 @@ def process_task(
             parsed_markdown = ensure_equations_in_markdown(
                 parsed_markdown, equations
             ).strip()
+            if parsed_markdown and not refusal_detected(parsed_markdown):
+                words = re.findall(r"\w+", parsed_markdown.casefold())
+                rank = (not repetition_detected(parsed_markdown),
+                        finish_reason in {"stop", "eos_token"},
+                        len(set(words)), len(parsed_markdown), -attempt_number)
+                if best is None or rank > best[0]:
+                    best = (rank, final_text, parsed_markdown, layout_blocks, equations)
+                    selected_attempt = attempt_number
+            if finish_reason not in {"stop", "eos_token"}:
+                raise RetryableOutputValidationError(
+                    f"Chandra generation may be truncated: {finish_reason}"
+                )
             if not parsed_markdown:
                 raise ValueError("Chandra parsed Markdown is empty")
             if refusal_detected(parsed_markdown):
@@ -583,7 +601,6 @@ def process_task(
             })
             if not repeated:
                 status = "success"
-                break
         except (OSError, ValueError, urllib.error.URLError) as error:
             if inference_seconds == 0.0:
                 inference_seconds = time.perf_counter() - inference_started
@@ -605,10 +622,16 @@ def process_task(
                 "retryable": request_failure_is_retryable(error),
                 "raw_response": response,
             })
-    retryable = bool(attempts) and (
-        attempts[-1].get("retryable", False)
-        or attempts[-1].get("status") == "repetition"
-    )
+        if attempt_number > len(previous_attempts) and on_attempt is not None:
+            on_attempt(attempts)
+        if status == "success":
+            break
+    best_effort = status == "failed" and best is not None
+    if best_effort:
+        _, final_text, parsed_markdown, layout_blocks, equations = best
+        output_warnings.append({"code": "chandra_best_of_two_failed_attempts",
+                                "detail": f"Selected attempt {selected_attempt}; validation remains failed"})
+    retain_text = status == "success" or best_effort
     return {
         "schema_version": CHANDRA_RESULT_SCHEMA_VERSION,
         "status": status,
@@ -631,9 +654,11 @@ def process_task(
             **image_dimensions,
         },
         "raw_html": final_text,
-        "parsed_markdown": parsed_markdown if status == "success" else "",
-        "layout_blocks": layout_blocks if status == "success" else [],
-        "equations": equations if status == "success" else [],
+        "parsed_markdown": parsed_markdown if retain_text else "",
+        "best_effort": best_effort,
+        "selected_attempt": selected_attempt,
+        "layout_blocks": layout_blocks if retain_text else [],
+        "equations": equations if retain_text else [],
         "output_validation": {
             "nonempty": bool(parsed_markdown) and status == "success",
             "nonrepetitive": status == "success",
@@ -685,20 +710,19 @@ def process_task(
             float(attempt.get("validation_seconds", 0.0) or 0.0)
             for attempt in attempts
         ), 4),
-        "retryable": retryable if status == "failed" else False,
+        "retryable": False,
         "runtime_seconds": round(time.perf_counter() - started, 4),
     }
 
 
 def write_result(task: dict[str, Any], result: dict[str, Any]) -> None:
-    from common import write_text_secure
+    from resource_accounting import PreparedWrites
     output_folder = Path(task["output_folder"])
     outputs = {
         "result.json": json.dumps(result, ensure_ascii=False, indent=2) + "\n",
-        "raw.html": str(result.get("raw_html") or ""),
         "page.md": str(result.get("parsed_markdown") or ""),
-        "layout_blocks.json": json.dumps(result.get("layout_blocks") or [], ensure_ascii=False, indent=2) + "\n",
-        "equations.json": json.dumps(result.get("equations") or [], ensure_ascii=False, indent=2) + "\n",
     }
+    prepared = PreparedWrites()
     for name, text in outputs.items():
-        write_text_secure(output_folder / name, text)
+        prepared.add(output_folder / name, text.encode("utf-8"))
+    prepared.flush()

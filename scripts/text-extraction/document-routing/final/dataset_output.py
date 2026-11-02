@@ -9,6 +9,7 @@ Retained visual assets are content-addressed TAR members
 
 from __future__ import annotations
 
+from contextlib import contextmanager, ExitStack
 import hashlib
 import io
 import json
@@ -211,7 +212,7 @@ COPY_BUFFER_BYTES = 64 * 1024
 PUBLICATION_LAYOUT = 'publication-layout-2'
 
 
-from resource_admission import ChargedFile
+from resource_admission import ChargedFile, artifact, artifact_limit
 
 
 def parquet_rows(path, batch_size=ROW_BATCH_SIZE):
@@ -263,7 +264,9 @@ def write_tar(path: Path, members: dict[str, bytes]) -> list[dict[str, Any]]:
     # Segment member bytes are bounded by document commit size (Q3B); final
     # publication below uses source offsets and never constructs this map.
     index = []
-    with ChargedFile(path) as output:
+    # Admit the complete capped stream before opening/truncating the file.
+    # ChargedFile still checks the cumulative artifact limit on every write.
+    with artifact(path, artifact_limit(path) or 0), ChargedFile(path) as output:
         with tarfile.open(fileobj=output, mode='w', format=tarfile.PAX_FORMAT) as archive:
             for name in sorted(members):
                 data = members[name]
@@ -443,6 +446,23 @@ def publish_shard(dataset: Path, shard_name: str, unit_segments,
         return _publish_shard(dataset, shard_name, unit_segments, known_assets, batch_size, checkpoint, batch_bytes)
 
 
+@contextmanager
+def _publication_tar(path):
+    # Metadata SQLite transactions share this scope. Keep them outside TAR
+    # batches so their independent byte/journal allowances are still admitted.
+    reserve = artifact_limit(path) or 0
+    with ExitStack() as streams:
+        with artifact(path, reserve):
+            output = streams.enter_context(ChargedFile(path))
+            archive = tarfile.open(fileobj=output, mode='w', format=tarfile.PAX_FORMAT)
+        try:
+            yield archive
+        finally:
+            with artifact(path, reserve):
+                archive.close()  # EOF blocks and record padding are charged too.
+                output.durable()
+
+
 def _publish_shard(dataset: Path, shard_name: str, unit_segments,
                   known_assets=None, batch_size=ROW_BATCH_SIZE, checkpoint=lambda stage: None, batch_bytes=ROW_BATCH_BYTES):
     """Stream one logical shard. Caller owns dataset_lock through manifest commit.
@@ -474,36 +494,39 @@ def _publish_shard(dataset: Path, shard_name: str, unit_segments,
         with sync_image_index(dataset, manifest) as history, PublicationAssetIndex(staging / 'assets.sqlite') as current:
             history.begin_read_snapshot()  # Stable snapshot under publisher ownership.
             stage_start = time.monotonic()
-            with ChargedFile(tar_path) as output:
-                with tarfile.open(fileobj=output, mode='w', format=tarfile.PAX_FORMAT) as archive:
-                    for _, folder, descriptor in unit_segments:
-                        segment = segment_metadata(folder, descriptor)
-                        if not segment.get('tar_file'):
-                            continue
-                        with (folder / segment['tar_file']).open('rb') as source:
-                            for item in segment['asset_index']:
-                                digest = item['sha256']
-                                existing = history.lookup(digest) or current.lookup(digest)
-                                if existing:
-                                    if existing['size_bytes'] != item['size_bytes']:
-                                        raise ValueError('Same SHA has inconsistent asset size')
-                                    continue
-                                source.seek(item['offset_data'])
-                                info = tarfile.TarInfo(item['tar_member'])
-                                info.size = item['size_bytes']; info.mtime = 0; info.mode = 0o600
-                                reader = HashingReader(source, info.size)
-                                # tarfile requests 16 KiB buffers; no complete asset in memory.
-                                archive.addfile(info, reader)
-                                archive.members.clear()
-                                if reader.remaining or reader.digest.hexdigest() != digest:
-                                    raise ValueError('Source asset SHA mismatch')
-                                value = {**item, 'tar_shard': tar_name,
-                                         'offset_data': archive.offset - ((info.size+511)//512)*512}
+            with _publication_tar(tar_path) as archive:
+                for _, folder, descriptor in unit_segments:
+                    segment = segment_metadata(folder, descriptor)
+                    if not segment.get('tar_file'):
+                        continue
+                    with (folder / segment['tar_file']).open('rb') as source:
+                        index = segment['asset_index']
+                        for start in range(0, len(index), ROW_BATCH_SIZE):
+                            pending = {}
+                            with artifact(tar_path, artifact_limit(tar_path) or 0):
+                                for item in index[start:start + ROW_BATCH_SIZE]:
+                                    digest = item['sha256']
+                                    existing = pending.get(digest) or history.lookup(digest) or current.lookup(digest)
+                                    if existing:
+                                        if existing['size_bytes'] != item['size_bytes']:
+                                            raise ValueError('Same SHA has inconsistent asset size')
+                                        continue
+                                    source.seek(item['offset_data'])
+                                    info = tarfile.TarInfo(item['tar_member'])
+                                    info.size = item['size_bytes']; info.mtime = 0; info.mode = 0o600
+                                    reader = HashingReader(source, info.size)
+                                    # All encoder buffers stay in this bounded batch.
+                                    archive.addfile(info, reader)
+                                    archive.members.clear()
+                                    if reader.remaining or reader.digest.hexdigest() != digest:
+                                        raise ValueError('Source asset SHA mismatch')
+                                    pending[digest] = {**item, 'tar_shard': tar_name,
+                                        'offset_data': archive.offset - ((info.size+511)//512)*512}
+                            for digest, value in pending.items():
                                 current.add(digest, value)
                                 count_assets += 1
-                                tar_input_bytes += info.size
+                                tar_input_bytes += value['size_bytes']
                                 checkpoint('tar_asset_written')
-                output.durable()
             timings['tar_seconds'] = time.monotonic() - stage_start
             checkpoint('tar_complete')
             def lookup(asset):

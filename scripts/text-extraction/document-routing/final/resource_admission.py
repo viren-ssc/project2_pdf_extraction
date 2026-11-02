@@ -73,6 +73,9 @@ def _atomic(path: Path, value: Any) -> None:
         os.fsync(f.fileno())
     os.replace(tmp, path)
     fsync_directory(path.parent)
+    if path.name == 'admission.json':
+        from lane_telemetry import observe
+        observe('rewrite')
 
 
 def census(paths: list[Path]) -> dict[str, int]:
@@ -123,8 +126,10 @@ class Admission:
             process_lock = _thread_locks.setdefault(self.root, threading.Lock())
         # POSIX record locks coordinate GPFS nodes; the mutex is also required
         # because record locks are process-owned and do not exclude threads.
+        waiting = time.monotonic()
         with process_lock, self.lock_path.open("a+b") as lock:
             acquire_exclusive(lock)
+            waited = time.monotonic()-waiting
             try:
                 state = json.loads(self.path.read_text()) if self.path.exists() else {
                     "schema": SCHEMA, "limits": dict(DEFAULTS), "active": {}, "units": {}, "released_documents": 0, "retirements": 0, "published_shards": 0,
@@ -136,6 +141,8 @@ class Admission:
                 yield state
             finally:
                 fcntl.lockf(lock, fcntl.LOCK_UN)
+                from lane_telemetry import observe
+                observe('lock', phase=waited)
 
     def configure(self, changes: dict[str, int]) -> None:
         with self.locked() as state:
@@ -239,6 +246,12 @@ class Admission:
 
     def _check_reservations(self, state, path=None, operation_bytes=0, operation_entries=0, new_document=False):
         limits = state['limits']
+        if new_document:
+            self.check_memory(state)
+        if new_document and state.get('model_services') and len(state['active']) > self.cpu_admission_limit(state):
+            raise AdmissionBlocked('active_work_budget', counter='model_backlog',
+                                   pressure=state.get('model_pressure', {}).get('state'),
+                                   limit=self.cpu_admission_limit(state))
         processing, staging = self._pools(state)
         # Separate document reservations from shared unit state and staging.
         estimated = dict(processing)
@@ -293,6 +306,8 @@ class Admission:
         if HistoricalUnitState(self.root, unit.unit_id).compact:
             return {'state': 'retired'}
         with self.locked() as state:
+            if materializing:
+                self.check_memory(state)
             if unit.unit_id in state['units']:
                 return {'state':'open'}
             if unit.is_committed() and self._retirable(unit):
@@ -339,7 +354,8 @@ class Admission:
                 result = {'unit_id':unit.unit_id, 'state':'admitted',
                           'reserved_entries':state['limits']['reserve_entries_per_document'],
                           'reserved_bytes':state['limits']['reserve_bytes_per_document'],
-                          'observed_pages':0, 'observed_tasks':0, 'admitted_at':int(time.time())}
+                          'observed_pages':0, 'observed_tasks':0, 'admitted_at':int(time.time()),
+                          'admitted_epoch':time.time()}
                 state['active'][doc] = result
                 added = True
             self._check_reservations(state,new_document=added)
@@ -347,6 +363,15 @@ class Admission:
             ControlState(self.root).reserve(unit.unit_id, state['limits'].get('max_uncompacted_units', DEFAULTS['max_uncompacted_units']))
             _atomic(self.path, state)
             return result or {'state':'open'}
+
+    @staticmethod
+    def check_memory(state):
+        from memory_guard import admission_status, NORMAL
+        status = admission_status(state)
+        if status != NORMAL:
+            raise AdmissionBlocked('memory_pressure', pressure=status)
+        from elastic_capacity import check_admission
+        check_admission(state)
 
     @contextmanager
     def claim(self, unit, document, role, *, reopen=False, model_kind=None, endpoint=None):
@@ -363,35 +388,170 @@ class Admission:
                         role=='cpu_processing' and (latest.get('state') in TERMINAL_STATES or
                         latest.get('state') in RETRYABLE_STATES and latest.get('failures',0)>=DEFAULT_MAX_ATTEMPTS)):
                     raise LeaseHeld('Document is already terminal')
-        self.admit(unit, document, reopen=reopen)
-        with self.locked() as state:
-            item = state['active'].get(doc)
+        existing=self.read_state()['active'].get(doc)
+        if not existing or existing['unit_id']!=unit.unit_id:
+            self.admit(unit, document, reopen=reopen)
+        while True:
+            item = self.read_state()['active'].get(doc)
             if item is None:
                 raise LeaseHeld('Document was released before claim')
-            holder = item.get('claim')
-            if holder and owner_is_alive(holder['owner']):
+            holder = dict(item['claim']) if item.get('claim') else None
+            alive = bool(holder and owner_is_alive(holder['owner']))
+            if alive:
                 raise LeaseHeld(f'Document {doc} is owned by {holder["role"]}')
-            item['claim'] = {'owner':default_owner(), 'role':role, 'token':token,
-                             'claimed_epoch':time.time()}
-            if model_kind is not None:
-                item['claim'].update(model_kind=model_kind, endpoint=endpoint)
-            item['state'] = role
-            _atomic(self.path, state)
+            from resource_accounting import scope_lock, recover_pending
+            scope=('document',unit.unit_id,doc)
+            with scope_lock(self,scope):
+                if item.get('document_envelope') or item.get('write_in_progress'):
+                    recovery=self.read_state()
+                    if recovery['active'].get(doc,{}).get('claim')!=holder:
+                        continue
+                    recover_pending(self,recovery,scope)
+                with self.locked() as state:
+                    if state['units'].get(unit.unit_id,{}).get('materialization'):
+                        raise AdmissionBlocked('unit_materializing',unit=unit.unit_id)
+                    if role == 'cpu_processing':
+                        self.check_memory(state)
+                    item = state['active'].get(doc)
+                    if item is None:
+                        raise LeaseHeld('Document was released before claim')
+                    if item['unit_id']!=unit.unit_id:
+                        raise LeaseHeld('Document moved to another unit')
+                    if item.get('claim') != holder:
+                        continue
+                    if alive:
+                        raise LeaseHeld(f'Document {doc} is owned by {holder["role"]}')
+                    item['claim'] = {'owner':default_owner(), 'role':role, 'token':token,
+                                     'claimed_epoch':time.time()}
+                    if model_kind is not None:
+                        item['claim'].update(model_kind=model_kind, endpoint=endpoint)
+                        if hasattr(endpoint, 'record'):
+                            item['claim'].update(endpoint_generation=endpoint.record['generation'],
+                                                 logical_service=endpoint.record['logical_service'])
+                    item['state'] = role
+                    # The existing document reservation already charges this entire
+                    # envelope globally. Scratch writes can spend it independently.
+                    if not item.get('write_in_progress'):
+                        item['document_envelope'] = token
+                        item['usage']['entries'] = max(item['usage']['entries'], item['reserved_entries'])
+                        item['usage']['allocated_bytes'] = max(item['usage']['allocated_bytes'], item['reserved_bytes'])
+                    guard = state.get('memory_guards', {}).get(os.environ.get('SLURM_JOB_ID'))
+                    if role == 'cpu_processing' and guard:
+                        guard['last_cpu_claim_epoch'] = item['claim']['claimed_epoch']
+                        guard['cpu_claim_count'] = guard.get('cpu_claim_count', 0)+1
+                    _atomic(self.path, state)
+                    break
+        claims = getattr(_local, 'claims', {})
+        previous_claim = claims.get(doc)
+        _local.claims = {**claims, doc:token}
+        _local.claim_phases = {**getattr(_local,'claim_phases',{}),doc:role}
+        from lane_telemetry import observe
+        if role == 'cpu_processing':
+            observe('claim', doc)
         try:
             yield
         finally:
-            with self.locked() as state:
-                item = state['active'].get(doc)
-                if item and item.get('claim',{}).get('token') == token:
-                    del item['claim']
-                    _atomic(self.path, state)
+            final_phase=getattr(_local,'claim_phases',{}).pop(doc,role)
+            _local.claims = {key:value for key,value in getattr(_local,'claims',{}).items() if key!=doc}
+            if previous_claim is not None:
+                _local.claims[doc]=previous_claim
+            if role == 'cpu_processing':
+                observe('release', doc)
+            # Scope ownership excludes artifact I/O before reducing its charged
+            # envelope. On crash the full durable envelope remains accounted.
+            from resource_accounting import scope_lock, forget_envelope, envelope_pending, recover_pending
+            with scope_lock(self, ('document',unit.unit_id,doc)):
+                if envelope_pending(self,doc,token):
+                    recover_pending(self,self.read_state(),('document',unit.unit_id,doc))
+                measured = census([unit.scratch/doc])
+                with self.locked() as state:
+                    item = state['active'].get(doc)
+                    if item and item.get('claim',{}).get('token') == token:
+                        if item.pop('document_envelope',None)==token:
+                            item['usage']=measured
+                        item['state']=final_phase
+                        if role=='cpu_processing' and final_phase in ('waiting_models','ready_to_commit'):
+                            item['runnable_epoch']=time.time()
+                        del item['claim']
+                        _atomic(self.path, state)
+                forget_envelope(self,doc,token)
 
-    def transition(self, unit, doc, phase):
+    def transition(self, unit, doc, phase, *, model_kind=None, model_finals=0):
+        token=getattr(_local,'claims',{}).get(doc)
+        if token and not model_finals:
+            item=self.read_state()['active'].get(doc,{})
+            claim=item.get('claim',{})
+            if claim.get('token')!=token:
+                raise ResourcePaused('claim_generation_mismatch',document=doc)
+            if claim.get('role')=='cpu_processing':
+                # The fsynced unit journal owns stage completion. This field is
+                # an observation; publish its last value with claim release.
+                _local.claim_phases[doc]=phase
+                from lane_telemetry import observe
+                observe('transition',doc,phase)
+                return
         with self.locked() as state:
             item = state['active'].get(doc)
             if item and item['unit_id'] == unit.unit_id:
                 item['state'] = phase
+                if model_kind and model_finals and state.get('model_services'):
+                    now = time.time(); history = state.setdefault('model_terminal_bins', {}).setdefault(model_kind, {})
+                    bucket = str(int(now//10)); ready = state.get('model_pressure', {}).get('models', {}).get(model_kind, {}).get('ready', 0)
+                    history.setdefault(bucket, dict(count=0, ready=ready))['count'] += model_finals
+                    for key in list(history):
+                        if now-int(key)*10 > 300: del history[key]
                 _atomic(self.path, state)
+
+        from lane_telemetry import observe
+        observe('transition', doc, phase)
+
+    @staticmethod
+    def cpu_admission_limit(state):
+        cap = state['limits']['max_active_documents']
+        if not state.get('model_services'): return cap
+        p = state.get('model_pressure', {})
+        if time.time()-p.get('observed_at', 0) > 75 or p.get('state') == 'PAUSED': return 0
+        return max(1, cap//2) if p.get('state') == 'THROTTLED' else cap
+
+    def bind_model_services(self, root, **thresholds):
+        config = dict(root=str(Path(root).resolve()), throttle_minutes=10, pause_minutes=30,
+                      pause_resume_minutes=15, resume_minutes=5, rate_started_at=time.time())
+        if any(k not in config or k in ('root','rate_started_at') or not isinstance(v, (int,float)) or v <= 0 for k,v in thresholds.items()):
+            raise ValueError('Invalid model pressure thresholds')
+        config.update(thresholds)
+        if not config['resume_minutes'] < config['throttle_minutes'] < config['pause_resume_minutes'] < config['pause_minutes']:
+            raise ValueError('Pressure hysteresis thresholds must be ordered')
+        with self.locked() as state:
+            prior = state.get('model_services')
+            if prior:
+                if prior['root'] != config['root']: raise ValueError('Model service deployment cannot change within a run')
+                return
+            state['model_services'] = config
+            state['model_pressure'] = dict(state='PAUSED', observed_at=0, models={})
+            _atomic(self.path, state)
+
+    def endpoint_lost(self, endpoint):
+        with self.locked() as state:
+            losses = state.setdefault('model_endpoint_losses', {})
+            key = endpoint.record['logical_service']
+            losses[key] = dict(generation=endpoint.record['generation'], retry_after=time.time()+30)
+            _atomic(self.path, state)
+
+    def refresh_model_pressure(self, pending):
+        from model_services import discover, pressure, event
+        state = self.read_state(); config = state.get('model_services')
+        if not config: return None
+        now = time.time()
+        if now-state.get('model_pressure', {}).get('observed_at', 0) < 15: return state['model_pressure']
+        ready = {k:len(discover(config['root'], k)) for k in ('chandra','granite')}
+        with self.locked() as state:
+            if now-state.get('model_pressure', {}).get('observed_at', 0) < 15: return state['model_pressure']
+            prior = state.get('model_pressure', {}).get('state', 'NORMAL')
+            value = pressure(prior, pending, ready, state.get('model_terminal_bins', {}), now, config)
+            state['model_pressure'] = value
+            _atomic(self.path, state)
+        if prior != value['state']: event(config['root'], 'admission_pressure', run_root=str(self.root), **value)
+        return value
 
     def pause(self, unit, detail):
         with self.locked() as state:
@@ -519,7 +679,11 @@ class Admission:
             inspection = self.root/'scratch'/item['unit_id']/doc/'pymupdf_inspection.json'
             try:
                 pages = int(json.loads(inspection.read_text()).get('page_count') or 0)
-            except FileNotFoundError:
+            except (FileNotFoundError, NotADirectoryError):
+                # Optional telemetry from an unlocked, possibly stale ledger view.
+                # Commit cleanup can remove the scratch hierarchy while observed.
+                # ENOTDIR is equivalent to ENOENT only for this observation;
+                # permission/I/O errors and malformed data must still propagate.
                 pages = 0
             tasks = pending = 0
             for kind in ('chandra','granite'):
@@ -552,6 +716,10 @@ def charged_path(path: Path):
     for i in range(len(parts)-2, 0, -1):
         if parts[i] in ('scratch', 'units'):
             root = Path(*parts[:i]); unit = parts[i+1]
+            if parts[i]=='scratch' and (root/'admission.json').exists():
+                # Retired plans must not turn a stale extractor into an
+                # unaccounted writer. The scope guard rejects missing authority.
+                return Admission(root),unit
             if (root / 'units' / unit / 'plan.jsonl.gz').exists() or ((root / 'admission.json').exists() and unit in json.loads((root / 'admission.json').read_text()).get('units', {})):
                 if parts[i] == 'units' and 'models' not in parts[i+2:] and 'segments' not in parts[i+2:]:
                     if not (root / 'admission.json').exists() or unit not in json.loads((root / 'admission.json').read_text()).get('units',{}):

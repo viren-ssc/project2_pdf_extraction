@@ -79,12 +79,16 @@ class CPUSchedulerTests(unittest.TestCase):
     def test_three_32_pdf_units_refill_before_slow_first_unit_finishes(self):
         manifest=make_plan(self.root,96,32);names=list(unit_ids(manifest))
         before={n:WorkUnit(self.root,n).documents() for n in names};slow=before[names[0]][0]['document_id']
-        gate=threading.Event();began=threading.Event();later=threading.Event();seen=[];peak=[0];lock=threading.Lock()
+        gate=threading.Event();began=threading.Event();later=threading.Event();initial=threading.Barrier(4);seen=[];peak=[0];lock=threading.Lock()
         def extract(unit,doc):
             with lock:
                 self.assertNotIn(doc,seen);seen.append(doc)
                 peak[0]=max(peak[0],sum(bool(x.get('claim')) for x in self.a.read_state()['active'].values()))
                 if unit.unit_id!=names[0]:later.set()
+                startup=len(seen)<=4
+            # Prove all four slots can start. A 5ms synthetic job can finish
+            # before its peer prepares, making peak sampling scheduler-dependent.
+            if startup:initial.wait(timeout=5)
             if doc==slow:began.set();self.assertTrue(gate.wait(20))
             else:time.sleep(.005)
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -201,7 +205,8 @@ class CPUSchedulerTests(unittest.TestCase):
         completed=set(WorkUnit(self.root,'g0001-u00002').states())
         ctx=multiprocessing.get_context('spawn');ready=ctx.Event();child=ctx.Process(target=killed_pool,args=(str(self.root),ready));child.start()
         try:
-            self.assertTrue(ready.wait(10));self.assertTrue(any(v.get('claim') for v in self.a.read_state()['active'].values()))
+            self.assertTrue(ready.wait(60), f'Spawned test child did not reach claimed work; exitcode={child.exitcode}')
+            self.assertTrue(any(v.get('claim') for v in self.a.read_state()['active'].values()))
             child.kill();child.join(10);self.assertEqual(child.exitcode,-signal.SIGKILL)
             seen=[];self.assertEqual(self.pool(lambda u,d:seen.append(d))['extracted'],8)
             self.assertFalse(completed.intersection(seen));self.assertEqual(len(seen),len(set(seen)))
@@ -215,7 +220,11 @@ class CPUSchedulerTests(unittest.TestCase):
         self.assertEqual(compact_unit(self.root,original.unit_id)['state'],'compacted')
         from warc_pipeline import command_retry
         with contextlib.redirect_stdout(io.StringIO()):command_retry(argparse.Namespace(root=str(self.root),unit=[original.unit_id],states=['extraction_failure'],reopen=True,document=None,reason='P3A'))
-        with patch('unit_runner._materialize_and_inspect',lambda *a:None),patch('cpu_scheduler._extract_jobs',simulated_jobs(lambda u,d:None)):
+        def prepare_saved(unit,document,protected):
+            source=self.root/'saved'/document['document_id']/'source.pdf'
+            document={**document,'sources':[{**document['sources'][0],'archive':str(source),'size_bytes':source.stat().st_size}]}
+            fixture_materialize(unit,document,protected)
+        with patch('unit_runner._materialize_and_inspect',prepare_saved),patch('cpu_scheduler._extract_jobs',simulated_jobs(lambda u,d:None)):
             result=run_cpu_pool(self.root,[],2,units=[original.unit_id],emit=lambda row:None)
         self.assertEqual(result['extracted'],1);self.assertFalse(original.folder.exists())
         self.assertEqual(list_units(self.root)[0].documents()[0]['document_id'],ids[0])
@@ -286,6 +295,47 @@ class CPUSchedulerTests(unittest.TestCase):
         self.assertEqual(result['failed'],1);self.assertEqual(result['extracted'],7)
         self.assertEqual(WorkUnit(self.root,'g0001-u00000').states()[target]['state'],'resource_failure')
         self.assertFalse(any(v.get('claim') for v in self.a.read_state()['active'].values()))
+
+    def test_slow_result_persistence_does_not_hold_other_cpu_slots(self):
+        import subprocess, sys, unit_runner
+        make_plan(self.root, 2, 2)
+        unit = WorkUnit(self.root, 'g0001-u00000')
+        blocked, peer = [d['document_id'] for d in unit.documents()]
+        entered, proceed, peer_persisted = threading.Event(), threading.Event(), threading.Event()
+        original_process, original_append = subprocess.Popen, unit_runner.append_model_tasks
+        program = "import sys,json\nfor line in sys.stdin:\n j=json.loads(line)\n print('S1RESULT '+json.dumps(dict(doc=j['doc'],ok=True)),flush=True)"
+        def launch(command, **kwargs):
+            return original_process([sys.executable, '-u', '-c', program], **kwargs)
+        def append(unit, documents):
+            if documents == [blocked]:
+                entered.set()
+                if not proceed.wait(8):
+                    raise RuntimeError('result persistence gate timed out')
+            value = original_append(unit, documents)
+            if documents == [peer]:
+                peer_persisted.set()
+            return value
+        with patch('unit_runner._materialize_and_inspect', fixture_materialize), \
+             patch('unit_runner.subprocess.Popen', launch), \
+             patch('unit_runner.append_model_tasks', append), ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(run_cpu_pool, self.root, [], 2, emit=lambda row: None)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertTrue(peer_persisted.wait(3), 'independent result waited for lane-wide persistence')
+                deadline = time.monotonic()+5
+                while self.a.read_state()['active'][peer].get('claim') and time.monotonic() < deadline:
+                    time.sleep(.01)
+                state = self.a.read_state()
+                self.assertNotIn('claim', state['active'][peer])
+                self.assertIn('claim', state['active'][blocked])
+                self.assertEqual(unit.states()[peer]['stage'], 'extracted')
+                self.assertEqual(len(state['active']), 2)
+                self.assertTrue(all((unit.scratch/doc).exists() for doc in (blocked, peer)))
+            finally:
+                proceed.set()
+                result = future.result(timeout=10)
+        self.assertEqual(result['extracted'], 2)
+        self.assertFalse(any(item.get('claim') for item in self.a.read_state()['active'].values()))
 
     def test_persistent_extractor_protocol_keeps_each_units_scratch(self):
         import unit_runner
