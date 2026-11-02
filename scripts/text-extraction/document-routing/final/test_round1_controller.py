@@ -188,7 +188,7 @@ class LivenessTests(unittest.TestCase):
     def test_bad_measurement_replaced_automatically(self):
         s=state(lanes=12,active=12);p=Policy(s,Config());self.inject(s,0)
         for t in range(0,1081,5):
-            p.step(counters(t,60*(t//180),600*(t//180),at=180*(t//180)),t)
+            p.step(counters(t,600*(t//180),600*(t//180),at=180*(t//180)),t)
             self.assertGreaterEqual(s['active_target'],1)
         self.assertGreater(s['active_target'],1)
         self.assertEqual(s['rates']['granite']['demand']['status'],'VALID')

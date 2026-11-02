@@ -251,6 +251,10 @@ class Policy:
             row=obs['models'][k]
             end=row.get('observed_at',obs['timestamp'])
             old=previous.get(k)
+            from capacity_observations import counter_error
+            counter_problem=counter_error(row) if 'created' in row else None
+            if counter_problem:
+                self.event('invalid_logical_capacity_counters',now,kind=k,diagnostic=counter_problem)
             if old and end>old['observed_at']:
                 start=old['observed_at'];dt=end-start
                 exp=exposure(start,end)
@@ -258,7 +262,8 @@ class Policy:
                 generation_ok=json.dumps(row.get('source_generation'),sort_keys=True)==json.dumps(old.get('source_generation'),sort_keys=True)
                 finals=row.get('finals',0)-old.get('finals',0)
                 created=row.get('created',0)-old.get('created',0)
-                valid=(direct and generation_ok and created>=0 and finals>=0 and exp is not None and dt>0 and end<=now
+                valid=(direct and generation_ok and not counter_problem and not counter_error(old)
+                       and row.get('counter_semantics_version')==old.get('counter_semantics_version') and created>=0 and finals>=0 and exp is not None and dt>0 and end<=now
                        and max(row.get('observation_span_seconds',0),old.get('observation_span_seconds',0))<=min(c.fast_seconds,dt*.05))
                 # Queue slope is diagnostics/pressure, with its own snapshot time.
                 slope=(row['queue']-old['queue'])*60/dt
@@ -293,6 +298,8 @@ class Policy:
                 meta['age']=now-qualified if qualified is not None else None
                 meta['ttl_seconds']=ttl
                 if qualified is not None and now-qualified>ttl:meta['status']='STALE'
+                if counter_problem:
+                    meta.update(status='INVALID',diagnostic=counter_problem)
                 field='arrival_lane' if name=='demand' else 'service_replica'
                 if any(v is not None and (not math.isfinite(v) or v<0) for v in (meta.get('value'),r.get(field))):meta['status']='INVALID'
 

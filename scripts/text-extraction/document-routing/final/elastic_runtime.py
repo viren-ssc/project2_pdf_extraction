@@ -178,7 +178,7 @@ class Slurm:
         outstanding_bytes=0;outstanding_inodes=0;reserve_bytes=0;reserve_inodes=0
         memories=[]
         counter_generations=[]
-        counter_totals={k:dict(created=0,finals=0) for k in KINDS}
+        counter_totals={k:dict(created=0,finals=0,counter_valid=True,counter_diagnostics=[],counter_semantics_version='logical-ever-terminal-v2') for k in KINDS}
         from capacity_observations import record as record_capacity, snapshot as capacity_snapshot
         for root in self.roots:
             fault=read(self.directory/f'{Path(root).name}.consumer-fault.json')
@@ -238,6 +238,8 @@ class Slurm:
             counter_generations.append((root,generation))
             for kind in KINDS:
                 for field in ('created','finals'):counter_totals[kind][field]+=counts[kind][field]
+                counter_totals[kind]['counter_valid'] &= counts[kind]['counter_valid']
+                counter_totals[kind]['counter_diagnostics'].extend(str(root)+':'+reason for reason in counts[kind]['counter_diagnostics'])
         for k in KINDS:
             models[k]['busy_replicas']=len(busy[k])
             models[k]['finals_per_min']=sum(now-60<=t<=now+5 for t in epochs[k].values())
