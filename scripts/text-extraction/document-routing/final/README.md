@@ -115,3 +115,68 @@ capacity/events telemetry is bounded and separate from service control records;
 GPU sampler disappearance must not be used by an external supervisor to cancel
 CPU roots. Fatal archive, accounting, journal and authoritative-result failures
 retain their existing handling. No durable slim CPU-to-GPU handoff is introduced.
+
+## Elastic execution (24-worker lanes)
+
+Fixed commissioning remains available through the existing deterministic
+commissioning harnesses and their frozen packages. Elastic execution uses
+`elastic_runtime.py` and a separate durable controller directory. It does not
+change routing, extraction, model, retry, or output semantics.
+
+Each extraction lane requests 40 CPUs and `144000M`, with exactly 24 workers.
+The memory supervisor pauses admissions at 85 decimal GB, resumes after at
+least five continuous seconds at or below 78 GB, and retains the 109/132 GB
+hard/emergency limits. A bounded EWMA memory-growth predictor adds an early
+pause. Cgroup charged memory remains primary, then PSS, then RSS fallback.
+
+Run the elastic controller against existing canonical, planned roots and the
+resolved retained service registry. Without `--apply` it only observes:
+
+```sh
+python elastic_runtime.py --directory /nfs/evidence/run/controller \
+  --services /gpfs/run/services-shared --root /gpfs/run/P0 \
+  --root /gpfs/run/P1 --root /gpfs/run/P2 --root /gpfs/run/P3 \
+  --policy /nfs/evidence/run/scaling-policy.json --budget-seconds 1200
+```
+
+`--apply` authorizes owned Slurm consumer/downstream jobs, bounded extraction
+lane submissions, and desired GPU-fleet updates. The service reconciler must
+use this source version to follow dynamic registered desired counts. Preserve
+serving GPU jobs when handing off an older fixed reconciler; run only one
+reconciler and one elastic controller for the deployment.
+
+The default live-validation caps are 16 GPUs and 40 extraction lanes. Global
+configuration caps remain 48 GPUs and 104 lanes. Caps are never targets.
+Controller, lane, and submission state are fsynced atomically. Deployment
+ownership is held by a cross-host POSIX process-lifetime lock. A stale
+controller stops new CPU admission, and uncertain sbatch delivery is recovered
+by unique scheduler identity rather than resubmitted blindly.
+
+The fast loop runs every five seconds. READY recovery requires 90 seconds of
+stability and 180 seconds of healthy conditions before admission ramps by two
+lanes per 30-second step. Resource snapshots are cached for five minutes;
+per-node free CPU and unallocated Slurm memory both constrain placement.
+Queues use sustained normalized growth plus length and oldest-age limits.
+Finished roots do not gate unfinished roots or receive new extraction lanes.
+
+A `DRAIN` marker in the controller directory stops new extraction allocations
+and retires CPU lanes after safe current work. Model/downstream consumers keep
+finishing and committing existing work. Normal controller shutdown requests
+this same lane drain and preserves GPU services. `health-mask.json` is a
+commissioning-only, reduction-only input: a UTC epoch `timestamp` and optional
+`chandra`/`granite` counts can suppress READY inputs for at most 300 seconds.
+It cannot invent capacity or cancel endpoints. Remove it to observe recovery.
+
+Compact controller telemetry, structured incidents, resource history, owned
+job intents, and lane generations are stored under the evidence directory.
+Run `test_elastic_capacity`, `test_elastic_runtime`, and the existing memory,
+model-service, admission, preparation-recovery and refill regression suites
+in the established OCR Python environment before live execution.
+
+Capacity learning requires sustained loaded observations and actual busy
+replicas; sparse traffic and a serial multi-page PDF keep conservative
+24-worker bootstrap service rates. Per-task final timestamps, rather than
+PDF-batch completion times, feed service telemetry. Additional GPU requests
+require sustained model pressure with usable PDF parallelism or high measured
+utilization. Ambiguous submission recovery uses durable query backoff and
+quarantines unresolved ownership instead of blindly resubmitting.

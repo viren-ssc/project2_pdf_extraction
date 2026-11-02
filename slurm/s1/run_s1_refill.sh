@@ -28,7 +28,7 @@ if [[ -n "${MODEL_SERVICES_ROOT:-}" ]]; then
 fi
 client_python="$RAG_PYTHON"
 case "$REFILL_ROLE" in
-    cpu) args+=(--workers "${EXTRACT_WORKERS:-4}") ;;
+    cpu) args+=(--workers "${EXTRACT_WORKERS:-24}") ;;
     downstream) ;;
     models)
         : "${MODEL_KIND:?MODEL_KIND must be chandra or granite}"

@@ -93,7 +93,7 @@ def _current_record(folder, *, now=None):
         slot = config.get('slots', {}).get(r['logical_service'], {})
         s = read(root/'scheduler.json', {})
         job = s.get('jobs', {}).get(r['job_id'], {})
-        if (config['deployment'] != r.get('deployment') or slot.get('job_id') != r['job_id'] or
+        if (config['deployment'] != r.get('deployment') or slot.get('job_id') != r['job_id'] or slot.get('retiring') or
                 now-s.get('observed_at', 0) > 90 or job.get('state') != 'RUNNING' or
                 job.get('user') != config['user'] or job.get('name') != slot.get('name') or
                 job.get('node') != r['host'] or
@@ -144,13 +144,62 @@ class Endpoint(str):
         return self.ok
 
 
+def desired_fleet(config):
+    desired = config.get('desired', DESIRED)
+    if (set(desired) != set(DESIRED) or any(type(n) is not int or n < 0 for n in desired.values())
+            or sum(desired.values()) > 48):
+        raise ValueError('Invalid desired model fleet')
+    return desired
+
+
 def discover(root, kind):
     root = Path(root); result = []
-    for i in range(DESIRED[kind]):
-        folder = root/kind/f'replica-{i}'; r = current_record(folder)
+    for folder in sorted((root/kind).glob('replica-*')):
+        r = current_record(folder)
         if r and r.get('kind') == kind and r.get('model_id') == MODELS[kind]:
             result.append(Endpoint(r, folder))
     return result
+
+
+@contextmanager
+def endpoint_client_slot(endpoint):
+    """Cross-process, cross-root transport budget, including draining requests.
+
+    flock is tied to an independently opened descriptor, so threads and restarted
+    consumers share the same eight slots. Never unlink these stable lock files.
+    A lost generation fences waiters; an in-flight transport keeps its slot until
+    the HTTP action actually exits, even if its caller has already been fenced.
+    """
+    config = read(endpoint.folder.parent.parent/'client-budget.json')
+    if config is None:
+        yield
+        return
+    if config != {'aggregate_endpoint_concurrency': 8}:
+        raise ValueError('Invalid aggregate endpoint client budget')
+    folder = endpoint.folder/'client-slots'
+    folder.mkdir(exist_ok=True)
+    held = None
+    try:
+        while held is None:
+            if not endpoint.valid():
+                raise ServiceLost('Endpoint lost while awaiting shared client slot')
+            for index in range(8):
+                handle = (folder/f'{index}.lock').open('a+')
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    handle.close()
+                    continue
+                held = handle
+                break
+            if held is None:
+                time.sleep(.05)
+        if not endpoint.valid():
+            raise ServiceLost('Endpoint lost before shared-budget dispatch')
+        yield
+    finally:
+        if held is not None:
+            held.close()
 
 
 def guarded_request(endpoint, action):
@@ -164,7 +213,10 @@ def guarded_request(endpoint, action):
     if not endpoint.valid(): raise ServiceLost('Endpoint incarnation unavailable before request')
     result = queue.Queue(maxsize=1)
     def request():
-        try: result.put((True, action()))
+        try:
+            with endpoint_client_slot(endpoint):
+                value = action()
+            result.put((True, value))
         except BaseException as exc: result.put((False, exc))
     threading.Thread(target=request, daemon=True, name='model-transport').start()
     while True:
@@ -264,9 +316,10 @@ def reconcile_once(root, project, *, query=scheduler, submit=None, now=None, fin
             config = dict(schema='owned-model-services-1', deployment=uuid.uuid4().hex[:12], user=getpass.getuser(), desired=DESIRED, slots={})
             atomic(root/'services.json', config)
         if config['user'] != getpass.getuser(): raise PermissionError('Service deployment belongs to another user')
+        desired = desired_fleet(config)
         ids = [s['job_id'] for s in config['slots'].values() if s.get('job_id')]
         states = query(ids); atomic(root/'scheduler.json', dict(observed_at=now, jobs=states))
-        for kind, count in DESIRED.items():
+        for kind, count in desired.items():
             for i in range(count):
                 logical = f'{kind}-{i}'; slot = config['slots'].setdefault(logical, dict(kind=kind, replica=i, failures=0, next_submit=0))
                 if slot.get('submission_uncertain'):
@@ -296,6 +349,7 @@ def reconcile_once(root, project, *, query=scheduler, submit=None, now=None, fin
                         '--output='+str(folder/'slurm-%j.out'), '--error='+str(folder/'slurm-%j.err'),
                         '--export=ALL,PROJECT_ROOT='+str(Path(project).resolve())+',SERVICE_ROOT='+str(root/kind)+',MODEL_REPLICA='+str(i)+',SERVICE_DEPLOYMENT_ID='+config['deployment'],
                         str(Path(project)/'slurm/final'/f'run_{kind}_vllm.sh')]
+                slot.pop('retiring', None); slot.pop('retired', None); slot.pop('retiring_since', None)
                 slot.update(submission_name=name, submission_started=now, submission_uncertain=True); atomic(root/'services.json', config)
                 # Crash after scheduler acceptance must not blindly duplicate capacity.
                 # Unknown delivery remains quarantined for operator reconciliation.
@@ -312,7 +366,7 @@ def reconcile_once(root, project, *, query=scheduler, submit=None, now=None, fin
                     event(root, 'submission_failed', logical_service=logical, error=str(exc), uncertain=slot['submission_uncertain'])
                 atomic(root/'services.json', config)
         capacity = {}
-        for kind, count in DESIRED.items():
+        for kind, count in desired.items():
             owned = [states.get(slot.get('job_id'), {}).get('state', 'UNKNOWN')
                      for slot in config['slots'].values() if slot['kind'] == kind]
             capacity[kind] = dict(desired=count, ready=len(discover(root, kind)),

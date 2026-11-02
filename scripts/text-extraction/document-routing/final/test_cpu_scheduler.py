@@ -79,12 +79,16 @@ class CPUSchedulerTests(unittest.TestCase):
     def test_three_32_pdf_units_refill_before_slow_first_unit_finishes(self):
         manifest=make_plan(self.root,96,32);names=list(unit_ids(manifest))
         before={n:WorkUnit(self.root,n).documents() for n in names};slow=before[names[0]][0]['document_id']
-        gate=threading.Event();began=threading.Event();later=threading.Event();seen=[];peak=[0];lock=threading.Lock()
+        gate=threading.Event();began=threading.Event();later=threading.Event();initial=threading.Barrier(4);seen=[];peak=[0];lock=threading.Lock()
         def extract(unit,doc):
             with lock:
                 self.assertNotIn(doc,seen);seen.append(doc)
                 peak[0]=max(peak[0],sum(bool(x.get('claim')) for x in self.a.read_state()['active'].values()))
                 if unit.unit_id!=names[0]:later.set()
+                startup=len(seen)<=4
+            # Prove all four slots can start. A 5ms synthetic job can finish
+            # before its peer prepares, making peak sampling scheduler-dependent.
+            if startup:initial.wait(timeout=5)
             if doc==slow:began.set();self.assertTrue(gate.wait(20))
             else:time.sleep(.005)
         with ThreadPoolExecutor(max_workers=1) as pool:

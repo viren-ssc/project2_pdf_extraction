@@ -197,7 +197,10 @@ def _extract_jobs(next_job, workers: int, *, unit_jobs=True) -> None:
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                 env={**os.environ, 'PYTHONDONTWRITEBYTECODE':'1'})
                         assert process.stdin and process.stdout
-                        payload = json.dumps(dict(doc=document_id, scratch=str(unit.scratch))) if unit_jobs else document_id
+                        from resource_admission import _local
+                        claim_token=getattr(_local,'claims',{}).get(document_id)
+                        payload = (json.dumps(dict(doc=document_id,scratch=str(unit.scratch),claim_token=claim_token))
+                                   if unit_jobs or claim_token else document_id)
                         process.stdin.write(payload+'\n')
                         process.stdin.flush()
                         result = None
@@ -254,6 +257,8 @@ def extract_worker(scratch: Path) -> None:
         # Legacy single-unit callers may still send a bare document ID.
         job = json.loads(value) if value.startswith('{') else dict(doc=value, scratch=str(scratch))
         document_id = job['doc']
+        from resource_admission import _local
+        _local.claims = {document_id:job['claim_token']} if job.get('claim_token') else {}
         folder = Path(job['scratch']) / document_id
         started = time.perf_counter()
         try:

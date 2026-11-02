@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import uuid
+import tempfile
 
 NORMAL = 'NORMAL'
 WARNING = 'MEMORY_WARNING'
@@ -20,7 +21,7 @@ HARD = 'MEMORY_HARD_STOP'
 
 @dataclasses.dataclass(frozen=True)
 class Config:
-    warning: int = 67_000_000_000
+    warning: int = 85_000_000_000
     hard: int = 109_000_000_000
     emergency: int = 132_000_000_000
     interval: float = .25
@@ -28,10 +29,16 @@ class Config:
     fallback_interval: float = 5.
     fallback_stale: float = 10.
     unavailable_grace: float = 5.
-    hysteresis: int = 4_000_000_000
+    hysteresis: int = 7_000_000_000
     recovery_dwell: float = 5.
     stop_grace: float = 2.
     node_floor: int = 20_000_000_000
+    predictive_horizon: float = 25.
+    slope_window: float = 5.
+    slope_tau: float = 5.
+    slope_bound: float = 4_000_000_000.
+    predictive_min_slope: float = 100_000_000.
+    predictive_dwell: float = 2.
 
     def __post_init__(self):
         if not (0 < self.warning < self.hard <= self.emergency <= 132_000_000_000):
@@ -41,6 +48,9 @@ class Config:
                 self.unavailable_grace > self.stale and self.stop_grace > 0 and
                 0 <= self.hysteresis < self.warning and self.recovery_dwell >= 0):
             raise ValueError('Invalid memory timing/hysteresis')
+        if min(self.predictive_horizon, self.slope_window, self.slope_tau,
+               self.slope_bound, self.predictive_min_slope, self.predictive_dwell) <= 0:
+            raise ValueError('Invalid predictive memory configuration')
 
 
 def byte_value(text):
@@ -123,6 +133,42 @@ class Policy:
         self.state = NORMAL
         self.missing_since = None
         self.recovery_since = None
+        self.history = []
+        self.slope = 0.
+        self.predictive_since = None
+        self.source = None
+        self.last_metric = None
+        self.predictive = False
+
+    def predict(self, sample, hard):
+        import math
+        t, current = sample['timestamp'], sample['current']
+        source = sample.get('source', 'cgroup')
+        if source != self.source or (self.last_metric is not None and
+                (t < self.last_metric or t-self.last_metric > self.config.fallback_stale)):
+            self.history = []; self.slope = 0.; self.predictive_since = None
+        self.source = source
+        if self.last_metric == t:
+            return self.predictive  # cached PSS/RSS is not another measurement
+        self.last_metric = t
+        self.history.append((t, current))
+        c = self.config
+        while len(self.history) > 2 and t-self.history[1][0] >= c.slope_window:
+            self.history.pop(0)
+        span = t-self.history[0][0]
+        if span < c.slope_window:
+            self.predictive = False
+            return False
+        raw = max(-c.slope_bound, min(c.slope_bound, (current-self.history[0][1])/span))
+        dt = t-self.history[-2][0]
+        self.slope += (1-math.exp(-dt/c.slope_tau))*(raw-self.slope)
+        projected = self.slope >= c.predictive_min_slope and current+self.slope*c.predictive_horizon >= hard
+        if projected:
+            if self.predictive_since is None: self.predictive_since = t
+        else:
+            self.predictive_since = None
+        self.predictive = self.predictive_since is not None and t-self.predictive_since >= c.predictive_dwell
+        return self.predictive
 
     def update(self, sample, now):
         c = self.config
@@ -144,9 +190,10 @@ class Policy:
         current = sample['current']
         limit = sample.get('limit')
         hard = min(c.hard, c.emergency, limit) if limit else min(c.hard, c.emergency)
+        predictive = self.predict(sample, hard)
         if current >= hard or sample.get('node_available', c.node_floor) < c.node_floor:
             self.state = HARD
-        elif current >= c.warning:
+        elif current >= c.warning or predictive:
             self.state = WARNING
             self.recovery_since = None
         elif self.state == WARNING:
@@ -310,7 +357,16 @@ def supervised_cpu(root, argv=None, config=Config()):
     from resource_admission import Admission, _atomic
     job = os.environ['SLURM_JOB_ID']
     token = uuid.uuid4().hex
-    path = Path(root)/'memory-guards'/('job_'+job+'.json')
+    # IPC is allocation-local. Never accept TMPDIR without proving its mount
+    # is node-local; /dev/shm is a Linux tmpfs shared by this job's processes.
+    local = Path('/dev/shm')
+    if not local.is_dir() or not os.access(local, os.W_OK):
+        raise RuntimeError('Node-local /dev/shm is required for memory supervision')
+    run = __import__('hashlib').sha256(str(Path(root).resolve()).encode()).hexdigest()[:16]
+    lane = __import__('hashlib').sha256(os.environ.get('OCR_LANE_ID', job).encode()).hexdigest()[:16]
+    generation = os.environ.get('OCR_LANE_GENERATION', '0')
+    directory = Path(tempfile.mkdtemp(prefix=f'ocr-guard-{run}-{lane}-{generation}-', dir=local))
+    path = directory/'observation.json'
     timeline = path.with_suffix('.jsonl')
     binding = dict(path=str(path), token=token, stale=config.stale)
     observation = dict(timestamp=time.time(), job=job, token=token, monitor_pid=os.getpid(), state=WARNING,
@@ -358,27 +414,12 @@ def supervised_cpu(root, argv=None, config=Config()):
                 observation = dict(sample, timestamp=now, metric_timestamp=sample['timestamp'],
                     job=job, token=token, monitor_pid=os.getpid(), state=status, root=str(root), actor_pid=child.pid,
                     warning=config.warning, hard=config.hard, emergency=config.emergency,
-                    sample_cost=time.monotonic()-start)
+                    sample_cost=time.monotonic()-start, memory_slope_bytes_sec=policy.slope,
+                    predictive_pause=policy.predictive, recovery=config.warning-config.hysteresis)
                 if sample.get('limit') is not None and sample.get('current') is not None:
                     observation['allocation_headroom'] = sample['limit']-sample['current']
                     observation['hard_headroom'] = config.hard-sample['current']
-                try:
-                    ledger = json.loads(controller.path.read_text())
-                    active = ledger['active']
-                    cpu_claims = [x['claim'] for x in active.values()
-                                  if x.get('claim', {}).get('role') == 'cpu_processing'
-                                  and len(x['claim'].get('owner', '').split(':')) >= 3
-                                  and x['claim']['owner'].split(':')[2].split('_')[0] == job]
-                    # Counts are telemetry; the ledger remains authoritative.
-                    observation['active_documents'] = len(active)
-                    observation['active_workers'] = len(cpu_claims)
-                    guard = ledger.get('memory_guards', {}).get(job, {})
-                    observation['last_cpu_claim'] = guard.get('last_cpu_claim_epoch')
-                    observation['cpu_claim_count'] = guard.get('cpu_claim_count', 0)
-                    observation['last_admission'] = max((x.get('admitted_epoch', x.get('admitted_at', 0))
-                                                         for x in active.values()), default=None)
-                except (OSError, ValueError, KeyError, TypeError):
-                    observation['ledger_telemetry'] = 'unavailable'
+                # Fast memory safety is independent of shared authority and telemetry.
                 atomic(path, observation)
                 # Bounded telemetry: retain at most 10k samples per allocation/root.
                 if samples and samples % 10000 == 0:

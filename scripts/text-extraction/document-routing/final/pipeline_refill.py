@@ -40,7 +40,7 @@ def work_view(root):
     totals = dict(cpu=planning['unmaterialized_documents'], committed=0,
                   extracted=0, final_tasks=0, nonterminal_units=planning['unmaterialized_units'],
                   commit_ready=0, terminal_units=0, unpublished_segments=0)
-    backlog = {kind:dict(total_tasks=0,runnable_documents=0,owned_documents=0)
+    backlog = {kind:dict(total_tasks=0,runnable_tasks=0,runnable_documents=0,owned_documents=0)
                for kind in ('chandra','granite')}
     for unit in list_units(root):
         logical = HistoricalUnitState(root, unit.unit_id).refill_snapshot()
@@ -62,7 +62,9 @@ def work_view(root):
                     pending.setdefault(task['doc'],set()).add(task['key'])
             backlog[kind]['total_tasks'] += sum(map(len,groups.values()))
             if not terminal:
-                backlog[kind]['runnable_documents'] += sum(not busy(doc) for doc in groups)
+                runnable={doc:keys for doc,keys in groups.items() if states.get(doc,{}).get('stage')=='extracted' and not busy(doc)}
+                backlog[kind]['runnable_documents'] += len(runnable)
+                backlog[kind]['runnable_tasks'] += sum(map(len,runnable.values()))
                 backlog[kind]['owned_documents'] += sum(busy(doc) for doc in groups)
         for doc,entry in states.items():
             totals['committed'] += entry.get('state')=='complete'
@@ -84,7 +86,7 @@ def work_view(root):
     terminal = (totals['nonterminal_units']==0 and not state['active'] and
                 totals['unpublished_segments']==0 and control['backlog']==0 and
                 control['cleanup_pending']==0 and not state['units'])
-    model_pressure = Admission(root).refresh_model_pressure({k:v['total_tasks'] for k,v in backlog.items()})
+    model_pressure = Admission(root).refresh_model_pressure({k:v['runnable_tasks'] for k,v in backlog.items()})
     return dict(**totals,models=backlog,model_pressure=model_pressure,live_claims=live_claims,
                 cpu_claims=cpu_claims,model_claims=model_claims,
                 active_documents=len(state['active']),published_shards=state.get('published_shards',0),
@@ -146,6 +148,8 @@ def progress(view):
 def run(args, *, snapshot=work_view, execute=invoke, sleep=time.sleep, clock=time.monotonic, stop=None):
     if args.budget_seconds<=args.stop_margin or args.interval<1 or args.max_passes<1:
         raise ValueError('Budget must exceed stop margin; interval/max passes must be positive')
+    if os.environ.get('SLURM_JOB_ID') and args.role=='cpu' and args.workers != 24:
+        raise ValueError('Elastic lanes require exactly 24 workers')
     if args.role=='models' and not all((args.kind,args.endpoint or getattr(args, 'service_root', None),args.model_id)):
         raise ValueError('A model lane requires kind, endpoint and model ID')
     if not all(1 <= cap <= 32 for cap in (args.chandra_concurrency,args.granite_concurrency)):
@@ -162,6 +166,13 @@ def run(args, *, snapshot=work_view, execute=invoke, sleep=time.sleep, clock=tim
     for number in range(1,args.max_passes+1):
         if stop.is_set() or clock()>=deadline:
             emit(event='refill_exit',invocation=invocation,reason='wall_time_or_signal');return 0
+        if args.role=='cpu':
+            from elastic_capacity import admission
+            status=admission(Admission(args.root).read_state())
+            if status in ('draining','generation_mismatch','ownership_mismatch'):
+                emit(event='refill_exit',reason='elastic_'+status);return 0
+            if status not in ('active','fixed'):
+                stop.wait(args.interval);continue
         view=snapshot(args.root)
         emit(event='refill_status',invocation=invocation,pass_number=number,view=view)
         if view['terminal']:
@@ -213,7 +224,7 @@ def parser():
     p.add_argument('--max-passes',type=int,default=1000)
     p.add_argument('--python',default=sys.executable)
     p.add_argument('--unit',nargs='*')
-    p.add_argument('--workers',type=int,default=4)
+    p.add_argument('--workers',type=int,default=24)
     p.add_argument('--kind',choices=('chandra','granite'))
     p.add_argument('--endpoint')
     p.add_argument('--service-root', type=Path)

@@ -220,3 +220,32 @@ class ParentDeathTests(unittest.TestCase):
             atomic(path,dict(timestamp=5,token='abc',state=NORMAL,monitor_pid=77))
             with patch('memory_guard.time.time',side_effect=[5,9,10]),patch('memory_guard.os.getppid',return_value=88),patch('memory_guard.os.getpid',return_value=99),patch('memory_guard.os.getpgrp',return_value=99),patch('memory_guard.os.getsid',return_value=99),patch('memory_guard.os.killpg') as kill:
                 actor_watchdog(path,'abc',Config(),Event());kill.assert_called_once_with(99,9)
+
+class ElasticMemoryTests(unittest.TestCase):
+    def test_decimal_threshold_boundaries_and_five_second_recovery(self):
+        p=Policy();self.assertEqual(p.config.warning,85_000_000_000)
+        for value,t,expected in [(84_999_999_999,0,NORMAL),(85_000_000_000,1,WARNING),
+                (78_000_000_000,2,WARNING),(78_000_000_001,6,WARNING),
+                (78_000_000_000,7,WARNING),(78_000_000_000,11.9,WARNING),(78_000_000_000,12,NORMAL),
+                (109_000_000_000,13,HARD),(132_000_000_000,14,HARD)]:
+            self.assertEqual(p.update(dict(timestamp=t,current=value),t),expected)
+
+    def test_predictive_pause_requires_smoothed_sustained_growth(self):
+        p=Policy()
+        for t in range(31):
+            value=40_000_000_000+t*1_400_000_000
+            result=p.update(dict(timestamp=t,current=value),t)
+            if result==WARNING:break
+        self.assertEqual(result,WARNING)
+        self.assertLess(value,85_000_000_000)
+        self.assertTrue(p.predictive)
+        for j in range(31,70):p.update(dict(timestamp=j,current=60_000_000_000),j)
+        self.assertEqual(p.state,NORMAL)
+
+    def test_noisy_single_jump_does_not_predict_or_cached_sample_inflate_slope(self):
+        p=Policy()
+        for t in range(20):p.update(dict(timestamp=t,current=40_000_000_000+(1_000_000_000 if t%2 else 0)),t)
+        self.assertEqual(p.state,NORMAL)
+        before=p.slope
+        for _ in range(10):p.update(dict(timestamp=19,current=41_000_000_000),19)
+        self.assertEqual(p.slope,before)

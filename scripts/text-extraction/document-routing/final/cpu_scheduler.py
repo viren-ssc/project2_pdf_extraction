@@ -157,6 +157,8 @@ class CPUScheduler:
                     self.controller.check_memory(state)
                 except AdmissionBlocked as error:
                     self.detail = error.detail
+                    if error.detail['reason'] in ('elastic_draining','elastic_generation_mismatch','elastic_ownership_mismatch'):
+                        return None
                     self.deadline = None
                     self.lock.wait(timeout=.25)
                     self.deferred.clear()

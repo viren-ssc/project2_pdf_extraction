@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from posix_locks import acquire_exclusive
+from posix_locks import acquire_exclusive, acquire_shared
 from resource_admission import artifact, mkdir, fsync_directory
 
 FORMAT = "exact-hash-index-1"
@@ -342,11 +342,12 @@ class PublicationAssetIndex(ExactHashIndex):
 
 _publisher_mutex = threading.RLock()
 _publisher_local = threading.local()
+_durable_lock_paths = set()
 
 
 @contextmanager
-def dataset_lock(dataset: Path):
-    """Persistent inode + kernel exclusive lock, released on process death.
+def dataset_lock(dataset: Path, *, shared=False):
+    """Persistent POSIX inode; shared readers and exclusive writers.
 
     Reentrant on one thread, serialized across threads/processes. No time-based
     expiry can let a slow writer lose ownership. Never unlink the lock inode.
@@ -362,10 +363,19 @@ def dataset_lock(dataset: Path):
             yield
             return
         mkdir(dataset, parents=True, exist_ok=True)
-        with (dataset / ".publisher.lock").open("a+b") as handle:
-            os.fsync(handle.fileno())
-            fsync_directory(dataset)
-            acquire_exclusive(handle)
+        lock_path=dataset/'.publisher.lock'
+        try:
+            fd=os.open(lock_path,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+            created=True
+        except FileExistsError:
+            fd=os.open(lock_path,os.O_RDWR|os.O_NOFOLLOW);created=False
+        with os.fdopen(fd,'a+b') as handle:
+            if created or lock_path not in _durable_lock_paths:
+                # First use also closes the race with a creator that dies
+                # before syncing its directory; later acquisitions reuse proof.
+                os.fsync(handle.fileno());fsync_directory(dataset)
+                _durable_lock_paths.add(lock_path)
+            (acquire_shared if shared else acquire_exclusive)(handle)
             _publisher_local.held = held | {dataset}
             try:
                 yield

@@ -59,6 +59,38 @@ def check_nested(path):
     raise ValueError('Nested artifact escapes its reserved accounting scope')
 
 
+def unit_usage(folder):
+    """Partition each observed entry once; never subtract separately timed scans.
+
+    GPFS st_blocks can change without a logical-size change (preallocation and
+    release). Two complete/subtree censuses therefore do not form one snapshot.
+    A staging allocation decrease must never become phantom processing usage.
+    The existing scope lock, physical byte checks and durable bounds still apply.
+    """
+    import stat
+    usage = pair()
+    pending = [(Path(folder), 'processing')]
+    while pending:
+        path, pool = pending.pop()
+        try:
+            info = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f'Charged tree is a symlink: {path}')
+        counts = usage[pool]
+        counts['entries'] += 1
+        counts['allocated_bytes'] += info.st_blocks * 512
+        if stat.S_ISREG(info.st_mode):
+            counts['logical_bytes'] += info.st_size
+        elif stat.S_ISDIR(info.st_mode):
+            with os.scandir(path) as children:
+                for child in children:
+                    target = 'staging' if pool == 'staging' or Path(child.path) == Path(folder)/'segments' else 'processing'
+                    pending.append((Path(child.path), target))
+    return usage
+
+
 def measure(controller, state, scope):
     from resource_admission import census
     kind = scope[0]
@@ -69,10 +101,7 @@ def measure(controller, state, scope):
         usage['staging'] = controller._system_staging(state)
     else:
         folder = controller.root/'units'/scope[1]
-        usage['processing'] = census([folder])
-        usage['staging'] = census([folder/'segments'])
-        for key in KEYS:
-            usage['processing'][key] -= usage['staging'][key]
+        usage = unit_usage(folder)
         # The shared scratch parent can be created by any document writer.
         # Reserve its entry/allocation once per open unit, even before creation.
         usage['processing']['entries'] += 1
@@ -199,7 +228,7 @@ def recover_pending(controller, view, scope):
                              for suffix in ('ids','hashes','rejected.jsonl.gz','plans.gz','locators.sqlite'))
                 if not transaction.get('unit_plan'):
                     paths.extend(controller.root/'units'/unit for unit in transaction['units'])
-    if not item.get('write_in_progress'):
+    if not item.get('write_in_progress') and not item.get('document_envelope'):
         return
     def flush(path):
         if path.is_symlink():
@@ -224,6 +253,101 @@ def recover_pending(controller, view, scope):
                              error=str(error)) from error
 
 
+def envelope_budget(controller, view, scope, path, logical_bytes, entries, deleting):
+    """Spend an already durable document envelope; the scope lock is held.
+
+    A token is an optimization credential, never a replacement claim authority.
+    Root state validates it on every outer operation. Its full upper bound stays
+    charged until the claim owner reconciles under this same scope lock.
+    """
+    from resource_admission import _local, ResourcePaused
+    if scope[0] != 'document':
+        return None
+    item = view['active'].get(scope[2], {})
+    token = getattr(_local, 'claims', {}).get(scope[2])
+    if token and item.get('claim',{}).get('token')!=token:
+        raise ResourcePaused('claim_generation_mismatch',document=scope[2])
+    if deleting:
+        return None
+    if (not token or item.get('unit_id')!=scope[1] or
+            item.get('document_envelope')!=token or item.get('claim',{}).get('token')!=token or
+            item.get('write_in_progress')):
+        return None
+    limits = view['limits']
+    if not deleting and logical_bytes > limits['max_artifact_bytes']*max(entries,1):
+        raise ResourcePaused('oversized_artifact',bytes=logical_bytes,limit=limits['max_artifact_bytes'])
+    # All participants for one claim are on one node. A replacement claim uses
+    # a new token and starts with a physical census; no timeout trusts a cache.
+    cache_root = Path('/dev/shm')/f'ocr-accounting-{os.getuid()}'
+    cache_root.mkdir(mode=0o700,exist_ok=True)
+    info=cache_root.lstat()
+    import stat
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode & 0o077:
+        raise ValueError('Unsafe node-local accounting directory')
+    key=hashlib.sha256((str(controller.root)+':'+scope[2]+':'+token).encode()).hexdigest()
+    cache=cache_root/(key+'.json')
+    try:
+        budget=json.loads(cache.read_text())
+    except (FileNotFoundError, ValueError):
+        budget=dict(usage=measure(controller,view,scope),operations=0)
+    anchor=controller.root/'scratch'/scope[1]/scope[2]
+    missing=sum(1 for parent in [path.parent,*path.parent.parents]
+                if (parent==anchor or anchor in parent.parents) and not parent.exists())
+    growth=zero()
+    if not deleting:
+        growth.update(entries=entries+missing,logical_bytes=logical_bytes,
+                      allocated_bytes=logical_bytes+(entries+missing+1)*limits['allocation_quantum'])
+    def upper():
+        return {k:budget['usage'][k]+growth[k] for k in KEYS}
+    def fits(proposed):
+        return all(proposed[k]<=item['usage'][k] for k in ('entries','allocated_bytes'))
+    # Bounded batch census, never once per emitted file or under the root lock.
+    if budget['operations']>=16 or not fits(upper()):
+        budget=dict(usage=measure(controller,view,scope),operations=0)
+    proposed=upper()
+    if not fits(proposed):
+        return None  # Existing durable expansion protocol handles oversized PDFs.
+    budget.update(usage=proposed,operations=budget['operations']+1,pending=True)
+    temporary=cache.with_suffix('.tmp')
+    temporary.write_text(json.dumps(budget));os.replace(temporary,cache)
+    return limits,cache
+
+
+def envelope_pending(controller,doc,token):
+    key=hashlib.sha256((str(controller.root)+':'+doc+':'+token).encode()).hexdigest()
+    cache=Path('/dev/shm')/f'ocr-accounting-{os.getuid()}'/(key+'.json')
+    try:return json.loads(cache.read_text()).get('pending',True)
+    except FileNotFoundError:return False
+    except (OSError,ValueError):return True
+
+
+def forget_envelope(controller,doc,token):
+    key=hashlib.sha256((str(controller.root)+':'+doc+':'+token).encode()).hexdigest()
+    cache=Path('/dev/shm')/f'ocr-accounting-{os.getuid()}'/(key+'.json')
+    try:cache.unlink(missing_ok=True)
+    except OSError:pass
+
+
+@contextmanager
+def envelope_io(controller, scope, reservation):
+    limits,cache=reservation
+    from resource_admission import _local
+    _local.root,_local.limits=controller.root,limits
+    _local.scope,_local.exclusive=scope,False
+    _local.dirty_files={}
+    try:
+        yield
+        sync_dirty_files()
+        budget=json.loads(cache.read_text());budget['pending']=False
+        temporary=cache.with_suffix('.tmp');temporary.write_text(json.dumps(budget));os.replace(temporary,cache)
+    finally:
+        try:
+            sync_dirty_files()
+        finally:
+            _local.root=_local.limits=_local.scope=None
+            _local.exclusive=False;_local.dirty_files=None
+
+
 @contextmanager
 def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, exclusive=False):
     from resource_admission import (_atomic, _local, AdmissionBlocked, ResourcePaused)
@@ -232,6 +356,14 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
         # A prior operation may have died after persisting its reservation.
         # Scope ownership excludes its writer before any reservation is reduced.
         view = json.loads(controller.path.read_text())
+        limits = None if exclusive else envelope_budget(controller,view,scope,path,logical_bytes,entries,deleting)
+        if limits is not None:
+            with envelope_io(controller,scope,limits):
+                yield
+            return
+        if scope[0]=='document':
+            token=getattr(_local,'claims',{}).get(scope[2])
+            if token:forget_envelope(controller,scope[2],token)
         recover_pending(controller, view, scope)
         actual = measure(controller, view, scope)
         with controller.locked() as state:
@@ -242,6 +374,7 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
             if scope[0] == 'system' and state.get('materialization_epoch', 0) != view.get('materialization_epoch', 0):
                 actual = measure(controller, state, scope)
             item = record(controller, state, scope)
+            item.pop('document_envelope',None)
             item['usage'] = actual
             item.pop('write_in_progress', None)
             limits = state['limits']
@@ -292,6 +425,15 @@ def operation(controller, path, logical_bytes=0, entries=0, *, deleting=False, e
                     any(measured[p][k] > upper[p][k] for p in upper for k in ('entries','allocated_bytes')))
             item['usage'] = measured
             item.pop('write_in_progress', None)
+            if scope[0]=='document' and not deleting and not over:
+                token=getattr(_local,'claims',{}).get(scope[2])
+                if token and item.get('claim',{}).get('token')==token:
+                    # A large *upper bound* (not a large actual artifact) may
+                    # use the expansion path, e.g. source materialization.
+                    # Restore the already charged envelope for later writes.
+                    item['document_envelope']=token
+                    item['usage']['entries']=max(measured['entries'],item['reserved_entries'])
+                    item['usage']['allocated_bytes']=max(measured['allocated_bytes'],item['reserved_bytes'])
             if scope[0] == 'unit' and exclusive:
                 # Whole-unit scratch deletion occurs only at terminal commit,
                 # with admission ownership excluding new claims/writers.

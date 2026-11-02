@@ -113,6 +113,8 @@ def command_cpu(args: argparse.Namespace) -> None:
     import os
     import threading
     from memory_guard import Config, actor_watchdog, supervised_cpu
+    if os.environ.get('SLURM_JOB_ID') and args.workers != 24:
+        raise ValueError('Elastic lanes require exactly 24 workers')
     actor = os.environ.get('PDF_MEMORY_ACTOR')
     if os.environ.get('SLURM_JOB_ID') and not actor:
         return supervised_cpu(root)
@@ -165,11 +167,13 @@ def command_models(args: argparse.Namespace) -> None:
     endpoint = endpoint_from(args.endpoint)
     service_record = getattr(args, 'service_record', None)
     if service_record:
-        from model_services import current_record, Endpoint, locked
+        from model_services import current_record, Endpoint, locked, read
         record = current_record(Path(service_record).parent)
         if record is None: return 0
-        if record['model_id'] != args.model_id or args.concurrency != 1:
-            raise ValueError('Dynamic service requires expected model identity and concurrency=1')
+        budget = read(Path(service_record).parent.parent.parent/'client-budget.json')
+        cap = 8 if budget == {'aggregate_endpoint_concurrency': 8} else 1
+        if record['model_id'] != args.model_id or not 1 <= args.concurrency <= cap:
+            raise ValueError('Dynamic service requires expected model identity and shared client budget')
         endpoint = Endpoint(record, Path(service_record).parent)
         if not endpoint.valid(force=True):
             from resource_admission import Admission
@@ -190,7 +194,7 @@ def command_models(args: argparse.Namespace) -> None:
         try:
             with locked(root/'locks'/f"endpoint-{args.kind}-{record['replica']}.lock", blocking=False):
                 run_model_pool(units, args.kind, endpoint, args.model_id,
-                               1, args.retry_failed, on_result=report)
+                               args.concurrency, args.retry_failed, on_result=report)
         except BlockingIOError:
             return 0
     else:
@@ -490,7 +494,7 @@ def build_parser() -> argparse.ArgumentParser:
     names.add_argument('--generation', type=int)
     cpu = sub.add_parser("cpu", help="Materialize, inspect and extract unit documents")
     cpu.add_argument("--unit", nargs="*")
-    cpu.add_argument("--workers", type=int, default=4)
+    cpu.add_argument("--workers", type=int, default=24)
     cpu.add_argument("--capacity-wait", type=float, default=5, help="Wait at most 0–60 seconds for document capacity before exiting blocked")
     models = sub.add_parser("models", help="Run one model kind over unit task batches")
     models.add_argument("--unit", nargs="*")

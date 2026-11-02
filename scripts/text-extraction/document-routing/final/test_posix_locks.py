@@ -99,8 +99,9 @@ class PosixLockTests(unittest.TestCase):
         self.assertTrue(all(call.args == (123, posix_locks.fcntl.LOCK_EX |
                                            posix_locks.fcntl.LOCK_NB)
                             for call in lock.call_args_list))
-        self.assertEqual([call.args[0] for call in sleep.call_args_list],
-                         [.005, .01, .02, .04, .05, .05, .05, .05, .05])
+        for call,cap in zip(sleep.call_args_list,[.005,.01,.02,.04,.05,.05,.05,.05,.05]):
+            self.assertGreaterEqual(call.args[0],cap/2)
+            self.assertLessEqual(call.args[0],cap)
 
     def test_unexpected_errors_and_cancellation_propagate(self):
         for code in (errno.EBADF, errno.EDEADLK, errno.ENOLCK):

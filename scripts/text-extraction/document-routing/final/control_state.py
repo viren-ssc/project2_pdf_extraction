@@ -104,13 +104,15 @@ def compactor_lock(root):
 def unit_read_lock(root):
     """Freeze legacy/compact authority without waiting for compaction staging.
 
-    Q3D seals authority under plan -> admission -> state. Holding plan -> state
+    Q3D seals authority under plan -> admission -> state. Shared plan ownership
     prevents that seal; once sealed, readers use compact authority exclusively,
     so cleanup need not wait for them. Read contexts must not acquire admission
     or do any work. Plan ownership also permits legacy logical-plan fallback.
     """
     from exact_hash_index import dataset_lock
-    with dataset_lock(checked_run(root) / 'plan'), record_lock(root, '.state.lock'):
+    # Plan ownership alone excludes the compaction seal and cleanup. Database
+    # queries retain their brief state lock; unrelated unit reads share plan.
+    with dataset_lock(checked_run(root) / 'plan', shared=True):
         yield
 
 
