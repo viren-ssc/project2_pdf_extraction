@@ -1,0 +1,110 @@
+[
+  {
+    "file": "1717-current-accounting.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/1717-current-accounting.json",
+    "sha256": "52422115170a3c594712db4c78fc5c5da7a4cfe02767b9ac4099d47e3012d67c",
+    "bytes": 801
+  },
+  {
+    "file": "1717-current-owner-check.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/1717-current-owner-check.json",
+    "sha256": "c458fa074fcfeeed2eb34a05d4767d3535fd51fe05498a2f8c7622fa1b28701d",
+    "bytes": 443
+  },
+  {
+    "file": "1717-reviewed-clearance.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/1717-reviewed-clearance.json",
+    "sha256": "17905c08e8fc4f75b1aa4ee7d3aaf265ac8c128a85ffd7cef07527387a3328e5",
+    "bytes": 10863
+  },
+  {
+    "file": "RESULT.md",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/RESULT.md",
+    "sha256": "805cd1a4787232cabca59b77e40b6627d0b0855226fefa33f2f2e885bd05f00d",
+    "bytes": 1226
+  },
+  {
+    "file": "accounting-gpsc5.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/accounting-gpsc5.json",
+    "sha256": "2d0902b4c96f73d9d9fd569a3c40a83d208ed31c1fe63667e655e8d7654d9680",
+    "bytes": 365
+  },
+  {
+    "file": "accounting-gpsc6.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/accounting-gpsc6.json",
+    "sha256": "f226b5f355ffc2730edbc3ea8097982d91bf7a14b9c40c4cd13afc2af911ec4c",
+    "bytes": 876
+  },
+  {
+    "file": "accounting-gpsc7.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/accounting-gpsc7.json",
+    "sha256": "cb8e79db771709509f6672623aa5f90ee6d14ce25be73adfbb0af357c5a0a989",
+    "bytes": 1112
+  },
+  {
+    "file": "local-controller.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/local-controller.json",
+    "sha256": "0d4ff431d1c24d2cf03700f2a65a5667242e52b9bf0d063c2479ca2a8669395c",
+    "bytes": 262
+  },
+  {
+    "file": "queue-gpsc5.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/queue-gpsc5.json",
+    "sha256": "ea1590f26bc43d59144433efd333b33fb71505749b8b2fd97eb6b887af710cfe",
+    "bytes": 223
+  },
+  {
+    "file": "queue-gpsc6.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/queue-gpsc6.json",
+    "sha256": "66c803b96f1d34fe9c07bf9197fa0fd3c26ab20fa0bd54206707f0179f77536b",
+    "bytes": 693
+  },
+  {
+    "file": "queue-gpsc7.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/queue-gpsc7.json",
+    "sha256": "a90d086da1fa2396103f52668646d2338dc09c7835f66fccb3f6c38714de393f",
+    "bytes": 1063
+  },
+  {
+    "file": "queue-gpsc8.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/queue-gpsc8.json",
+    "sha256": "c6e3065b3ea200f3d099c2bb027d4a89fa1deaad35255a04731e45c8f04b971d",
+    "bytes": 223
+  },
+  {
+    "file": "release-gates-before.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/release-gates-before.json",
+    "sha256": "d7297e89aecc9e92d8a1321d59ff305f40bb020875afaf3024c7ad64f270c64c",
+    "bytes": 707
+  },
+  {
+    "file": "release-gates-after.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/release-gates-after.json",
+    "sha256": "100e441abdd78a863a4a0f4b74b18022efbacece42498a5cca1998b8aab83978",
+    "bytes": 1040
+  },
+  {
+    "file": "result.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/result.json",
+    "sha256": "107328d2ea28cc1ae6a307484f4ce053fddc441a9bf77a1ab9b02a6dd262db40",
+    "bytes": 2303
+  },
+  {
+    "file": "supervisor-stopped.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/supervisor-stopped.json",
+    "sha256": "3c9a4bd0f9bcb96f1ef41ab10c7918705d1eaf851d26cc8f96bc45b7e9842775",
+    "bytes": 337
+  },
+  {
+    "file": "approved-exhausted-disposition.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/concurrent-10k-review-20261104/20261104T181022Z/approved-exhausted-disposition.json",
+    "sha256": "e4735e94c3a143c584fda447ab59fb755c6a462de7dffabcf8f8ffc5fe9101ef",
+    "bytes": 3213
+  },
+  {
+    "file": "1717-historical-natural-completion-review.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2-controlled-long-recovery-20261104/1717-natural-completion-review.json",
+    "sha256": "3667ee69798a3ee269956f506f9a8026420b0c59f28ae64b1abdf2883efd307d",
+    "bytes": 12677
+  }
+]

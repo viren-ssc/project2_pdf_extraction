@@ -1,0 +1,15 @@
+# Why the controller starved itself
+
+At 15:11:18 UTC on October 28, the workload was unfinished and nine lanes still showed productive progress. Six Chandra and two Granite services were ready. The learned Granite capacity nevertheless fell just below one lane. Flooring that estimate shut every producer off.
+
+The frozen demand estimates were 53.3103289 Chandra tasks/minute/admitting lane and 92.8203640 Granite tasks/minute/admitting lane. The service estimates were 19.1666667 and 54 tasks/minute/replica. At the configured .85 safety factor, the family capacities were 1.833603 and .989007 lanes. The minimum rounded to zero. Desired allocation followed it to zero, then the slow loop began draining allocations.
+
+Those estimates were not reliable measurements of the capacity relationship. A deep reconciliation refreshed the model observations roughly every 180 seconds, while the fast controller ticked roughly every five seconds. Queue differences from a new slow snapshot could therefore be divided by the much shorter fast-loop interval. Rolling one-minute final counts were also combined with a differently timed queue delta. Worse, inferred fleet arrivals were divided by the last ACTIVE admission count. That count describes permission to admit another PDF, not the workers responsible for delayed tasks. Paused and draining workers can still complete claimed PDFs and generate model tasks. Shrinking admission inflated apparent per-lane demand.
+
+When admission reached zero, demand learning stopped because its admission denominator vanished. Underfeeding emptied queues, so the saturated-service qualification stopped too. The old floating-point values had no expiry and remained controlling caps indefinitely. The nominal one-lane bootstrap was an upper bound on zero, not a recovery lower bound.
+
+Performance scale-down then made the failure harder to reverse. DRAINING lanes were excluded from admission forever for that generation, including when performance evidence improved. Productive evidence eventually aged out and the controller reported CPU_productivity_unproven. That was a downstream symptom, not the initiating failure.
+
+The correction uses durable direct created/final counters, explicit counter endpoints, and integrated CPU/READY exposure over the same interval. It rejects missing/reset/misaligned evidence, distinguishes idle service from measured low capacity, and expires old estimates. Safety and performance targets are explicit. A healthy unfinished system keeps at least one recovery producer even when an intentionally pessimistic estimate rounds to zero. Performance retirement can be cancelled while an allocation still has work; weak evidence cannot justify further irreversible release.
+
+Historical counter timestamps and lane-exposure integrals were not retained, so exact corrected historical demand/service rates cannot be recovered. The report does not invent them. It provides a replay with recorded numeric/queue inputs, an explicit conservative fallback for unqualified historical evidence, a separate forced-qualified .989007 backstop test, and reconstructable numerical window tests.

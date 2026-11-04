@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 PLAN_SCHEMA = "s1-work-unit-plan-1.0"
-TERMINAL_STATES = {"complete", "duplicate", "invalid_input", "extraction_failure", "validation_failure"}
+TERMINAL_STATES = {"complete", "duplicate", "invalid_input", "extraction_failure", "validation_failure", "execution_exhausted"}
 RETRYABLE_STATES = {"transient_failure", "resource_failure"}
 STATES = TERMINAL_STATES | RETRYABLE_STATES | {"pending", "running", "resource_paused"}
 DEFAULT_MAX_ATTEMPTS = 3

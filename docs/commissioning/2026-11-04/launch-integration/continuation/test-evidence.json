@@ -1,0 +1,306 @@
+{
+  "tests": 30,
+  "passed": 30,
+  "failures": [],
+  "errors": [],
+  "skips": 0,
+  "evidence": {
+    "abrupt_startup_death": {
+      "exit_code": 23,
+      "lease_reacquired": true,
+      "existing_publications": 4
+    },
+    "scaled_restart": {
+      "durable_desired_preserved": {
+        "chandra": 9,
+        "granite": 3
+      },
+      "retained_baseline": {
+        "chandra": 6,
+        "granite": 2
+      },
+      "no_scaling_changes": true
+    },
+    "readonly_compact": {
+      "default_and_sparse_exception_parity": true,
+      "database_bytes_unchanged": true,
+      "write_refused": true
+    },
+    "dead_worker_claim": {
+      "actual_child_process_died": true,
+      "reservation_reused": true,
+      "duplicate_claims": 0,
+      "initial_publications": 4,
+      "final_publications": 7
+    },
+    "gpu_start_entrypoint": {
+      "total_submissions": 8,
+      "second_start_submissions": 0,
+      "ready_while_pending": false
+    },
+    "allocation_budget": {
+      "cap": 3,
+      "no_reset": true,
+      "unreviewed_exhaustion_blocked": true
+    },
+    "monitor_export": {
+      "original_observer_started": false,
+      "authority_exported": true,
+      "publication_summary_published": 4,
+      "existing_auditor_exit": 0,
+      "existing_auditor": {
+        "passed": true,
+        "scope": "Current manifest-referenced files; canonical semantic acceptance remains separate",
+        "published": 4,
+        "strict_complete": 4,
+        "published_identities": {
+          "b0a6b5879335e82df50db036d589ca93332b90b426de61bbc2ae40a7307ace3a": {
+            "root": "/tmp/continuation-disposable-lni60p2q/P0",
+            "shard": "part-00000",
+            "committed_epoch": 1793804480
+          },
+          "63cee6a3572fe193b61b3c11524d8a0ae1b2319ed40fd33059e83ff98d9bb762": {
+            "root": "/tmp/continuation-disposable-lni60p2q/P0",
+            "shard": "part-00000",
+            "committed_epoch": 1793804480
+          },
+          "3bf4be03cc5bc82be9a5849728ba5b1bbcd5697e5f229dc18f8ada0ab20a96f6": {
+            "root": "/tmp/continuation-disposable-lni60p2q/P0",
+            "shard": "part-00000",
+            "committed_epoch": 1793804480
+          },
+          "c4cb60d800013aa22113069745f1d62b85b8db38025d21fb8299df9d476e74f6": {
+            "root": "/tmp/continuation-disposable-lni60p2q/P0",
+            "shard": "part-00000",
+            "committed_epoch": 1793804480
+          }
+        },
+        "shards": 1,
+        "tar_members": 1,
+        "unique_image_hashes": 1,
+        "repeated_image_hash_occurrences": 0,
+        "absent_manifests": [],
+        "issues": []
+      }
+    },
+    "stale_actor": {
+      "claim_rejected": true,
+      "commit_rejected": true,
+      "publication_rows_added": 0
+    },
+    "gpu_restore": {
+      "submissions": 8,
+      "chandra": 6,
+      "granite": 2,
+      "second_reconcile_submissions": 0,
+      "argv": [
+        [
+          "sbatch",
+          "--parsable",
+          "--clusters=gpsc7",
+          "--partition=gpu_a100",
+          "--account=ssc_dsai__gpu_a100",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=8",
+          "--mem=64G",
+          "--gres=gpu:1",
+          "--time=18:00:00",
+          "--requeue",
+          "--signal=B:TERM@120",
+          "--job-name=elastic-fixture-deployment-chandra-0-eb4d9b24",
+          "--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04",
+          "--output=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-0/slurm-%j.out",
+          "--error=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-0/slurm-%j.err",
+          "--export=ALL,PROJECT_ROOT=/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source,SERVICE_ROOT=/tmp/continuation-disposable-wpyu2i1x/services/chandra,MODEL_REPLICA=0,SERVICE_DEPLOYMENT_ID=fixture-deployment",
+          "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source/slurm/final/run_chandra_vllm.sh"
+        ],
+        [
+          "sbatch",
+          "--parsable",
+          "--clusters=gpsc7",
+          "--partition=gpu_a100",
+          "--account=ssc_dsai__gpu_a100",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=8",
+          "--mem=64G",
+          "--gres=gpu:1",
+          "--time=18:00:00",
+          "--requeue",
+          "--signal=B:TERM@120",
+          "--job-name=elastic-fixture-deployment-chandra-1-af2f23ca",
+          "--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04",
+          "--output=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-1/slurm-%j.out",
+          "--error=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-1/slurm-%j.err",
+          "--export=ALL,PROJECT_ROOT=/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source,SERVICE_ROOT=/tmp/continuation-disposable-wpyu2i1x/services/chandra,MODEL_REPLICA=1,SERVICE_DEPLOYMENT_ID=fixture-deployment",
+          "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source/slurm/final/run_chandra_vllm.sh"
+        ],
+        [
+          "sbatch",
+          "--parsable",
+          "--clusters=gpsc7",
+          "--partition=gpu_a100",
+          "--account=ssc_dsai__gpu_a100",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=8",
+          "--mem=64G",
+          "--gres=gpu:1",
+          "--time=18:00:00",
+          "--requeue",
+          "--signal=B:TERM@120",
+          "--job-name=elastic-fixture-deployment-chandra-2-9a31f485",
+          "--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04",
+          "--output=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-2/slurm-%j.out",
+          "--error=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-2/slurm-%j.err",
+          "--export=ALL,PROJECT_ROOT=/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source,SERVICE_ROOT=/tmp/continuation-disposable-wpyu2i1x/services/chandra,MODEL_REPLICA=2,SERVICE_DEPLOYMENT_ID=fixture-deployment",
+          "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source/slurm/final/run_chandra_vllm.sh"
+        ],
+        [
+          "sbatch",
+          "--parsable",
+          "--clusters=gpsc7",
+          "--partition=gpu_a100",
+          "--account=ssc_dsai__gpu_a100",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=8",
+          "--mem=64G",
+          "--gres=gpu:1",
+          "--time=18:00:00",
+          "--requeue",
+          "--signal=B:TERM@120",
+          "--job-name=elastic-fixture-deployment-chandra-3-e5c20e74",
+          "--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04",
+          "--output=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-3/slurm-%j.out",
+          "--error=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-3/slurm-%j.err",
+          "--export=ALL,PROJECT_ROOT=/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source,SERVICE_ROOT=/tmp/continuation-disposable-wpyu2i1x/services/chandra,MODEL_REPLICA=3,SERVICE_DEPLOYMENT_ID=fixture-deployment",
+          "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source/slurm/final/run_chandra_vllm.sh"
+        ],
+        [
+          "sbatch",
+          "--parsable",
+          "--clusters=gpsc7",
+          "--partition=gpu_a100",
+          "--account=ssc_dsai__gpu_a100",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=8",
+          "--mem=64G",
+          "--gres=gpu:1",
+          "--time=18:00:00",
+          "--requeue",
+          "--signal=B:TERM@120",
+          "--job-name=elastic-fixture-deployment-chandra-4-fd7139ec",
+          "--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04",
+          "--output=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-4/slurm-%j.out",
+          "--error=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-4/slurm-%j.err",
+          "--export=ALL,PROJECT_ROOT=/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source,SERVICE_ROOT=/tmp/continuation-disposable-wpyu2i1x/services/chandra,MODEL_REPLICA=4,SERVICE_DEPLOYMENT_ID=fixture-deployment",
+          "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source/slurm/final/run_chandra_vllm.sh"
+        ],
+        [
+          "sbatch",
+          "--parsable",
+          "--clusters=gpsc7",
+          "--partition=gpu_a100",
+          "--account=ssc_dsai__gpu_a100",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=8",
+          "--mem=64G",
+          "--gres=gpu:1",
+          "--time=18:00:00",
+          "--requeue",
+          "--signal=B:TERM@120",
+          "--job-name=elastic-fixture-deployment-chandra-5-27ed69ea",
+          "--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04",
+          "--output=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-5/slurm-%j.out",
+          "--error=/tmp/continuation-disposable-wpyu2i1x/services/chandra/replica-5/slurm-%j.err",
+          "--export=ALL,PROJECT_ROOT=/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source,SERVICE_ROOT=/tmp/continuation-disposable-wpyu2i1x/services/chandra,MODEL_REPLICA=5,SERVICE_DEPLOYMENT_ID=fixture-deployment",
+          "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source/slurm/final/run_chandra_vllm.sh"
+        ],
+        [
+          "sbatch",
+          "--parsable",
+          "--clusters=gpsc7",
+          "--partition=gpu_a100",
+          "--account=ssc_dsai__gpu_a100",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=8",
+          "--mem=64G",
+          "--gres=gpu:1",
+          "--time=18:00:00",
+          "--requeue",
+          "--signal=B:TERM@120",
+          "--job-name=elastic-fixture-deployment-granite-0-d033002e",
+          "--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04",
+          "--output=/tmp/continuation-disposable-wpyu2i1x/services/granite/replica-0/slurm-%j.out",
+          "--error=/tmp/continuation-disposable-wpyu2i1x/services/granite/replica-0/slurm-%j.err",
+          "--export=ALL,PROJECT_ROOT=/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source,SERVICE_ROOT=/tmp/continuation-disposable-wpyu2i1x/services/granite,MODEL_REPLICA=0,SERVICE_DEPLOYMENT_ID=fixture-deployment",
+          "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source/slurm/final/run_granite_vllm.sh"
+        ],
+        [
+          "sbatch",
+          "--parsable",
+          "--clusters=gpsc7",
+          "--partition=gpu_a100",
+          "--account=ssc_dsai__gpu_a100",
+          "--nodes=1",
+          "--ntasks=1",
+          "--cpus-per-task=8",
+          "--mem=64G",
+          "--gres=gpu:1",
+          "--time=18:00:00",
+          "--requeue",
+          "--signal=B:TERM@120",
+          "--job-name=elastic-fixture-deployment-granite-1-87a3443e",
+          "--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04",
+          "--output=/tmp/continuation-disposable-wpyu2i1x/services/granite/replica-1/slurm-%j.out",
+          "--error=/tmp/continuation-disposable-wpyu2i1x/services/granite/replica-1/slurm-%j.err",
+          "--export=ALL,PROJECT_ROOT=/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source,SERVICE_ROOT=/tmp/continuation-disposable-wpyu2i1x/services/granite,MODEL_REPLICA=1,SERVICE_DEPLOYMENT_ID=fixture-deployment",
+          "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source/slurm/final/run_granite_vllm.sh"
+        ]
+      ]
+    },
+    "original_10000_fixture": {
+      "documents": 10000,
+      "real_prior_publications": 4,
+      "starts": 3,
+      "prior_files_unchanged": 16,
+      "provenance_files_retained": true,
+      "source_archives_read": 0
+    },
+    "real_controller_three_starts": {
+      "published": 4,
+      "immutable_files": 4,
+      "duplicate_publications": 0,
+      "history_unchanged": true,
+      "old_markers_retained": true
+    },
+    "gpu_discovery": {
+      "distinct_chandra": 6,
+      "distinct_granite": 2,
+      "concurrency_slots": 8,
+      "ninth_waited": true,
+      "stale_scheduler_rejected": true,
+      "wrong_revision_rejected": true,
+      "http_unavailable_rejected": true
+    },
+    "signal_stop": {
+      "real_controller_stopped": true,
+      "observed_at": 0,
+      "old_publications": 4
+    },
+    "interrupted_real_processing": {
+      "initial_publications": 4,
+      "final_publications": 7,
+      "exhausted_failures_preserved": 3,
+      "repeated_restarts": 2,
+      "active_claims": 0,
+      "real_parquet_tar": true
+    }
+  },
+  "fixture_scope": "Disposable state; real accepted lifecycle/claims/commits/publication. Expensive extraction, HTTP and scheduler boundaries simulated."
+}

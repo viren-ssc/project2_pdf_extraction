@@ -452,6 +452,12 @@ def compact_unit(root, unit_id, checkpoint=lambda stage: None):
             checkpoint('before_transaction')
             store.mark_terminal(unit_id)
             _stage(unit, summary, documents, states, checkpoint)
+            # Preserve compact controller telemetry before journal cleanup.
+            from capacity_observations import record as record_capacity
+            record_capacity(root, unit_id, {kind: dict(
+                tasks=list(read_jsonl(unit.folder / 'models' / f'{kind}.tasks.jsonl')),
+                results=list(read_jsonl(unit.folder / 'models' / f'{kind}.results.jsonl')))
+                for kind in ('chandra', 'granite')})
             with dataset_lock(root / 'dataset'), dataset_lock(root / 'plan'), Admission(root).locked() as admission:
                 _eligibility_guards(unit, admission)
                 if (control_fingerprint(unit) != fingerprint or

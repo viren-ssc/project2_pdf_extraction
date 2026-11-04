@@ -107,8 +107,15 @@ def run_inspection(
     pages: list[dict[str, Any]] = []
     all_widgets: list[dict[str, Any]] = []
     start_time = time.perf_counter()
+    from worker_progress import update as progress_update
+    progress_update('inspecting')
     with pymupdf.open(pdf_path) as document:
+        if len(document)==0:
+            from failure_policy import UnsupportedPdfInput
+            raise UnsupportedPdfInput('PDF source contains zero pages; unsupported document')
+        progress_update(total_pages=len(document))
         for page_index, page in enumerate(document):
+            progress_update(page=page_index)
             page_number = page_index + 1
             native_text = page.get_text("text")
             native_characters = compact_character_count(native_text)
@@ -173,6 +180,7 @@ def run_inspection(
                 }
             )
 
+    progress_update(page=len(pages))
     prepared_text.flush()
     inspection_runtime = time.perf_counter() - start_time
 

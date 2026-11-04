@@ -1,0 +1,16 @@
+{
+  "status": "PASS",
+  "tests": 30,
+  "passed": 30,
+  "failures": 0,
+  "errors": 0,
+  "skips": 0,
+  "command": "/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python -B test_continuation.py",
+  "implementation_sha256": {
+    "continuation.py": "9e20a5ede6d92b22c2241073ea49c575d668752c2eb47b476287e41cd6d9c146",
+    "test_continuation.py": "5a315e23cd48b2b32fec33df4afff7c7a7d6010bf27543d8a053293be3a4c9a7",
+    "supervisor.py": "5f163d36ced0482d8588af33479465c42e6ec6f794f36ed6c7d89acaba01c49f"
+  },
+  "evidence": "test-evidence.json",
+  "scope": "Disposable real controller/claims/fences/Parquet/TAR/publication; scheduler, HTTP and expensive OCR boundaries simulated. No real commissioning or allocation."
+}

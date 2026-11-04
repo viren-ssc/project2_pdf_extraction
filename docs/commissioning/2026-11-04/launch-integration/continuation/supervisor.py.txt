@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""Entry point for the accepted run_commissioning_supervisor.sh wrapper.
+Never invokes the obsolete stopped supervisor. Gate checks remain in run().
+"""
+from pathlib import Path
+from continuation import run,read
+if __name__=='__main__':
+ run(read(Path(__file__).resolve().parent/'operator-config.json'),execute=True)

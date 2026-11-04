@@ -23,6 +23,9 @@ import sys
 import threading
 import time
 import traceback
+import uuid
+from worker_progress import update as progress_update, file_size
+from execution_safety import PipelineContractError
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
@@ -87,6 +90,7 @@ def _materialize_and_inspect(unit: WorkUnit, document: dict[str, Any], protected
     with (folder / "source.pdf").open("rb") as source_file:
         os.fsync(source_file.fileno())
     fsync_directory(folder)
+    progress_update("inspecting")
     run_inspection(folder / "source.pdf", folder, unit.scratch)
 
 
@@ -103,34 +107,34 @@ def preparation_manifest(folder: Path, document_id: str) -> dict[str, Any]:
     details = json.loads(paths[1].read_text())
     widgets = json.loads(paths[2].read_text())
     if not isinstance(details, dict):
-        raise ValueError('inspection must be an object')
+        raise PipelineContractError('inspection must be an object')
     count = details.get('page_count')
     pages = details.get('pages')
     if type(count) is not int or count < 1 or not isinstance(pages, list) or len(pages) != count:
-        raise ValueError('invalid inspection page schema')
+        raise PipelineContractError('invalid inspection page schema')
     if type(details.get('document_is_scanned_candidate')) is not bool:
-        raise ValueError('invalid scanned flag')
+        raise PipelineContractError('invalid scanned flag')
     if not isinstance(widgets, list) or any(not isinstance(w, dict) for w in widgets):
-        raise ValueError('native widgets must be a list of objects')
+        raise PipelineContractError('native widgets must be a list of objects')
     for widget in widgets:
         if type(widget.get('page_number')) is not int or not 1 <= widget['page_number'] <= count:
-            raise ValueError('invalid widget page number')
+            raise PipelineContractError('invalid widget page number')
         if not isinstance(widget.get('bbox'), list) or len(widget['bbox']) != 4 or any(type(v) not in (int,float) for v in widget['bbox']):
-            raise ValueError('invalid widget bounding box')
+            raise PipelineContractError('invalid widget bounding box')
     if details.get('widgets') != widgets or details.get('total_widgets') != len(widgets):
-        raise ValueError('inspection/widgets mismatch')
+        raise PipelineContractError('inspection/widgets mismatch')
     for number, page in enumerate(pages, 1):
         if not isinstance(page, dict) or type(page.get('page_number')) is not int or page['page_number'] != number:
-            raise ValueError('invalid inspection page identity')
+            raise PipelineContractError('invalid inspection page identity')
         expected = folder/'pages/native-text'/f'page_{number:03d}.txt'
         if not isinstance(page.get('native_text_file'), str) or Path(page['native_text_file']).resolve() != expected.resolve():
-            raise ValueError('invalid native text reference')
+            raise PipelineContractError('invalid native text reference')
         expected.read_text(encoding='utf-8')
         paths.append(expected)
     hashes = {}
     for path in paths:
         if path.is_symlink() or not path.resolve().is_relative_to(folder.resolve()):
-            raise ValueError('preparation path escapes document')
+            raise PipelineContractError('preparation path escapes document')
         digest = hashlib.sha256()
         with path.open('rb') as stream:
             for block in iter(lambda: stream.read(1024*1024), b''):
@@ -154,6 +158,8 @@ def reusable_preparation(entry: dict[str, Any] | None, folder: Path, doc: str) -
     return authority == manifest if 'preparation' in entry else True
 
 def _classify_cpu_error(error: BaseException, stage: str) -> str:
+    if isinstance(error, PipelineContractError):
+        return "resource_failure"
     if isinstance(error, MemoryError):
         return "resource_failure"
     if stage == "materialize":
@@ -169,63 +175,101 @@ DOCLING_SECONDS_PER_PAGE = 60
 
 
 def _extract_jobs(next_job, workers: int, *, unit_jobs=True) -> None:
-    """Independent CPU slots, including per-PDF result persistence and release."""
-    if workers < 1:
-        raise ValueError('workers must be positive')
+    """Independent slots; risky initialization/conversion has a disposable boundary."""
+    from execution_safety import (HeavyGate, ExecutionDeferred, execution_plan, cost_class,
+                                  run_isolated, enable_subreaper)
+    from worker_progress import close as progress_close, dispatched_stage
+    if workers < 1:raise ValueError('workers must be positive')
+    enable_subreaper();gate=HeavyGate()
 
     def drive():
-        process = None
-        try:
-            while True:
-                job = next_job()
-                if job is None:
-                    break
-                unit, document_id, prepare, on_result, release = job
-                try:
-                    with ExitStack() as ownership:
-                        if prepare is not None and not prepare(document_id, ownership):
+        previous_pid=None
+        while True:
+            job=next_job()
+            if job is None:
+                from resource_admission import _local
+                process=getattr(_local,'legacy_extractor',None)
+                if process is not None:
+                    from execution_safety import terminate_forest
+                    from worker_progress import process_sample
+                    try:
+                        process.stdin.close();process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        live=process_sample(process.pid);terminate_forest([(process.pid,live['process_start'])]);process.wait(timeout=3)
+                    finally:
+                        if process.stdout:process.stdout.close()
+                        _local.legacy_extractor=None
+                return
+            unit,document_id,prepare,on_result,release=job
+            try:
+                with ExitStack() as ownership:
+                    if prepare is not None and not prepare(document_id,ownership):continue
+                    from resource_admission import _local
+                    from lane_telemetry import observe
+                    claim_token=getattr(_local,'claims',{}).get(document_id)
+                    folder=unit.scratch/document_id
+                    try:
+                        if not unit_jobs and claim_token is None:
+                            # Preserve the historical claimless helper protocol;
+                            # every production dispatch has a claim token.
+                            from execution_safety import legacy_result,allocation_deadline,terminate_forest
+                            process=getattr(_local,'legacy_extractor',None)
+                            if process is None or process.poll() is not None:
+                                process=subprocess.Popen([DOCLING_PYTHON,str(Path(__file__).resolve()),'extract-worker','--scratch',str(unit.scratch)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,start_new_session=True)
+                                _local.legacy_extractor=process
+                            on_result(legacy_result(process,document_id,max(.01,allocation_deadline()[0]-time.time())))
                             continue
-                        if process is None or process.poll() is not None:
-                            if process is not None:
-                                if process.stdin:
-                                    process.stdin.close()
-                                if process.stdout:
-                                    process.stdout.close()
-                                process.wait()
-                            process = subprocess.Popen(
-                                [DOCLING_PYTHON, str(Path(__file__).resolve()), 'extract-worker', '--scratch', str(unit.scratch)],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                                env={**os.environ, 'PYTHONDONTWRITEBYTECODE':'1'})
-                        assert process.stdin and process.stdout
-                        from resource_admission import _local
-                        claim_token=getattr(_local,'claims',{}).get(document_id)
-                        payload = (json.dumps(dict(doc=document_id,scratch=str(unit.scratch),claim_token=claim_token))
-                                   if unit_jobs or claim_token else document_id)
-                        process.stdin.write(payload+'\n')
-                        process.stdin.flush()
-                        result = None
-                        for line in process.stdout:
-                            if line.startswith(RESULT_PREFIX):
-                                result = json.loads(line[len(RESULT_PREFIX):]); break
-                        if result is None:
-                            code = process.wait()
-                            result = {'doc':document_id,'ok':False,'state':'resource_failure',
-                                      'error':f'extraction worker exited with {code}'}
+                        details=json.loads((folder/'pymupdf_inspection.json').read_text())
+                        prior=unit.states().get(document_id,{})
+                        plan=execution_plan(details,prior)
+                        kind=cost_class(details,file_size(folder/'source.pdf'))
+                        # Gate waiting owns only this document's claim, never a
+                        # shared root/artifact/dataset lock.
+                        def waiting(**fields):progress_update('waiting_for_heavy_capacity',**fields)
+                        with gate.enter(kind,plan['deadline_epoch']-plan['required_seconds'],waiting) as entry:
+                            # Recheck remaining allocation after queueing.
+                            plan=execution_plan(details,prior)
+                            progress_close();generation=uuid.uuid4().hex
+                            process=subprocess.Popen(
+                                [DOCLING_PYTHON,str(Path(__file__).resolve()),'extract-worker','--scratch',str(unit.scratch)],
+                                stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,start_new_session=True,
+                                env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1','OCR_DOCUMENT_GENERATION':generation})
+                            gate.bind(entry['ticket'],process.pid)
+                            observe('assignment',document_id,worker_pid=process.pid,worker_generation=generation)
+                            payload=json.dumps(dict(doc=document_id,scratch=str(unit.scratch),claim_token=claim_token,
+                                worker_generation=generation,effective_timeout=plan['effective_timeout'],
+                                deadline_epoch=min(plan['deadline_epoch'],time.time()+plan['effective_timeout'])))
+                            result=run_isolated(process,document_id,payload,plan['effective_timeout'],generation,on_cleanup_failure=gate.abort)
+                            result['isolation']['replaces_pid']=previous_pid
+                            previous_pid=process.pid
+                            result['execution']=dict(plan,heavy_class=kind,heavy_wait_seconds=entry['wait_seconds'],
+                                heavy_estimated_cost=entry['estimated_cost'],heavy_peak_active=gate.peak_active)
+                            try:
+                                local=os.environ.get('OCR_LOCAL_TELEMETRY')
+                                row=json.loads((Path(local)/('worker-'+claim_token+'.json')).read_text()) if local and claim_token else {}
+                                gate.observe_peak(kind,row.get('worker_peak_pss'))
+                            except (OSError,ValueError,TypeError):pass
+                        # Heavy resources are released before durable result I/O;
+                        # an unrelated slow result cannot strand healthy slots.
+                        dispatched_stage(claim_token,'model_task_creation' if result.get('ok') else 'result_persistence',process.pid,generation)
                         on_result(result)
-                finally:
-                    release()
-        finally:
-            if process is not None:
-                if process.stdin and not process.stdin.closed:
-                    process.stdin.close()
-                if process.stdout:
-                    process.stdout.close()
-                process.wait()
+                        dispatched_stage(claim_token,'finalizing',process.pid,generation)
+                    except PipelineContractError as error:
+                        on_result(dict(doc=document_id,ok=False,state='resource_failure',failure_category='PIPELINE_BUG',error=str(error),trace=traceback.format_exc()[-8000:]))
+                    except ExecutionDeferred as error:
+                        count=int(unit.states().get(document_id,{}).get('defer_count',0))+1
+                        detail=dict(error.detail);detail['defer_count']=max(count,detail.get('defer_count',0))
+                        detail['deferred_job']=os.environ.get('SLURM_JOB_ID','local')
+                        unit.record(document_id,'execution_exhausted' if detail.get('execution_route')=='exhausted' else 'running',
+                            stage='deferred_execution',**detail)
+                        if detail.get('execution_route')=='long':
+                            from long_execution import record_route
+                            record_route(unit,document_id,detail)
+            finally:release()
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = [executor.submit(drive) for _ in range(workers)]
-        for future in futures:
-            future.result()
+        futures=[executor.submit(drive) for _ in range(workers)]
+        for future in futures:future.result()
 
 
 def _extract(unit: WorkUnit, document_ids: list[str], workers: int,
@@ -250,6 +294,7 @@ def extract_worker(scratch: Path) -> None:
     from forms import run_form_processing
 
     converters: dict[tuple[bool, int], Any] = {}
+    documents_processed = 0
     for line in sys.stdin:
         value = line.strip()
         if not value:
@@ -261,6 +306,8 @@ def extract_worker(scratch: Path) -> None:
         _local.claims = {document_id:job['claim_token']} if job.get('claim_token') else {}
         folder = Path(job['scratch']) / document_id
         started = time.perf_counter()
+        from worker_progress import start as progress_start, close as progress_close
+        progress_start(document_id, job.get('claim_token'), job.get('worker_generation'), sample=True)
         try:
             inspection = folder / "pymupdf_inspection.json"
             details = read_json(inspection)
@@ -270,23 +317,41 @@ def extract_worker(scratch: Path) -> None:
             budget = DOCLING_MIN_TIMEOUT
             while budget < DOCLING_SECONDS_PER_PAGE * int(details.get("page_count") or 0):
                 budget *= 2
+            progress_update('docling_initializing',total_pages=details.get('page_count'),
+                            scanned=scanned,source_bytes=file_size(folder/'source.pdf'),
+                            docling_timeout_seconds=budget)
+            if job.get('effective_timeout') is not None:
+                remaining=job['deadline_epoch']-time.time()
+                if remaining<=0:raise TimeoutError('document allocation deadline exhausted')
+                budget=min(budget,max(1,int(job['effective_timeout'])),max(1,int(remaining)))
+            if os.environ.get('OCR_EXECUTION_CLASS')=='long':
+                from long_execution import record_execution_start
+                scratch_path=Path(job['scratch'])
+                record_execution_start(scratch_path.parent.parent,scratch_path.name,document_id,
+                                       job.get('worker_generation') or str(os.getpid()))
             if (scanned, budget) not in converters:
                 converters[(scanned, budget)] = create_docling_converter(["eng", "fra"], scanned, budget)
+            progress_update(converter_cache_entries=len(converters),
+                converter_cache_keys=[list(k) for k in sorted(converters)])
             run_docling_extraction(
                 pdf_path=folder / "source.pdf", output_folder=folder, inspection_path=inspection,
                 languages=["eng", "fra"], chandra_routing_mode="enabled", force_chandra_pages=set(),
                 converter=converters[(scanned, budget)],
             )
+            progress_update('form_extraction')
             run_form_processing(output_folder=folder)
             result = {"doc": document_id, "ok": True}
         except ResourcePaused as error:
             result = {"doc": document_id, "ok": False, "state": "resource_paused", "detail": error.detail}
         except MemoryError as error:
-            result = {"doc": document_id, "ok": False, "state": "resource_failure", "error": repr(error)}
+            result = {"doc": document_id, "ok": False, "state": "resource_failure", "failure_category":"RESOURCE_CONTENT_LIMIT", "execution_route":"long", "error": repr(error)}
         except Exception as error:
-            result = {"doc": document_id, "ok": False, "state": "extraction_failure",
-                      "error": f"{type(error).__name__}: {error}", "trace": traceback.format_exc()[-2000:]}
+            from failure_policy import classify_failure
+            result = dict(doc=document_id,ok=False,**classify_failure(error,'extraction'),trace=traceback.format_exc()[-8000:])
         result["seconds"] = round(time.perf_counter() - started, 3)
+        documents_processed += 1
+        progress_update('extraction_finished',worker_documents_processed=documents_processed,outcome=result.get('state','ok'))
+        progress_close()
         print(RESULT_PREFIX + json.dumps(result), flush=True)
 
 
@@ -304,6 +369,9 @@ def append_model_tasks(unit: WorkUnit, document_ids: list[str]) -> dict[str, int
                 if key not in known:
                     new.append({"key": key, "doc": document_id, "task": task, "created_epoch": time.time()})
         append_jsonl(batch, new)
+        if new:
+            from capacity_observations import record as record_capacity
+            record_capacity(unit.root,unit.unit_id,{kind:dict(tasks=new,results=[])})
         counts[kind] = len(new)
     return counts
 
@@ -326,6 +394,14 @@ def _cpu_stage(unit: WorkUnit, protected: list[Path], capacity_wait: float = 0):
     # One bounded wait budget for the whole invocation, not per pending PDF.
     wait_deadline = [None]
     started_event = [False]
+
+    def pipeline_fault(doc,failure):
+        detail=dict(state='resource_paused',reason='pipeline_integrity_fault',document=doc,unit=unit.unit_id,error=failure.get('error'))
+        with controller.locked() as ledger:
+            ledger['pipeline_fault']=dict(detail,category='PIPELINE_BUG',timestamp=time.time())
+            from resource_admission import _atomic
+            _atomic(controller.path,ledger)
+        with summary_lock:paused_detail.append(detail)
 
     def prepare(doc, ownership):
         dispatch_blocked.discard(doc)
@@ -365,14 +441,16 @@ def _cpu_stage(unit: WorkUnit, protected: list[Path], capacity_wait: float = 0):
         if document_stage(current) == 'extracted' or current and current['state']=='complete':
             return False
         folder = unit.scratch/doc
+        execution_history={key:current[key] for key in ('execution_route','defer_count','required_seconds','deferred_job','observed_stage_seconds','isolation','long_attempts') if current and key in current}
         try:
             if not reusable_preparation(current, folder, doc):
+                progress_update('materializing')
                 controller.transition(unit,doc,'materializing')
-                unit.record(doc,'running',stage='preparing',preparation_version=1)
+                unit.record(doc,'running',stage='preparing',preparation_version=1,**execution_history)
                 _materialize_and_inspect(unit,document,protected)
                 manifest = preparation_manifest(folder, doc)
                 # Existing fsync-backed journal is the sole completion authority.
-                unit.record(doc,'running',stage='inspected',preparation=manifest)
+                unit.record(doc,'running',stage='inspected',preparation=manifest,**execution_history)
             controller.transition(unit,doc,'cpu_processing')
             return True
         except ResourcePaused as error:
@@ -381,8 +459,10 @@ def _cpu_stage(unit: WorkUnit, protected: list[Path], capacity_wait: float = 0):
                 counts['paused'] += 1; paused_detail.append(error.detail)
             return False
         except Exception as error:
-            state = _classify_cpu_error(error,'materialize' if not (folder/'source.pdf').exists() else 'inspect')
-            unit.record(doc,state,stage='inspect',error=f'{type(error).__name__}: {error}')
+            from failure_policy import classify_failure
+            failure=classify_failure(error,'inspection')
+            unit.record(doc,failure['state'],stage='inspect',error=failure['error'],failure_category=failure['failure_category'],trace=traceback.format_exc()[-8000:],failure_causes=failure.get('cause_chain'))
+            if failure['failure_category']=='PIPELINE_BUG':pipeline_fault(doc,failure)
             with summary_lock: counts['failed'] += 1
             return False
 
@@ -396,13 +476,27 @@ def _cpu_stage(unit: WorkUnit, protected: list[Path], capacity_wait: float = 0):
                 counts['paused'] += 1; paused_detail.append(result['detail'])
             return
         if not result['ok']:
-            unit.record(doc,result['state'],stage='extract',error=result.get('error'),seconds=result.get('seconds'))
+            previous=unit.states().get(doc,{})
+            route=result.get('execution_route') or ('long' if os.environ.get('OCR_EXECUTION_CLASS')=='long' else previous.get('execution_route'))
+            result['execution_route']=route
+            unit.record(doc,result['state'],stage='extract',error=result.get('error'),seconds=result.get('seconds'),
+                        failure_category=result.get('failure_category'),failure_causes=result.get('cause_chain'),trace=result.get('trace'),execution_route=result.get('execution_route'),
+                        isolation=result.get('isolation'),execution=result.get('execution'),
+                        retry_exhausted=previous.get('failures',0)+1>=DEFAULT_MAX_ATTEMPTS,required_seconds=previous.get('required_seconds'),defer_count=previous.get('defer_count',0))
+            if route=='long' and previous.get('failures',0)+1<DEFAULT_MAX_ATTEMPTS:
+                from long_execution import record_route
+                record_route(unit,doc,dict(execution_route='long',required_seconds=previous.get('required_seconds')))
+            if result.get('failure_category')=='PIPELINE_BUG':pipeline_fault(doc,result)
             with summary_lock: counts['failed'] += 1
             return
+        progress_update('model_task_creation')
+        if unit.states().get(doc,{}).get('execution_route')=='long':
+            from long_execution import remove_route
+            remove_route(unit,doc)
         added_tasks = append_model_tasks(unit,[doc])
         with summary_lock:
             for kind,added in added_tasks.items(): task_counts[kind] += added
-        unit.record(doc,'running',stage='extracted',seconds=result.get('seconds'))
+        unit.record(doc,'running',stage='extracted',seconds=result.get('seconds'),execution=result.get('execution'),isolation=result.get('isolation'))
         controller.transition(unit,doc,'waiting_models' if any(added_tasks.values()) else 'ready_to_commit')
         with summary_lock: counts['extracted'] += 1
 
@@ -532,6 +626,15 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
     results_path = unit.folder / "models" / f"{kind}.results.jsonl"
     lock = threading.Lock()
     lost = threading.Event()
+    telemetry_last=[0.];telemetry_tasks={};telemetry_results={}
+    telemetry_lock=threading.Lock()
+    def flush_telemetry(force=False):
+        with telemetry_lock:
+            if not telemetry_tasks or not (force or time.time()-telemetry_last[0]>=15 or len(telemetry_tasks)>=64):return
+            batch=dict(tasks=list(telemetry_tasks.values()),results=list(telemetry_results.values()))
+            telemetry_tasks.clear();telemetry_results.clear();telemetry_last[0]=time.time()
+        from capacity_observations import record as record_capacity
+        record_capacity(unit.root,unit.unit_id,{kind:batch})
     counts = {"processed": 0, "failed": 0, "transient": 0}
 
     def process(item: dict[str, Any]) -> None:
@@ -610,6 +713,11 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
             counts["processed"] += 1
             counts["failed"] += outcome.get("status") not in ("success", "infrastructure_retry")
             counts["transient"] += not final
+        # Advisory batching must not reacquire another task's durable-write
+        # lock: a blocked result must not delay a peer's claim transition.
+        with telemetry_lock:
+            telemetry_tasks[item['key']]=item;telemetry_results[item['key']]=entry
+        flush_telemetry()
         if final and isinstance(endpoint, Endpoint) and progress_path.exists():
             with mutation(progress_path):
                 progress_path.unlink(missing_ok=True)
@@ -648,6 +756,7 @@ def _model_stage(unit: WorkUnit, kind: str, endpoint: str, model_id: str,
                     process(item)
                     current[item['key']] = done[item['key']]
 
+                flush_telemetry(force=True)
                 all_final = all(
                     _model_results(unit,k).get(task['key'],{}).get('final') is True
                     for k in MODEL_KINDS for task in read_jsonl(unit.folder/'models'/f'{k}.tasks.jsonl')

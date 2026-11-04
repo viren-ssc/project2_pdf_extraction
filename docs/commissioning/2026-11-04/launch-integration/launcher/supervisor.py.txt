@@ -1,0 +1,11 @@
+"""Accepted shell wrapper target; probe cannot start controller or provision GPUs."""
+import json,os,sys
+from pathlib import Path
+from launch import controller,c,BASE,time
+if __name__=='__main__':
+ if os.environ.get('TENK_TRANSPORT_PROBE')=='1':
+  print(json.dumps(dict(probe=True,project_root=os.environ.get('PROJECT_ROOT'),run_directory=os.environ.get('SUPERVISOR_RUN_DIRECTORY'),python=sys.executable,omp=os.environ.get('OMP_NUM_THREADS'),cwd=str(Path.cwd()))))
+ else:
+  try:controller()
+  except Exception as exc:
+   c.atomic(BASE/'runtime-fault.json',dict(error=repr(exc),at=time.time()));raise

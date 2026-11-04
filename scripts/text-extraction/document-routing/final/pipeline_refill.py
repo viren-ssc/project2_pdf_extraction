@@ -124,20 +124,22 @@ def emit(**row):
 
 def invoke(command, deadline, stop):
     """Bound a process group, including CPU extractors, by allocation wall time."""
-    child=subprocess.Popen(command,start_new_session=True)
+    environment=dict(os.environ)
+    if 'cpu' in command:environment['OCR_CPU_DEADLINE_EPOCH']=str(time.time()+max(0,deadline-time.monotonic()))
+    child=subprocess.Popen(command,start_new_session=True,env=environment)
     try:
         while child.poll() is None:
             if stop.is_set() or time.monotonic()>=deadline:
                 os.killpg(child.pid,signal.SIGTERM)
-                try:child.wait(timeout=5)
+                try:child.wait(timeout=10)
                 except subprocess.TimeoutExpired:
-                    os.killpg(child.pid,signal.SIGKILL);child.wait(timeout=5)
+                    os.killpg(child.pid,signal.SIGKILL);child.wait(timeout=10)
                 return 124
             stop.wait(min(.25,max(0,deadline-time.monotonic())))
         return child.returncode
     finally:
         if child.poll() is None:
-            os.killpg(child.pid,signal.SIGKILL);child.wait(timeout=5)
+            os.killpg(child.pid,signal.SIGKILL);child.wait(timeout=10)
 
 
 def progress(view):

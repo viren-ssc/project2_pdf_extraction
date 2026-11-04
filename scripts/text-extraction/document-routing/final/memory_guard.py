@@ -320,6 +320,10 @@ def admission_status(state, now=None):
 def actor_watchdog(path, token, config, stop_event):
     """Fail closed after supervisor loss; kill only our own dedicated CPU session."""
     missing = None
+    def stop_documents():
+        from execution_safety import registered_roots, terminate_forest
+        roots=registered_roots(path,token,os.getpid())
+        if roots:terminate_forest(roots)
     while not stop_event.wait(config.interval):
         now = time.time()
         try:
@@ -339,6 +343,7 @@ def actor_watchdog(path, token, config, stop_event):
                 # I/O failure must not kill the monitor-loss watchdog.
                 pass
         if healthy and observation['state'] == HARD:
+            stop_documents()
             if os.getpid() == os.getpgrp() == os.getsid(0):
                 os.killpg(os.getpid(), signal.SIGKILL)
             return
@@ -346,6 +351,7 @@ def actor_watchdog(path, token, config, stop_event):
             if missing is None:
                 missing = now
             if now-missing >= config.unavailable_grace:
+                stop_documents()
                 if os.getpid() == os.getpgrp() == os.getsid(0):
                     # SIGKILL includes the actor: no result handlers can invent failures.
                     os.killpg(os.getpid(), signal.SIGKILL)
@@ -429,6 +435,9 @@ def supervised_cpu(root, argv=None, config=Config()):
                 if status == HARD and stop_requested is None:
                     stop_requested = now
                     atomic(str(path)+'.stop', dict(timestamp=now, observation=observation))
+                    from execution_safety import registered_roots,terminate_forest
+                    roots=registered_roots(path,token,child.pid)
+                    if roots:terminate_forest(roots,grace=0,verify=2)
                     try:
                         os.killpg(child.pid, signal.SIGTERM)
                     except ProcessLookupError:
@@ -464,8 +473,11 @@ def supervised_cpu(root, argv=None, config=Config()):
     finally:
         for sig, handler in old_handlers.items():
             signal.signal(sig, handler)
+        from execution_safety import registered_roots,terminate_forest
+        roots=registered_roots(path,token,child.pid)
+        if roots:terminate_forest(roots,grace=0,verify=3)
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        child.wait()
+        child.wait(timeout=5)

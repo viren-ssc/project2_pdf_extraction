@@ -1,0 +1,5 @@
+{
+  "passed": false,
+  "authority": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/release-gates.json",
+  "note": "Wrapper presence contract only. Live continuation.gate and recovery quiescence remain mandatory. This file grants no release clearance."
+}

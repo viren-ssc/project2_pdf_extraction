@@ -1,0 +1,18 @@
+{
+  "status": "PASS",
+  "release_candidate": "r31-estale-final-931411607d70aa7e",
+  "inventory_sha256": "931411607d70aa7e4acaa2a67ad1efc97be2c2ee503bb06590d3d019e2020d61",
+  "files_verified": 114,
+  "original_accepted_source_unchanged": true,
+  "isolated_source_matches": true,
+  "production_source_changes_required": false,
+  "acceptance_task_modified": false,
+  "full_acceptance": {
+    "tests": 1019,
+    "passed": 1019,
+    "failures": 0,
+    "errors": 0,
+    "skips": 0
+  },
+  "integration": "External adapter wraps the actual deployment lease; accepted claims, fencing, retries, controller and publication code retained. No OCR source edits."
+}

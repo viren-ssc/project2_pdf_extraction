@@ -5,6 +5,7 @@ until scheduler identity is recovered. Only confirmed terminal CPU jobs can be
 replaced. Active PDFs finish through their existing claims and output journals.
 """
 from __future__ import annotations
+from worker_progress import productive as lane_productive
 import argparse
 import copy
 import dataclasses
@@ -71,6 +72,7 @@ class Slurm:
         self.last_jobs=0;self.cached_jobs=None;self.job_keys=None
         self.reconciliation=None;self.reconcile_thread=None;self.last_reconciliation=0
         self.reconcile_error=None
+        self.fast_capacity=None;self.fast_capacity_at=None;self.long_candidates=[]
 
     def resources_snapshot(self,now):
         if self.resources is not None and now-self.last_resources<300:return self.resources
@@ -82,18 +84,19 @@ class Slurm:
         return result
 
     def jobs(self,s):
-        now=time.time();keys=sorted((n,l.get('job_id'),l['generation']) for n,l in s['lanes'].items())
+        lanes={**s['lanes'],**s.get('long_jobs',{})}
+        now=time.time();keys=sorted((n,l.get('job_id'),l['generation']) for n,l in lanes.items())
         if self.cached_jobs is not None and keys==self.job_keys and now-self.last_jobs<30:
             result=json.loads(json.dumps(self.cached_jobs))
             for name,row in result.items():
-                lane=s['lanes'][name];heartbeat=lane_heartbeat(self.directory/'lanes'/f'{name}.json')
+                lane=lanes[name];heartbeat=lane_heartbeat(self.directory/'lanes'/f'{name}.json')
                 if heartbeat.get('generation')==lane['generation'] and heartbeat.get('job_id')==lane.get('job_id'):
                     row.update(memory=heartbeat.get('memory',{}),inflight=heartbeat.get('inflight',0),progress=heartbeat.get('progress',{}),heartbeat_identity_valid=True,node=heartbeat.get('node'))
                 else:row.update(memory={},heartbeat_identity_valid=False)
             return result
         result={}
         for cluster in CLUSTERS:
-            owned={l['job_id']:(n,l) for n,l in s['lanes'].items() if l.get('job_id') and l.get('cluster')==cluster}
+            owned={l['job_id']:(n,l) for n,l in lanes.items() if l.get('job_id') and l.get('cluster')==cluster}
             if not owned:continue
             p=command(['sacct','-M',cluster,'-j',','.join(owned),'-X','-n','-P','--format=JobIDRaw,User,JobName%100,State'])
             records={}
@@ -112,6 +115,10 @@ class Slurm:
                 result[name]=dict(job_id=job,generation=lane['generation'],state=record['state'],heartbeat_identity_valid=valid,node=heartbeat.get('node') if valid else None,
                     memory=heartbeat.get('memory',{}) if valid else {},inflight=heartbeat.get('inflight',0) if valid else 0,
                     progress=heartbeat.get('progress',{}) if valid else {})
+        for name,lane in s.get('long_jobs',{}).items():
+            row=result.get(name,{})
+            if row.get('state')=='RUNNING':lane.update(status='ACTIVE',scheduler_state='RUNNING')
+            elif row.get('state') in DEAD_STATES:lane.update(status='RETIRED',scheduler_state=row['state'])
         self.cached_jobs=result;self.last_jobs=now;self.job_keys=keys
         return result
 
@@ -138,9 +145,15 @@ class Slurm:
     def collect(self,s,now):
         """Fast compact observation: no admission reads, unit locks, or journals."""
         snapshot=self.reconciliation
-        if snapshot is None or now-snapshot.get('reconciled_at',0)>s['config']['slow_seconds']+s['config']['telemetry_grace']:
+        if snapshot is None:
             return dict(valid=False,timestamp=now,deployment=s['deployment'])
         obs=copy.deepcopy(snapshot)
+        # Legacy/minimal snapshots lack model observations; never invent demand.
+        has_models=isinstance(obs.get('models'),dict) and all(k in obs['models'] for k in KINDS)
+        if not has_models:
+            obs['models']={k:{} for k in KINDS}
+            if now-snapshot.get('reconciled_at',0)>s['config']['slow_seconds']+s['config']['telemetry_grace']:
+                obs['valid']=False
         obs.update(timestamp=now,jobs=self.jobs(s),ready={k:[e.record['generation'] for e in discover(self.services,k)] for k in KINDS})
         fs=os.statvfs(self.roots[0])
         obs['storage']=dict(free_bytes=fs.f_bavail*fs.f_frsize,free_inodes=fs.f_favail)
@@ -148,8 +161,9 @@ class Slurm:
         obs.update(charged_memory_sum=sum(memories),charged_memory_max=max(memories,default=0))
         waits=[j.get('progress',{}).get('lock_wait_p95') for j in obs['jobs'].values() if j['state']=='RUNNING']
         obs['lock_wait_p95']=max((w for w in waits if w is not None),default=None)
+        obs['cpu_observed_at']=now
         obs['extracted_pdfs']=sum(j.get('progress',{}).get('extracted',0) for j in obs['jobs'].values())
-        obs['productive_lanes']=sum(0<=now-(j.get('progress',{}).get('last_productive') or -1e99)<=s['config'].get('productivity_window',300) for j in obs['jobs'].values() if j['state']=='RUNNING' and 0<=now-j.get('memory',{}).get('timestamp',0)<=15)
+        obs['productive_lanes']=sum(lane_productive(j.get('progress',{}),now,s['config'].get('productivity_window',300)) for j in obs['jobs'].values() if j['state']=='RUNNING' and 0<=now-j.get('memory',{}).get('timestamp',0)<=15)
         # Consumer liveness is always fast/fresh, even while slow scans stall.
         safe=True
         for root in self.roots:
@@ -160,7 +174,50 @@ class Slurm:
             owner=s.get('support_jobs',{}).get('support-'+Path(root).name,{})
             wanted={'downstream'}|{f'{k}-{e.record["replica"]}' for k in KINDS for e in discover(self.services,k)}
             safe &= beat.get('job_id')==owner.get('job_id') and 0<=now-beat.get('timestamp',0)<=20 and wanted<=set(beat.get('roles',[]))
-        obs['clients_safe']=safe
+        for root in self.roots:
+            ledger=read(Path(root)/'admission.json',{})
+            if ledger.get('pipeline_fault'):raise PermissionError('CPU pipeline integrity fault requires repair')
+            binding=ledger.get('elastic_controller')
+            if binding and (binding.get('run_id')!=s['run_id'] or binding.get('deployment')!=s['deployment']):
+                raise PermissionError('Root controller authority changed')
+        from client_readiness import evaluate
+        endpoints={k:discover(self.services,k) for k in KINDS}
+        obs['client_readiness']={}
+        obs['ready'],obs['clients_safe'],obs['endpoint_client_states']=evaluate(self.directory,self.roots,s,endpoints,obs.get('root_work_remaining',obs.get('root_cpu_supply',{})),now,clock=time.time,diagnostics=obs['client_readiness'])
+        obs['service_ready']={k:[e.record['generation'] for e in endpoints[k]] for k in KINDS}
+        obs['reconciliation_stale']=now-snapshot.get('reconciled_at',0)>s['config']['slow_seconds']+s['config']['telemetry_grace']
+        # Keep Round 1 matched counter windows >= rate_warmup. Fast worker
+        # health must not manufacture five-second estimator warmup windows.
+        cadence=max(60,s['config'].get('rate_warmup',60))
+        if self.fast_capacity is None or now-self.fast_capacity_at>=cadence:
+            from capacity_observations import compact_snapshot as capacity_snapshot
+            measured=time.monotonic()
+            totals={k:dict(created=0,finals=0,counter_valid=True,counter_diagnostics=[],counter_semantics_version='logical-ever-terminal-v2') for k in KINDS};generations=[]
+            for root in self.roots:
+                compact=capacity_snapshot(root)
+                if compact is None:
+                    totals=None;break
+                generation,counts=compact;generations.append((root,generation))
+                for kind in KINDS:
+                    totals[kind]['created']+=counts[kind]['created'];totals[kind]['finals']+=counts[kind]['finals']
+                    totals[kind]['counter_valid'] &= counts[kind]['counter_valid']
+                    totals[kind]['counter_diagnostics'].extend(counts[kind]['counter_diagnostics'])
+            if totals is not None:
+                for kind in KINDS:totals[kind].update(observed_at=now,source_generation=generations,observation_span_seconds=time.monotonic()-measured)
+                self.fast_capacity=totals;self.fast_capacity_at=now
+            else:obs['compact_counters_unavailable']=True
+        for kind in KINDS:
+            if self.fast_capacity is not None:obs['models'][kind].update(self.fast_capacity[kind])
+            row=obs['models'][kind]
+            row['outstanding_logical']=max(0,row.get('created',0)-row.get('finals',0)) if row.get('counter_valid',False) else 0
+        from long_execution import candidates
+        indexed=[item for root in self.roots for item in candidates(root)]
+        self.long_candidates=indexed or self.long_candidates
+        obs['long_documents']=indexed
+        if obs['reconciliation_stale']:
+            # Keep existing conservative supply; stale resource estimates cannot
+            # authorize new allocations. Slow repair is not a global stop signal.
+            obs['schedulable_free_lanes']=0;obs['gpu_available']=0
         return obs
 
     def reconcile(self,s,now):
@@ -173,9 +230,12 @@ class Slurm:
         busy={k:set() for k in KINDS}
         epochs=s.setdefault('model_final_epochs',{k:{} for k in KINDS})
         for k in KINDS:epochs[k]={key:t for key,t in epochs.get(k,{}).items() if now-120<=t<=now+5}
-        durable=0;admitted=0;remaining=False;clients_safe=True;root_supply={}
+        durable=0;admitted=0;remaining=False;clients_safe=True;root_supply={};root_remaining_map={};long_documents=[]
         outstanding_bytes=0;outstanding_inodes=0;reserve_bytes=0;reserve_inodes=0
         memories=[]
+        counter_generations=[]
+        counter_totals={k:dict(created=0,finals=0,counter_valid=True,counter_diagnostics=[],counter_semantics_version='logical-ever-terminal-v2') for k in KINDS}
+        from capacity_observations import record as record_capacity, snapshot as capacity_snapshot
         for root in self.roots:
             fault=read(self.directory/f'{Path(root).name}.consumer-fault.json')
             if fault and fault.get('category')=='D':raise PermissionError('Consumer integrity fault requires admission pause')
@@ -195,15 +255,21 @@ class Slurm:
                 claim=item.get('claim',{});kind=claim.get('model_kind')
                 if kind in KINDS and claim.get('endpoint_generation') in ready[kind]:
                     busy[kind].add(claim.get('logical_service'))
+                    models[kind]['owned_documents']=models[kind].get('owned_documents',0)+1
             admitted+=len(ledger['active'])+ledger.get('released_documents',0)
             durable+=ControlState(Path(root)).snapshot()['documents'].get('complete',0)
             for unit in list_units(Path(root)):
                 logical=HistoricalUnitState(Path(root),unit.unit_id).refill_snapshot()
                 if logical['compacted']:continue
+                record_capacity(root, unit.unit_id, logical['models'])
                 states=logical['states']
                 durable+=sum(row.get('state')=='complete' for row in states.values())
                 root_remaining |= bool(logical['workable']) or not logical['committed'] or bool(logical['unpublished_segments'])
-                cpu_supply |= any(states.get(d['document_id'],{}).get('stage')!='extracted' and states.get(d['document_id'],{}).get('state')!='complete' for d in logical['workable'])
+                for d in logical['workable']:
+                    row=states.get(d['document_id'],{})
+                    if row.get('execution_route')=='long' and row.get('stage')!='extracted' and not ledger['active'].get(d['document_id'],{}).get('claim'):
+                        long_documents.append(dict(root=root,unit=unit.unit_id,document_id=d['document_id'],required_seconds=row.get('required_seconds'),failures=row.get('failures',0)))
+                cpu_supply |= any(states.get(d['document_id'],{}).get('execution_route')!='long' and states.get(d['document_id'],{}).get('stage')!='extracted' and states.get(d['document_id'],{}).get('state')!='complete' for d in logical['workable'])
                 for kind in KINDS:
                     for result in logical['models'][kind]['results']:
                         finished=result.get('finished_epoch',0)
@@ -222,14 +288,26 @@ class Slurm:
             from generation_plan import planning_snapshot
             unplanned=planning_snapshot(Path(root))['unmaterialized_documents']>0
             root_remaining |= unplanned;cpu_supply |= unplanned
-            root_supply[root]=cpu_supply;remaining |= root_remaining
+            root_supply[root]=cpu_supply;root_remaining_map[root]=root_remaining;remaining |= root_remaining
             if root_remaining:
                 owned=s.get('support_jobs',{}).get('support-'+Path(root).name,{})
                 clients_safe &= (consumers.get('job_id')==owned.get('job_id') and
                     0<=time.time()-consumers.get('timestamp',0)<=20 and wanted<=set(consumers.get('roles',[])))
+        counter_read_start=time.time()
+        for root in self.roots:
+            generation,counts=capacity_snapshot(root)
+            counter_generations.append((root,generation))
+            for kind in KINDS:
+                for field in ('created','finals'):counter_totals[kind][field]+=counts[kind][field]
+                counter_totals[kind]['counter_valid'] &= counts[kind]['counter_valid']
+                counter_totals[kind]['counter_diagnostics'].extend(str(root)+':'+reason for reason in counts[kind]['counter_diagnostics'])
         for k in KINDS:
             models[k]['busy_replicas']=len(busy[k])
             models[k]['finals_per_min']=sum(now-60<=t<=now+5 for t in epochs[k].values())
+        counter_at=time.time()
+        for k in KINDS:
+            models[k].update(counter_totals[k],observed_at=counter_at,observation_span_seconds=counter_at-counter_read_start,
+                source_generation=counter_generations)
         jobs=self.jobs(s)
         memories=[j['memory']['current'] for j in jobs.values() if j['state']=='RUNNING' and 'current' in j['memory'] and -1<=time.time()-j['memory'].get('timestamp',0)<=10]
         fs=os.statvfs(self.roots[0]);free=sum(r['schedulable_free_lanes'] for r in resources.values())
@@ -245,12 +323,12 @@ class Slurm:
                     outstanding_reserved_bytes=outstanding_bytes,outstanding_reserved_inodes=outstanding_inodes,
                     cpu_schedulable=min(104,free+live),schedulable_free_lanes=free,
                     gpu_available=resources['gpsc7']['gpu_available'],cpu_supply=free>0,
-                    root_cpu_supply=root_supply,clients_safe=clients_safe,work_remaining=remaining,durable_pdfs=durable,admitted_pdfs=admitted,
+                    long_documents=long_documents,root_work_remaining=root_remaining_map,root_cpu_supply=root_supply,clients_safe=clients_safe,work_remaining=remaining,durable_pdfs=durable,admitted_pdfs=admitted,
                     charged_memory_sum=sum(memories),charged_memory_max=max(memories,default=0),resources=resources)
 
     def recover_intents(self,s):
         """Read both live and accounting state; an absent result never retries blindly."""
-        for lane in s['lanes'].values():
+        for lane in [*s['lanes'].values(),*s.get('long_jobs',{}).values()]:
             if not lane.get('submission_uncertain'):continue
             now=time.time()
             if now<lane.get('next_recovery',0):continue
@@ -288,6 +366,7 @@ class Slurm:
                 name=f'P{self.roots.index(root)}-L{i}';generation=1
             job_name=f'ocr-{s["deployment"]}-{name}-g{generation}-{uuid.uuid4().hex[:8]}'
             lane=dict(root=root,generation=generation,status='PAUSED',scheduler_state='UNKNOWN',
+                      lane_hint=old.get('lane_hint') if reusable else i,
                       submission_name=job_name,submission_started=time.time(),submission_uncertain=True)
             s['lanes'][name]=lane;persist()
             argv=['sbatch','--parsable','--clusters='+','.join(CLUSTERS),'--partition=standard','--account=ssc_dsai',
@@ -296,7 +375,8 @@ class Slurm:
                   '--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04',
                   '--output='+str(self.directory/'slurm'/'%x-%j.out'),'--error='+str(self.directory/'slurm'/'%x-%j.err'),
                   '--export=ALL,PROJECT_ROOT='+str(self.project)+',OCR_CONTROLLER='+str(self.directory)+',OCR_LANE_ID='+name+
-                    ',OCR_LANE_GENERATION='+str(generation)+',S1_ROOT='+root+',MODEL_SERVICES_ROOT='+str(self.services),
+                    ',OCR_LANE_GENERATION='+str(generation)+',OCR_LANE_HINT='+str(lane.get('lane_hint') if lane.get('lane_hint') is not None else '')+
+                    ',S1_CPU_LANE_HINT=,OCR_EXECUTION_CLASS=normal,OCR_JOB_WALL_SECONDS=14400,S1_ROOT='+root+',MODEL_SERVICES_ROOT='+str(self.services),
                   str(self.project/'slurm/s1/run_elastic_lane.sh')]
             try:
                 p=command(argv);f=p.stdout.strip().split(';')
@@ -310,10 +390,79 @@ class Slurm:
                 append(self.directory/'incident-log.jsonl',dict(event='submission_uncertain',timestamp=time.time(),error=str(exc)))
                 persist();break
 
+    def submit_long(self,s,persist):
+        """One isolated long job per root; normal lane admission remains separate."""
+        from work_units import WorkUnit,DEFAULT_MAX_ATTEMPTS
+        from resource_admission import Admission
+        owned=s.setdefault('long_jobs',{})
+        locators={ (x['root'],x['unit'],x['document_id']):x for x in [*(self.reconciliation or {}).get('long_documents',[]),*self.long_candidates]}
+        for item in locators.values():
+            key=hashlib.sha256((item['root']+'|'+item['unit']+'|'+item['document_id']).encode()).hexdigest()[:20]
+            old=owned.get('long-'+key)
+            if old and (old.get('submission_uncertain') or old.get('allocation_exhausted')):continue
+            if old and old.get('scheduler_state') not in DEAD_STATES:continue
+            unit=WorkUnit(Path(item['root']),item['unit']);current=unit.states().get(item['document_id'],{})
+            if current.get('stage')=='extracted' or current.get('state') in ('complete','execution_exhausted') or item['document_id'] not in {d['document_id'] for d in unit.workable()}:
+                from long_execution import remove_route
+                remove_route(unit,item['document_id']);continue
+            attempts=old.get('attempt',0) if old else 0
+            starts=[];history=list(old.get('allocation_history',[])) if old else []
+            if old and old.get('attempt_accounting_version')==2:
+                from long_execution import execution_starts
+                starts=execution_starts(unit.root,unit.unit_id,item['document_id'])
+                finished=read(self.directory/'lanes'/('long-'+key+'.finished.json'),{})
+                if finished.get('job_id')==old.get('job_id') and finished.get('generation')==old['generation']:
+                    old['launch_diagnostic']=finished.get('launch_diagnostic')
+                    old['failure_category']=finished.get('failure_category')
+                old['document_processing_attempts']=len(starts)
+                if not any(x.get('job_id')==old.get('job_id') for x in history):
+                    history.append({k:old.get(k) for k in ('job_id','generation','attempt','scheduler_state','failure_category','launch_diagnostic')})
+            if attempts>=DEFAULT_MAX_ATTEMPTS:
+                document=next(d for d in unit.documents() if d['document_id']==item['document_id'])
+                with Admission(unit.root).claim(unit,document,'execution_recovery'):
+                    if unit.states().get(item['document_id'],{}).get('stage')!='extracted':
+                        # Preserve the accepted allocation cap and legacy records.
+                        # A known pre-extraction launch failure consumes allocation
+                        # budget, not a nonexistent document processing opportunity.
+                        unstarted=attempts-len({x.get('job_id') for x in starts})
+                        if old.get('attempt_accounting_version')==2 and unstarted>0 and len(starts)<DEFAULT_MAX_ATTEMPTS:
+                            category='PIPELINE_BUG' if any(x.get('failure_category')=='PIPELINE_BUG' for x in history) else 'INFRASTRUCTURE_LAUNCH_FAILURE'
+                            unit.record(item['document_id'],'resource_paused',stage='long_launch_exhausted',execution_route='long',
+                                failure_category=category,error='Bounded long allocation launch budget exhausted; document processing budget not exhausted',
+                                long_attempts=attempts,document_processing_attempts=len(starts),allocation_history=history)
+                        else:
+                            unit.record(item['document_id'],'execution_exhausted',stage='long_execution',failure_category='TRANSIENT_INFRASTRUCTURE',error='Long allocation attempts exhausted',long_attempts=attempts,
+                                        document_processing_attempts=len(starts) if old.get('attempt_accounting_version')==2 else None,allocation_history=history)
+                old['allocation_exhausted']=True;old['allocation_history']=history;persist()
+                from long_execution import remove_route
+                remove_route(unit,item['document_id'])
+                continue
+            if any(l['root']==item['root'] and l.get('scheduler_state') not in DEAD_STATES for l in owned.values()):continue
+            name='long-'+key;generation=attempts+1;job_name=f"ocr-{s['deployment']}-{name}-g{generation}-{uuid.uuid4().hex[:8]}"
+            lane=dict(root=item['root'],unit=item['unit'],document_id=item['document_id'],generation=generation,attempt=generation,
+                      status='PAUSED',scheduler_state='UNKNOWN',submission_name=job_name,submission_started=time.time(),submission_uncertain=True,
+                      attempt_accounting_version=2,allocation_attempts=generation,document_processing_attempts=len(starts),allocation_history=history)
+            owned[name]=lane;persist()
+            argv=['sbatch','--parsable','--clusters='+','.join(CLUSTERS),'--partition=standard','--account=ssc_dsai','--qos=low',
+                '--nodes=1','--ntasks=1','--cpus-per-task=40','--mem=144000M','--time=48:00:00','--no-requeue','--signal=B:TERM@120',
+                '--job-name='+job_name,'--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu22.04',
+                '--output='+str(self.directory/'slurm'/'%x-%j.out'),'--error='+str(self.directory/'slurm'/'%x-%j.err'),
+                '--export=ALL,PROJECT_ROOT='+str(self.project)+',OCR_CONTROLLER='+str(self.directory)+',OCR_LANE_ID='+name+
+                ',OCR_LANE_GENERATION='+str(generation)+',S1_ROOT='+item['root']+',MODEL_SERVICES_ROOT='+str(self.services)+
+                ',OCR_LANE_HINT=,S1_CPU_LANE_HINT=,OCR_ONLY_DOCUMENT='+item['document_id']+',OCR_EXECUTION_CLASS=long,OCR_JOB_WALL_SECONDS=172800,REFILL_BUDGET_SECONDS=172400',
+                str(self.project/'slurm/s1/run_elastic_lane.sh')]
+            try:
+                value=command(argv).stdout.strip().split(';')
+                if len(value)!=2 or not value[0].isdigit() or value[1] not in CLUSTERS:raise ValueError('Ambiguous long-job acknowledgement')
+                lane.update(job_id=value[0],cluster=value[1],submission_uncertain=False);persist()
+            except (OSError,ValueError,subprocess.SubprocessError) as error:
+                lane['submission_error']=repr(error);persist()
+
     def apply(self,s,actions,persist):
         self.retire_failed_startups(s,persist)
         self.ensure_support(s,persist)
         self.recover_intents(s);persist()
+        self.submit_long(s,persist)
         # Desired fleet is durable intent, so a crash before publishing it cannot
         # strand a scale action. Retirement intent is reconstructed as well.
         with locked(self.services/'reconcile.lock'):
@@ -467,7 +616,7 @@ def run(directory,services,project,roots,config,budget,*,mutate=False):
                 try:
                     adapter.schedule_reconciliation(s,now)
                     obs=adapter.collect(s,now)
-                    obs['authority_uncertain']=any(l.get('needs_guidance') for group in (s['lanes'],s.get('support_jobs',{})) for l in group.values())
+                    obs['authority_uncertain']=any(l.get('needs_guidance') for group in (s['lanes'],s.get('support_jobs',{}),s.get('long_jobs',{})) for l in group.values())
                     mask=read(directory/'health-mask.json')
                     if mask and 0<=now-mask.get('timestamp',0)<=300:
                         for k in KINDS:
@@ -476,6 +625,7 @@ def run(directory,services,project,roots,config,budget,*,mutate=False):
                             obs['ready'][k]=obs['ready'][k][:n]
                         obs['health_mask']=True
                     if (directory/'DRAIN').exists():
+                        obs['shutdown_requested']=True
                         for lane in s['lanes'].values():
                             if lane['status'] not in ('LOST','RETIRED'):lane['status']='DRAINING'
                         obs['cpu_schedulable']=0
@@ -489,16 +639,18 @@ def run(directory,services,project,roots,config,budget,*,mutate=False):
                     append(directory/'incident-log.jsonl',dict(timestamp=now,event='infrastructure_query_failure',error=repr(exc),category='B'))
                 actions=policy.step(obs,now);persist()
                 for ev in s['events']:append(directory/'incident-log.jsonl',ev)
+                if s.get('capacity_decision'):append(directory/'capacity-decisions.jsonl',s['capacity_decision'])
                 prior=s.get('throughput_observation');rates={}
                 if obs.get('valid'):
-                    if prior and now>prior['timestamp']:
+                    counter_time=obs.get('reconciled_at',obs['timestamp'])
+                    if prior and counter_time>prior['timestamp']:
                         for field in ('durable_pdfs','admitted_pdfs'):
                             delta=obs[field]-prior[field]
-                            rates[field+'_per_min']=max(0,delta)*60/(now-prior['timestamp'])
-                    s['throughput_observation']=dict(timestamp=now,durable_pdfs=obs['durable_pdfs'],admitted_pdfs=obs['admitted_pdfs'])
+                            rates[field+'_per_min']=max(0,delta)*60/(counter_time-prior['timestamp'])
+                    s['throughput_observation']=dict(timestamp=counter_time,durable_pdfs=obs['durable_pdfs'],admitted_pdfs=obs['admitted_pdfs'])
                 append(directory/'telemetry.jsonl',dict(timestamp=now,valid=obs.get('valid',False),ready={k:len(s['ready'].get(k,[])) for k in KINDS},desired=s['desired_gpu'],
                     allocated=s.get('allocated',0),active=s.get('active',0),paused=s.get('paused',0),draining=s.get('draining',0),
-                    rates=s['rates'],throughput=rates,models=obs.get('models'),storage=obs.get('storage'),durable_pdfs=obs.get('durable_pdfs'),admitted_pdfs=obs.get('admitted_pdfs'),
+                    decision=s.get('capacity_decision'),rates=s['rates'],throughput=rates,models=obs.get('models'),client_readiness=obs.get('client_readiness'),storage=obs.get('storage'),durable_pdfs=obs.get('durable_pdfs'),admitted_pdfs=obs.get('admitted_pdfs'),
                     memory_sum=obs.get('charged_memory_sum'),memory_max=obs.get('charged_memory_max'),actions=actions,reason=s.get('scale_reason'),fleet_memory=s.get('fleet_memory'),effective_supply=s.get('effective_supply'),healthy_productive_lanes=s.get('healthy_productive_lanes'),memory_throttled_lanes=s.get('memory_throttled_lanes'),healthy_capacity_deficit=s.get('healthy_capacity_deficit'),paused_allocation_overhead=s.get('paused_allocation_overhead'),allocation_overhead_budget=s.get('allocation_overhead_budget'),lane_state_counts=s.get('lane_state_counts'),scale_up_blockers=s.get('scale_up_blockers'),provisioning_deficit=s.get('provisioning_deficit'),admission_blockers=s.get('admission_blockers'),cpu_scale_decision=s.get('cpu_scale_decision'),health_mask=obs.get('health_mask',False)))
                 if now-last_history>=300 and obs.get('valid'):
                     append(directory/'resource-history.jsonl',dict(timestamp=now,clusters=obs['resources'],ready=obs['ready'],active=s.get('active',0),durable_pdfs=obs['durable_pdfs']))

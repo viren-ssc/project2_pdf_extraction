@@ -1,0 +1,51 @@
+{
+  "document_id": "002576bf19c0e7a3685019513239f470a503fe8eae4babf20728572809851a24",
+  "source_inventory_sha256": "931411607d70aa7e4acaa2a67ad1efc97be2c2ee503bb06590d3d019e2020d61",
+  "action": "retain_exhausted",
+  "approved": true,
+  "approved_at": "2026-11-04T18:10:23.227108+00:00",
+  "authorization": "User reply: Approve retain_exhausted and evidence binding",
+  "accounting": "INCOMPLETE / INFRASTRUCTURE-EXHAUSTED",
+  "fourth_allocation_authorized": false,
+  "history": {
+    "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2b-long-recovery-bridge-20261104/exhausted-document-disposition-evidence.json",
+    "sha256": "95b905d8949f3bbd490f7be81760ae715468df3a3ff5f8a7a9362671a9ba6178"
+  },
+  "historical_hash_checks": [
+    {
+      "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2-controlled-long-recovery-20261104/snapshots/exhausted/ocr-80c5599ce1e8-long-6e0617753bef03483b34-g1-bfe3d747-785781.err",
+      "expected": "58a3cd1f758860cb436a772f0924c5e6232a8eb5ca54b4433d97b6be2839a865",
+      "actual": "58a3cd1f758860cb436a772f0924c5e6232a8eb5ca54b4433d97b6be2839a865"
+    },
+    {
+      "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2-controlled-long-recovery-20261104/snapshots/exhausted/ocr-80c5599ce1e8-long-6e0617753bef03483b34-g2-f955e203-785787.err",
+      "expected": "58a3cd1f758860cb436a772f0924c5e6232a8eb5ca54b4433d97b6be2839a865",
+      "actual": "58a3cd1f758860cb436a772f0924c5e6232a8eb5ca54b4433d97b6be2839a865"
+    },
+    {
+      "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2-controlled-long-recovery-20261104/snapshots/exhausted/ocr-80c5599ce1e8-long-6e0617753bef03483b34-g3-5705bc3b-785789.err",
+      "expected": "58a3cd1f758860cb436a772f0924c5e6232a8eb5ca54b4433d97b6be2839a865",
+      "actual": "58a3cd1f758860cb436a772f0924c5e6232a8eb5ca54b4433d97b6be2839a865"
+    },
+    {
+      "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2-controlled-long-recovery-20261104/snapshots/exhausted/long-path-launch-defect.json",
+      "expected": "9b92f2e3ff487d1209431ca6a5753a1cf7e572e8afbd3019a2aa434274aa93e7",
+      "actual": "9b92f2e3ff487d1209431ca6a5753a1cf7e572e8afbd3019a2aa434274aa93e7"
+    },
+    {
+      "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2-controlled-long-recovery-20261104/snapshots/exhausted/controller-state.json",
+      "expected": "8a97a2e92b437de7a21abbe76dffdc4ff44e9f24e047dc1b51656315d0c1e30b",
+      "actual": "8a97a2e92b437de7a21abbe76dffdc4ff44e9f24e047dc1b51656315d0c1e30b"
+    },
+    {
+      "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2-controlled-long-recovery-20261104/snapshots/exhausted/failure-summary.json",
+      "expected": "cc4c36e8f9b8d8e2cb5d691299aacb42de29c4163dbc9e7954d60c64dea2f1b3",
+      "actual": "cc4c36e8f9b8d8e2cb5d691299aacb42de29c4163dbc9e7954d60c64dea2f1b3"
+    },
+    {
+      "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2-controlled-long-recovery-20261104/exhausted-allocation-evidence.json",
+      "expected": "12dc23f80c58b4b5c011f027a4e0d710c3e42d8d5e77970041114a095a6975e7",
+      "actual": "12dc23f80c58b4b5c011f027a4e0d710c3e42d8d5e77970041114a095a6975e7"
+    }
+  ]
+}

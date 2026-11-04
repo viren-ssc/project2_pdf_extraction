@@ -1,0 +1,55 @@
+{
+  "source": "r31-estale-final-931411607d70aa7e",
+  "authority": "final-10k-commissioning-2026-11-03",
+  "outputs": {
+    "documents": 10000,
+    "state_counts": {
+      "running": 64,
+      "complete": 4,
+      "resource_failure": 1,
+      "pending": 9931
+    },
+    "published": {
+      "0067341443e81098545f5f8a248d6836db65c3d4beac79ccd289a5444ebec195": {
+        "document_id": "0067341443e81098545f5f8a248d6836db65c3d4beac79ccd289a5444ebec195",
+        "assembly_complete": true,
+        "committed_epoch": 1793681647
+      },
+      "00082bd28cb50550960ef516be62294a5948f57f9f71ed7b68af534345c3e7a0": {
+        "document_id": "00082bd28cb50550960ef516be62294a5948f57f9f71ed7b68af534345c3e7a0",
+        "assembly_complete": true,
+        "committed_epoch": 1793681687
+      },
+      "0059a51e6f3d4b8c0b008296aa3b51e6644ae01767ea9de99c44a8df080a0cfb": {
+        "document_id": "0059a51e6f3d4b8c0b008296aa3b51e6644ae01767ea9de99c44a8df080a0cfb",
+        "assembly_complete": true,
+        "committed_epoch": 1793681748
+      },
+      "005c75220cedad5b35857051f040ac228a005956883ee5a4c8deb93de49912b6": {
+        "document_id": "005c75220cedad5b35857051f040ac228a005956883ee5a4c8deb93de49912b6",
+        "assembly_complete": true,
+        "committed_epoch": 1793681816
+      }
+    },
+    "immutable_files": {
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/documents/part-00000.parquet": "a036b91d3a1ba0065aea328724e4835aa73ed6d3f3ae2b7c6ed6b2a1565298ed",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/provenance/part-00000.parquet": "ecab4a62cfcf5542d5ad3433538f8d7d1b55aafa759808942cd1ea33feb74759",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/assets/part-00000.tar": "84ff92691f909a05b224e1c56abb4864f01b4f8e3c854e4bb4c7baf1d3f6d652",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/assets/part-00000.index.parquet": "3d64cba0652388a8969fb82c74cdc50d62fd164279f85c3346987d26c7cc064f",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/documents/part-00001.parquet": "75bb4cccb4453f3a080c1e6e542629bd618f47c87d6766e92cd069cf426d4076",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/provenance/part-00001.parquet": "88284c4f7e0f486b71d2429a77a140ee38535db7b4a733a99041f401eb7d8b28",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/assets/part-00001.tar": "84ff92691f909a05b224e1c56abb4864f01b4f8e3c854e4bb4c7baf1d3f6d652",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/assets/part-00001.index.parquet": "3d64cba0652388a8969fb82c74cdc50d62fd164279f85c3346987d26c7cc064f",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/documents/part-00002.parquet": "346580e6ca9614d25d6e80bc312eced371ca7845625060bd55d7db0468d9db73",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/provenance/part-00002.parquet": "256c522d61d8498df9615b33cc867fe027d5488bb25b1e62eff9dc7cf1270075",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/assets/part-00002.tar": "84ff92691f909a05b224e1c56abb4864f01b4f8e3c854e4bb4c7baf1d3f6d652",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/assets/part-00002.index.parquet": "3d64cba0652388a8969fb82c74cdc50d62fd164279f85c3346987d26c7cc064f",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/documents/part-00003.parquet": "ae78b525a289e443dfce4b8c9f5ada9c935477e76225f46189aaa2a9669189da",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/provenance/part-00003.parquet": "4a8fb10b82789434f06fd3c7be04c701211bb344a79a173f1e67e6720cc54f4c",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/assets/part-00003.tar": "84ff92691f909a05b224e1c56abb4864f01b4f8e3c854e4bb4c7baf1d3f6d652",
+      "/gpfs/fs7/ssc/ssc_dsai/.cache/final-10k-commissioning-2026-11-03/P0/dataset/assets/part-00003.index.parquet": "3d64cba0652388a8969fb82c74cdc50d62fd164279f85c3346987d26c7cc064f"
+    },
+    "assets": 0,
+    "complete_unpublished": []
+  }
+}

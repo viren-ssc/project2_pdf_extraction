@@ -1,0 +1,20 @@
+{
+  "long_recovery_passed": false,
+  "source_inventory_sha256": "931411607d70aa7e4acaa2a67ad1efc97be2c2ee503bb06590d3d019e2020d61",
+  "long_evidence": {
+    "1717": {
+      "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/1717-reviewed-clearance.json",
+      "sha256": "17905c08e8fc4f75b1aa4ee7d3aaf265ac8c128a85ffd7cef07527387a3328e5"
+    }
+  },
+  "note": "1717 natural completion reviewed with current independently verified quiescence; historical cleanup limitation preserved. 1745/1753 certificates remain pending; aggregate gate stays false.",
+  "historical_exhausted_dispositions": {
+    "002576bf19c0e7a3685019513239f470a503fe8eae4babf20728572809851a24": {
+      "action": "retain_exhausted",
+      "evidence": {
+        "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/concurrent-10k-review-20261104/20261104T181022Z/approved-exhausted-disposition.json",
+        "sha256": "e4735e94c3a143c584fda447ab59fb755c6a462de7dffabcf8f8ffc5fe9101ef"
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "gpsc6": {
+    "argv": [
+      "sacct",
+      "-M",
+      "gpsc6",
+      "-j",
+      "791854,786148,786157,791856",
+      "-X",
+      "-n",
+      "-P",
+      "--format=JobIDRaw,User,JobName%100,State,Start,End,ExitCode"
+    ],
+    "returncode": 0,
+    "stdout": "786148|vib000|ocr-r31-1aa5080c60-long-6e7b2c43733bcf9b982e-g1-5f28492b|CANCELLED by 82043|2026-11-03T14:09:55|2026-11-03T14:10:52|0:0\n786157|vib000|ocr-r31-1aa5080c60-long-877d955fcf0ed877fa0e-g1-e3f9f565|CANCELLED by 82043|2026-11-03T14:13:46|2026-11-03T19:20:45|0:0\n791854|vib000|ocr-r31-1aa5080c60-P0-L0-g1-7638e715|COMPLETED|2026-11-03T19:21:32|2026-11-03T19:24:05|0:0\n791856|vib000|ocr-r31-1aa5080c60-support-validation-root-g4-fd456b9b|CANCELLED by 82043|2026-11-03T19:22:16|2026-11-03T19:24:05|0:0\n",
+    "stderr": ""
+  }
+}

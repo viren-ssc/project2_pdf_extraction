@@ -1,0 +1,15 @@
+{
+  "long_recovery_passed": false,
+  "source_inventory_sha256": "931411607d70aa7e4acaa2a67ad1efc97be2c2ee503bb06590d3d019e2020d61",
+  "long_evidence": {},
+  "note": "Not a waiver. Populate from actual authorized final-source long recovery evidence; no recoveries launched here.",
+  "historical_exhausted_dispositions": {
+    "002576bf19c0e7a3685019513239f470a503fe8eae4babf20728572809851a24": {
+      "action": "retain_exhausted",
+      "evidence": {
+        "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/concurrent-10k-review-20261104/20261104T181022Z/approved-exhausted-disposition.json",
+        "sha256": "e4735e94c3a143c584fda447ab59fb755c6a462de7dffabcf8f8ffc5fe9101ef"
+      }
+    }
+  }
+}
