@@ -1,0 +1,9 @@
+{
+  "timestamp": 1793819038.8432763,
+  "faults": [
+    "CalledProcessError(1, ['squeue', '-M', 'gpsc5', '-h', '-u', 'vib000', '-o', '%i|%u|%j|%T'])",
+    "CalledProcessError(1, ['squeue', '-M', 'gpsc5', '-h', '-u', 'vib000', '-o', '%i|%u|%j|%T'])"
+  ],
+  "claims_and_histories_preserved": true,
+  "gpus_left_to_existing_walltime": true
+}

@@ -1,0 +1,349 @@
+{
+  "status": "PENDING FINAL CERTIFICATE REVIEW",
+  "passed": false,
+  "document_id": "09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af",
+  "pages": 1717,
+  "source_inventory_sha256": "931411607d70aa7e4acaa2a67ad1efc97be2c2ee503bb06590d3d019e2020d61",
+  "processed_under_new_release": false,
+  "rerun": false,
+  "historical_evidence": {
+    "document_id": "09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af",
+    "pages": 1717,
+    "sources": [
+      {
+        "archive": "/gpfs/fs7/ssc/ssc_dsai/lac_warc_archive_3935/dir_0015/ARCHIVEIT-3935-NONE-10962-20140228122646016-00020-wbgrp-crawl051.us.archive.org-6441.warc.gz",
+        "content_type": "application/pdf",
+        "filename": "2009-0-eng.pdf",
+        "record_date": "2014-02-28T12:52:04Z",
+        "record_id": "<urn:uuid:e28feb5f-a782-4bd2-817b-4fd9b0da3b70>",
+        "record_offset": 680923717,
+        "sha256": "09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af",
+        "size_bytes": 6770792,
+        "url": "http://www.asfc-cbsa.gc.ca/trade-commerce/tariff-tarif/archive/pdf/2009-0-eng.pdf",
+        "zip_member": null
+      }
+    ],
+    "source_size": 6770792,
+    "kind": "known_long",
+    "unit": "g0001-u00000",
+    "outcome": "STRICT COMPLETE",
+    "actual_extraction_started": true,
+    "observed_native_docling": true,
+    "starts": [
+      {
+        "timestamp": 1793715262.189103,
+        "job_id": "786157",
+        "lane_identity": "long-877d955fcf0ed877fa0e",
+        "lane_generation": "1",
+        "worker_generation": "10bb68269b74478f92a70e48a2e8b139",
+        "worker_pid": 681,
+        "stage": "docling_initializing"
+      }
+    ],
+    "jobs": [
+      {
+        "job_id": "786157",
+        "lane_identity": "long-877d955fcf0ed877fa0e",
+        "root": "/gpfs/fs7/ssc/ssc_dsai/.cache/round3-1-long-launch-fix-2026-11-03/validation-root",
+        "unit": "g0001-u00000",
+        "document_id": "09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af",
+        "generation": 1,
+        "attempt": 1,
+        "status": "RETIRED",
+        "scheduler_state": "CANCELLED",
+        "submission_name": "ocr-r31-1aa5080c60-long-877d955fcf0ed877fa0e-g1-e3f9f565",
+        "submission_started": 1793715226.353212,
+        "submission_uncertain": false,
+        "attempt_accounting_version": 2,
+        "allocation_attempts": 1,
+        "document_processing_attempts": 0,
+        "allocation_history": [],
+        "cluster": "gpsc6"
+      }
+    ],
+    "final_authority": {
+      "doc": "09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af",
+      "state": "complete",
+      "epoch": 1793733328,
+      "segment": "seg-00001",
+      "assembly_status": "complete",
+      "failures": 0
+    },
+    "runtime": {
+      "pages": 1717,
+      "source_bytes": 6770792,
+      "allocation_walltime_seconds": 172800,
+      "worker_extraction_start": 1793715262.189103,
+      "extraction_end": 1793733291,
+      "inspection_seconds": 23.26,
+      "docling_seconds": 17899.4305,
+      "stage_durations": {
+        "claimed": 0.026260852813720703,
+        "materializing": 0.3306865692138672,
+        "inspecting": 26.888686895370483,
+        "docling_initializing": 78.68907427787781,
+        "docling": 17899.430503606796,
+        "docling_serialization": 17.495524883270264,
+        "table_extraction": 0.04641437530517578,
+        "page_routing": 28.551536798477173,
+        "extraction_serialized": 0.5920634269714355,
+        "form_extraction": 1.2712740898132324,
+        "extraction_finished": 3.7280588150024414,
+        "model_task_creation": 0.08728289604187012
+      },
+      "ocr_seconds": null,
+      "ocr_timing_note": "Docling conversion includes OCR/layout/TableFormer; no separate internal OCR clock is available in the frozen source.",
+      "model_wall_seconds": 0,
+      "canonical_completion_epoch": 1793733318,
+      "canonical_assembly_seconds": null,
+      "canonical_tail_elapsed_seconds": 27,
+      "publication_observed_epoch": 1793733338.891633,
+      "publication_delay_seconds": 20.89163303375244,
+      "total_worker_to_terminal_seconds": 18055.810897111893,
+      "worker_cpu_seconds": {
+        "samples": 3409,
+        "p50": 11029.85,
+        "p95": 20649.08,
+        "max": 21640.23
+      },
+      "allocation_cpu_seconds": 29898.014402,
+      "attempts": [
+        {
+          "doc": "09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af",
+          "state": "running",
+          "epoch": 1793733291,
+          "stage": "extracted",
+          "seconds": 18026.091,
+          "execution": {
+            "required_seconds": 153600,
+            "effective_timeout": 153600,
+            "deadline_epoch": 1793887599.2474973,
+            "allocation_start": 1793715226.0,
+            "allocation_end": 1793888026.0,
+            "cleanup_margin_seconds": 300.0,
+            "execution_route": "long",
+            "heavy_class": "heavy",
+            "heavy_wait_seconds": 0.00024451687932014465,
+            "heavy_estimated_cost": 25216671744,
+            "heavy_peak_active": 1
+          },
+          "isolation": {
+            "pid": 681,
+            "process_start": "204934604",
+            "generation": "10bb68269b74478f92a70e48a2e8b139",
+            "seconds": 18031.40383064607,
+            "timeout_seconds": 153600,
+            "timed_out": false,
+            "cleanup": {
+              "verified": true,
+              "survivors": [],
+              "processes": 1
+            },
+            "replaces_pid": null
+          }
+        }
+      ],
+      "allocation_budget_fraction": 0.10433339639532345,
+      "notes": [
+        "Canonical tail includes queueing/assembly; no invented pure assembly timing.",
+        "Publication time is first external observation, not exact manifest commit.",
+        "Worker CPU is sampled; allocation CPU includes supervisor/refill and observation overhead."
+      ],
+      "raw_references": [
+        "durable-events.jsonl",
+        "document-artifacts/",
+        "node-observations/",
+        "publication-events.jsonl"
+      ]
+    },
+    "memory": {
+      "memory_current": {
+        "samples": 3480,
+        "p50": 17695850496,
+        "p95": 24213532672,
+        "max": 25297666048
+      },
+      "anonymous": {
+        "samples": 3480,
+        "p50": 16917422080,
+        "p95": 23389405184,
+        "max": 24304427008
+      },
+      "file": {
+        "samples": 3480,
+        "p50": 713338880,
+        "p95": 744001536,
+        "max": 962953216
+      },
+      "worker_pss": {
+        "samples": 3409,
+        "p50": 17200916480,
+        "p95": 23523549184,
+        "max": 24438315008
+      },
+      "worker_peak_pss": 24257886208,
+      "cgroup_peak": 27860021248,
+      "post_completion": {
+        "extraction_end": {
+          "0": {
+            "timestamp": 1793733287.3780189,
+            "current": 22091935744,
+            "anon": 21054046208,
+            "file": 956399616,
+            "peak": 27860021248,
+            "processes": [
+              {
+                "document_id": "09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af",
+                "pid": 681,
+                "ppid": 642,
+                "process_state": "R",
+                "process_start": "204934604",
+                "cpu_time_seconds": 21640.23,
+                "rss_bytes": 21204553728,
+                "children_cpu_time_seconds": 57.59,
+                "io_read_bytes": 91906048,
+                "io_write_bytes": 102400,
+                "pss_anon_bytes": 20783812608,
+                "pss_bytes": 21208358912,
+                "uss_bytes": 21207203840,
+                "command": "python",
+                "elapsed_seconds": 18027.219999999972
+              }
+            ]
+          },
+          "30": {
+            "timestamp": 1793733322.6882508,
+            "current": 1095438336,
+            "anon": 100524032,
+            "file": 960962560,
+            "peak": 27860021248,
+            "processes": []
+          },
+          "120": {
+            "timestamp": 1793733412.8441958,
+            "current": 1037877248,
+            "anon": 46706688,
+            "file": 961523712,
+            "peak": 27860021248,
+            "processes": []
+          },
+          "300": {
+            "timestamp": 1793733593.1609247,
+            "current": 1039392768,
+            "anon": 46727168,
+            "file": 962637824,
+            "peak": 27860021248,
+            "processes": []
+          }
+        },
+        "canonical_completion": {
+          "0": {
+            "timestamp": 1793733317.679574,
+            "current": 1089671168,
+            "anon": 92413952,
+            "file": 960933888,
+            "peak": 27860021248,
+            "processes": []
+          },
+          "30": {
+            "timestamp": 1793733347.732454,
+            "current": 1096998912,
+            "anon": 100098048,
+            "file": 961110016,
+            "peak": 27860021248,
+            "processes": []
+          },
+          "120": {
+            "timestamp": 1793733437.88615,
+            "current": 1040551936,
+            "anon": 46706688,
+            "file": 961724416,
+            "peak": 27860021248,
+            "processes": []
+          },
+          "300": {
+            "timestamp": 1793733618.2011075,
+            "current": 1038835712,
+            "anon": 46727168,
+            "file": 962781184,
+            "peak": 27860021248,
+            "processes": []
+          }
+        }
+      },
+      "scope": "Per-document long allocation(s); distributions include initialization and deliberate post-completion observation. CPU worker PSS and allocation charge are distinct.",
+      "raw_references": [
+        "node-observations/",
+        "long-pdf-memory-raw.jsonl"
+      ]
+    }
+  },
+  "protected_module_compatibility": {
+    "pipeline.py": {
+      "historical": "76169053d9f74d8efe4dd10af20944a09ae49c9f67fd865755a0041bfb607444",
+      "accepted": "76169053d9f74d8efe4dd10af20944a09ae49c9f67fd865755a0041bfb607444",
+      "matches": true
+    },
+    "ocr_routing.py": {
+      "historical": "b06251fbc882522272c33a2b1aff1ee8251b17e4ddc8b7b134719f7c71397011",
+      "accepted": "b06251fbc882522272c33a2b1aff1ee8251b17e4ddc8b7b134719f7c71397011",
+      "matches": true
+    },
+    "canonical_document.py": {
+      "historical": "72a93e8c2a8ae489188bdc86fa57da64f029c9c4a2919e695f5b5547c64d494e",
+      "accepted": "72a93e8c2a8ae489188bdc86fa57da64f029c9c4a2919e695f5b5547c64d494e",
+      "matches": true
+    },
+    "canonical_training.py": {
+      "historical": "b333c1a6140e5546c25a0fbe2f21c0171022e3aa2b3931da778be9cb8865e6a8",
+      "accepted": "b333c1a6140e5546c25a0fbe2f21c0171022e3aa2b3931da778be9cb8865e6a8",
+      "matches": true
+    },
+    "dataset_output.py": {
+      "historical": "382a4fb85d5d910ca2d7bf4d4299367ef366a0068f34189a5a7cd937ded62f41",
+      "accepted": "382a4fb85d5d910ca2d7bf4d4299367ef366a0068f34189a5a7cd937ded62f41",
+      "matches": true
+    },
+    "publication_manifest.py": {
+      "historical": "e3bc5cc217bfc1786c75b37f390225b6b2bf524a7f1e6809b7407142a3d2b19a",
+      "accepted": "e3bc5cc217bfc1786c75b37f390225b6b2bf524a7f1e6809b7407142a3d2b19a",
+      "matches": true
+    },
+    "memory_guard.py": {
+      "historical": "fc28460c2e550fafedeae26f4c53dd3119a373b23d8953d99c0634ffa8618b86",
+      "accepted": "fc28460c2e550fafedeae26f4c53dd3119a373b23d8953d99c0634ffa8618b86",
+      "matches": true
+    },
+    "cpu_scheduler.py": {
+      "historical": "b237c3200b2afecbb2e1cf13199ad481649b66b2a3a95745aa437dccd0e9667b",
+      "accepted": "b237c3200b2afecbb2e1cf13199ad481649b66b2a3a95745aa437dccd0e9667b",
+      "matches": true
+    },
+    "vision.py": {
+      "historical": "20843c809094b220c722f9f3bab65d6d7a3aacbe6cd37c7e26159a892e1a70dd",
+      "accepted": "20843c809094b220c722f9f3bab65d6d7a3aacbe6cd37c7e26159a892e1a70dd",
+      "matches": true
+    },
+    "chandra_worker.py": {
+      "historical": "45983b1fe99687816b3c7141792a0cec520f2b544a934684c46a4600de38d7a8",
+      "accepted": "45983b1fe99687816b3c7141792a0cec520f2b544a934684c46a4600de38d7a8",
+      "matches": true
+    }
+  },
+  "compatibility_basis": "Unchanged protected extraction/model/memory/publication modules plus accepted change-review; historical overall validation cleanup was inconclusive, so no automatic clearance certificate.",
+  "overall_historical_cleanup": {
+    "timestamp": 1793733687.1428814,
+    "validation_jobs_remaining": [],
+    "validation_gpu_jobs_created": 0,
+    "external_warm_gpu_ready": {
+      "chandra": 6,
+      "granite": 2
+    },
+    "external_gpu_fleet_intentionally_preserved": true,
+    "controller_stopped": true,
+    "child_steps_exited": true,
+    "passed": false,
+    "failure": null,
+    "controller_lease_free": false
+  }
+}

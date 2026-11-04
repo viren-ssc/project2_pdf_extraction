@@ -1,0 +1,273 @@
+{
+  "at": "2026-11-04T19:17:20.381973+00:00",
+  "status": "PASSED",
+  "passed": true,
+  "pages": 1717,
+  "document_id": "09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af",
+  "source_inventory_sha256": "931411607d70aa7e4acaa2a67ad1efc97be2c2ee503bb06590d3d019e2020d61",
+  "processed_under_new_release": false,
+  "rerun": false,
+  "scope": "Retained natural completion plus current independent quiescence verification. Historical overall cleanup result remains inconclusive and is not rewritten.",
+  "historical_cleanup": {
+    "timestamp": 1793733687.1428814,
+    "validation_jobs_remaining": [],
+    "validation_gpu_jobs_created": 0,
+    "external_warm_gpu_ready": {
+      "chandra": 6,
+      "granite": 2
+    },
+    "external_gpu_fleet_intentionally_preserved": true,
+    "controller_stopped": true,
+    "child_steps_exited": true,
+    "passed": false,
+    "failure": null,
+    "controller_lease_free": false
+  },
+  "present_day_lease_free": true,
+  "present_day_registered_jobs_terminal": true,
+  "present_day_claims": {},
+  "current_document_authority": {
+    "state": "complete",
+    "failures": 0
+  },
+  "publication": [
+    {
+      "shard": "part-00001",
+      "pages": 1717,
+      "assembly_complete": true,
+      "committed_epoch": 1793733318,
+      "coverage_issues": []
+    }
+  ],
+  "model_task_counts": {
+    "chandra_task_count": 0,
+    "chart_task_count": 0,
+    "photograph_task_count": 0,
+    "map_task_count": 0,
+    "informative_picture_task_count": 0
+  },
+  "worker_cleanup": {
+    "verified": true,
+    "survivors": [],
+    "processes": 1
+  },
+  "post_completion_memory": {
+    "extraction_end": {
+      "0": {
+        "timestamp": 1793733287.3780189,
+        "current": 22091935744,
+        "anon": 21054046208,
+        "file": 956399616,
+        "peak": 27860021248,
+        "processes": [
+          {
+            "document_id": "09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af",
+            "pid": 681,
+            "ppid": 642,
+            "process_state": "R",
+            "process_start": "204934604",
+            "cpu_time_seconds": 21640.23,
+            "rss_bytes": 21204553728,
+            "children_cpu_time_seconds": 57.59,
+            "io_read_bytes": 91906048,
+            "io_write_bytes": 102400,
+            "pss_anon_bytes": 20783812608,
+            "pss_bytes": 21208358912,
+            "uss_bytes": 21207203840,
+            "command": "python",
+            "elapsed_seconds": 18027.219999999972
+          }
+        ]
+      },
+      "30": {
+        "timestamp": 1793733322.6882508,
+        "current": 1095438336,
+        "anon": 100524032,
+        "file": 960962560,
+        "peak": 27860021248,
+        "processes": []
+      },
+      "120": {
+        "timestamp": 1793733412.8441958,
+        "current": 1037877248,
+        "anon": 46706688,
+        "file": 961523712,
+        "peak": 27860021248,
+        "processes": []
+      },
+      "300": {
+        "timestamp": 1793733593.1609247,
+        "current": 1039392768,
+        "anon": 46727168,
+        "file": 962637824,
+        "peak": 27860021248,
+        "processes": []
+      }
+    },
+    "canonical_completion": {
+      "0": {
+        "timestamp": 1793733317.679574,
+        "current": 1089671168,
+        "anon": 92413952,
+        "file": 960933888,
+        "peak": 27860021248,
+        "processes": []
+      },
+      "30": {
+        "timestamp": 1793733347.732454,
+        "current": 1096998912,
+        "anon": 100098048,
+        "file": 961110016,
+        "peak": 27860021248,
+        "processes": []
+      },
+      "120": {
+        "timestamp": 1793733437.88615,
+        "current": 1040551936,
+        "anon": 46706688,
+        "file": 961724416,
+        "peak": 27860021248,
+        "processes": []
+      },
+      "300": {
+        "timestamp": 1793733618.2011075,
+        "current": 1038835712,
+        "anon": 46727168,
+        "file": 962781184,
+        "peak": 27860021248,
+        "processes": []
+      }
+    }
+  },
+  "source_compatibility": {
+    "pipeline.py": {
+      "historical": "76169053d9f74d8efe4dd10af20944a09ae49c9f67fd865755a0041bfb607444",
+      "accepted": "76169053d9f74d8efe4dd10af20944a09ae49c9f67fd865755a0041bfb607444",
+      "matches": true
+    },
+    "ocr_routing.py": {
+      "historical": "b06251fbc882522272c33a2b1aff1ee8251b17e4ddc8b7b134719f7c71397011",
+      "accepted": "b06251fbc882522272c33a2b1aff1ee8251b17e4ddc8b7b134719f7c71397011",
+      "matches": true
+    },
+    "canonical_document.py": {
+      "historical": "72a93e8c2a8ae489188bdc86fa57da64f029c9c4a2919e695f5b5547c64d494e",
+      "accepted": "72a93e8c2a8ae489188bdc86fa57da64f029c9c4a2919e695f5b5547c64d494e",
+      "matches": true
+    },
+    "canonical_training.py": {
+      "historical": "b333c1a6140e5546c25a0fbe2f21c0171022e3aa2b3931da778be9cb8865e6a8",
+      "accepted": "b333c1a6140e5546c25a0fbe2f21c0171022e3aa2b3931da778be9cb8865e6a8",
+      "matches": true
+    },
+    "dataset_output.py": {
+      "historical": "382a4fb85d5d910ca2d7bf4d4299367ef366a0068f34189a5a7cd937ded62f41",
+      "accepted": "382a4fb85d5d910ca2d7bf4d4299367ef366a0068f34189a5a7cd937ded62f41",
+      "matches": true
+    },
+    "publication_manifest.py": {
+      "historical": "e3bc5cc217bfc1786c75b37f390225b6b2bf524a7f1e6809b7407142a3d2b19a",
+      "accepted": "e3bc5cc217bfc1786c75b37f390225b6b2bf524a7f1e6809b7407142a3d2b19a",
+      "matches": true
+    },
+    "memory_guard.py": {
+      "historical": "fc28460c2e550fafedeae26f4c53dd3119a373b23d8953d99c0634ffa8618b86",
+      "accepted": "fc28460c2e550fafedeae26f4c53dd3119a373b23d8953d99c0634ffa8618b86",
+      "matches": true
+    },
+    "cpu_scheduler.py": {
+      "historical": "b237c3200b2afecbb2e1cf13199ad481649b66b2a3a95745aa437dccd0e9667b",
+      "accepted": "b237c3200b2afecbb2e1cf13199ad481649b66b2a3a95745aa437dccd0e9667b",
+      "matches": true
+    },
+    "vision.py": {
+      "historical": "20843c809094b220c722f9f3bab65d6d7a3aacbe6cd37c7e26159a892e1a70dd",
+      "accepted": "20843c809094b220c722f9f3bab65d6d7a3aacbe6cd37c7e26159a892e1a70dd",
+      "matches": true
+    },
+    "chandra_worker.py": {
+      "historical": "45983b1fe99687816b3c7141792a0cec520f2b544a934684c46a4600de38d7a8",
+      "accepted": "45983b1fe99687816b3c7141792a0cec520f2b544a934684c46a4600de38d7a8",
+      "matches": true
+    }
+  },
+  "issues": [],
+  "evidence": {
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-1-long-launch-fix-2026-11-03/live-controller/controller-state.json": {
+      "sha256": "d3b98d518b862ce6c839d0bb36f5b6b9c85e9cd813ea53576301d764dd41bc7e",
+      "bytes": 4350
+    },
+    "/gpfs/fs7/ssc/ssc_dsai/.cache/round3-1-long-launch-fix-2026-11-03/validation-root/admission.json": {
+      "sha256": "f08e0ef59413c4f8f7c7ef4984569bd43ce15842bf35ca8d1a533a54c2523458",
+      "bytes": 2840
+    },
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-1-long-launch-fix-2026-11-03/cleanup-audit.json": {
+      "sha256": "84d52ddd94b3470f1ac4f346d00d6eebeed9456572980b54258fd0d79e122f77",
+      "bytes": 332
+    },
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-1-long-launch-fix-2026-11-03/output-integrity.json": {
+      "sha256": "32702a4b2a4834fdae54f413bdd4ddacc430b6ba7d16edfa43044be74f67a941",
+      "bytes": 253
+    },
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-1-long-launch-fix-2026-11-03/long-pdf-validation.json": {
+      "sha256": "d669094a5a74ffa20b85d0202ba5fb2e059c2b50a7c21d466906447a719585a8",
+      "bytes": 18000
+    },
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-1-long-launch-fix-2026-11-03/long-pdf-memory.json": {
+      "sha256": "2a2e3d5fa2f9d124cae989b234d7f5cdd49ae70962f7d193c3376c1ff4a6d836",
+      "bytes": 4253
+    },
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-1-long-launch-fix-2026-11-03/long-pdf-runtime.json": {
+      "sha256": "6942497a6795124cfc07e3cf794c9cdced20a91a113c981a5a50bf90c69caf76",
+      "bytes": 5163
+    },
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-1-long-launch-fix-2026-11-03/document-artifacts/09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af/routing_manifest.json": {
+      "sha256": "fa2e71ddb3f27811c55fc0aadad18d851dd1f6c09ab621216734e34f1bf7cf1d",
+      "bytes": 12126640
+    },
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-freeze.json": {
+      "sha256": "e6e387acbd00ba85c27e26f84af033cab806fd6dfe05f35e1eaec13e7f66d422",
+      "bytes": 25971
+    },
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2-controlled-long-recovery-20261104/1717-natural-completion-review.json": {
+      "sha256": "3667ee69798a3ee269956f506f9a8026420b0c59f28ae64b1abdf2883efd307d",
+      "bytes": 12677
+    },
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/1717-current-accounting.json": {
+      "sha256": "52422115170a3c594712db4c78fc5c5da7a4cfe02767b9ac4099d47e3012d67c",
+      "bytes": 801
+    },
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/1717-current-owner-check.json": {
+      "sha256": "c458fa074fcfeeed2eb34a05d4767d3535fd51fe05498a2f8c7622fa1b28701d",
+      "bytes": 443
+    },
+    "/gpfs/fs7/ssc/ssc_dsai/.cache/round3-1-long-launch-fix-2026-11-03/validation-root/dataset/published.json": {
+      "sha256": "bf5bdfbf696568cdfe2445c2bd6470c3ee782786a5a7696c93e305e09fe494b3",
+      "bytes": 1667
+    },
+    "/gpfs/fs7/ssc/ssc_dsai/.cache/round3-1-long-launch-fix-2026-11-03/validation-root/dataset/documents/part-00000.parquet": {
+      "sha256": "a6cc7408bb01b577035b6935194f31d3cfd2e06b199d72befaa0047402e28087",
+      "bytes": 4995
+    },
+    "/gpfs/fs7/ssc/ssc_dsai/.cache/round3-1-long-launch-fix-2026-11-03/validation-root/dataset/documents/part-00001.parquet": {
+      "sha256": "2821205d82a57826ad1c9342e7d1c0feee333b00262ad49ae3123c5b3cfa73d7",
+      "bytes": 6338401
+    },
+    "/gpfs/fs7/ssc/ssc_dsai/.cache/round3-1-long-launch-fix-2026-11-03/validation-root/dataset/provenance/part-00001.parquet": {
+      "sha256": "a56a1378d78f3c6fe6bcc4214629cb11175342e7d7c98268c2b93c5749887bfb",
+      "bytes": 5677
+    },
+    "/gpfs/fs7/ssc/ssc_dsai/.cache/round3-1-long-launch-fix-2026-11-03/validation-root/dataset/assets/part-00001.index.parquet": {
+      "sha256": "3d64cba0652388a8969fb82c74cdc50d62fd164279f85c3346987d26c7cc064f",
+      "bytes": 563
+    },
+    "/gpfs/fs7/ssc/ssc_dsai/.cache/round3-1-long-launch-fix-2026-11-03/validation-root/dataset/assets/part-00001.tar": {
+      "sha256": "84ff92691f909a05b224e1c56abb4864f01b4f8e3c854e4bb4c7baf1d3f6d652",
+      "bytes": 10240
+    },
+    "/gpfs/fs7/ssc/ssc_dsai/.cache/round3-1-long-launch-fix-2026-11-03/validation-root/dataset/documents/part-00002.parquet": {
+      "sha256": "34767cfa243f4ebb4a9b5d41ba21f9f5e7a4fd9086ad70dc1cda3f8f2fd89259",
+      "bytes": 30465
+    }
+  }
+}

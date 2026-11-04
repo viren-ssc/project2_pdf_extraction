@@ -1,0 +1,12 @@
+{
+  "at": "2026-11-04T19:17:12.470469+00:00",
+  "lease": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-1-long-launch-fix-2026-11-03/validation-controller-ownership/elastic-owner.lock",
+  "method": "non-acquiring POSIX F_GETLK",
+  "lease_free": true,
+  "holder_pid": null,
+  "controller_stopped_at": 1793733845.2213626,
+  "observed_at": 0,
+  "document_claim": null,
+  "other_claims": {},
+  "registered_jobs_positive_terminal": true
+}

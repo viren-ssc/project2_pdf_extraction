@@ -1,0 +1,17 @@
+{
+  "returncode": 0,
+  "stdout": "11792729|vib000|elastic-5389c5560ac7-chandra-0-52c439a6|RUNNING|2026-11-04T15:41:48|Unknown|0:0\n11792730|vib000|elastic-5389c5560ac7-chandra-1-6a8843dc|RUNNING|2026-11-04T15:41:48|Unknown|0:0\n11792731|vib000|elastic-5389c5560ac7-chandra-2-2c6a7d38|RUNNING|2026-11-04T15:41:48|Unknown|0:0\n11792732|vib000|elastic-5389c5560ac7-chandra-3-85fec5ff|RUNNING|2026-11-04T15:41:48|Unknown|0:0\n11792733|vib000|elastic-5389c5560ac7-chandra-4-a904cd37|RUNNING|2026-11-04T15:41:48|Unknown|0:0\n11792734|vib000|elastic-5389c5560ac7-chandra-5-7dde1294|RUNNING|2026-11-04T15:41:48|Unknown|0:0\n11792735|vib000|elastic-5389c5560ac7-granite-0-fbd3ded0|RUNNING|2026-11-04T15:41:48|Unknown|0:0\n11792736|vib000|elastic-5389c5560ac7-granite-1-80eef333|RUNNING|2026-11-04T15:41:48|Unknown|0:0\n",
+  "stderr": "",
+  "argv": [
+    "sacct",
+    "-M",
+    "gpsc7",
+    "-j",
+    "11792729,11792730,11792731,11792732,11792733,11792734,11792735,11792736",
+    "-X",
+    "-n",
+    "-P",
+    "--format=JobIDRaw,User,JobName%100,State,Start,End,ExitCode"
+  ],
+  "at": "2026-11-04T19:14:31.011206+00:00"
+}

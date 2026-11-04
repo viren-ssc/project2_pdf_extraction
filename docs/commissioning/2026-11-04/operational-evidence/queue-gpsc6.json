@@ -1,0 +1,16 @@
+{
+  "returncode": 0,
+  "stdout": "805636|vib000|ocr-r31p-231999a279-support-parallel-1753-g2-987ced7b|RUNNING|2026-11-04T16:05:02|3:09:28|ib13be-007\n805623|vib000|ocr-r31-95688c5f8c-support-parallel-1745-g2-48f65d63|RUNNING|2026-11-04T15:47:28|3:27:02|ib13be-005\n805638|vib000|ocr-r31p-231999a279-long-6eb3ea3f4ba76a9f85b6-g3-3a77038a|RUNNING|2026-11-04T16:05:17|3:09:13|ib13be-010\n805625|vib000|ocr-r31-95688c5f8c-long-9415f04b8b59279c119f-g2-b9051c06|RUNNING|2026-11-04T15:47:43|3:26:47|ib13be-006\n",
+  "stderr": "",
+  "argv": [
+    "squeue",
+    "-M",
+    "gpsc6",
+    "-u",
+    "vib000",
+    "-h",
+    "-o",
+    "%i|%u|%j|%T|%S|%M|%R"
+  ],
+  "at": "2026-11-04T19:14:30.973791+00:00"
+}

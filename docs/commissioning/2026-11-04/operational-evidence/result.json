@@ -1,0 +1,54 @@
+{
+  "at": "2026-11-04T19:18:53.799679+00:00",
+  "scheduler_access": "RESTORED",
+  "scheduler_assessment": "All four cluster-specific queues and gpsc5/6/7 accounting queries succeeded without environment/auth changes. Earlier shared database-connection refusal appears transient; underlying infrastructure cause not independently established.",
+  "clearance_1717": "PASSED",
+  "certificate": {
+    "path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-operational-gate-closure-20261104/20261104T191430Z/1717-reviewed-clearance.json",
+    "sha256": "17905c08e8fc4f75b1aa4ee7d3aaf265ac8c128a85ffd7cef07527387a3328e5"
+  },
+  "historical_cleanup_limitation_preserved": true,
+  "recoveries": {
+    "1745": {
+      "status": "RUNNING",
+      "scheduler_job": "gpsc6/805625",
+      "authoritative_state": "running",
+      "published": false,
+      "claim_retained": true
+    },
+    "1753": {
+      "status": "RUNNING",
+      "scheduler_job": "gpsc6/805638",
+      "authoritative_state": "running",
+      "published": false,
+      "claim_retained": true
+    }
+  },
+  "recovery_supervisor": {
+    "job": "gpsc5/6370516",
+    "status": "FAILED",
+    "exit_code": "1:0",
+    "ended": "2026-11-04T19:03:58",
+    "reason": "Scheduler outage; accepted shutdown checks unresolved",
+    "replacement_started": false
+  },
+  "recovery_gpu_jobs_running": 8,
+  "recovery_quiescence": "NOT VERIFIED",
+  "release_gates": "BLOCKED",
+  "ten_k_submission": false,
+  "job_id": null,
+  "real_ten_k_processing_verified": false,
+  "new_ten_k_publications": 0,
+  "original_publications": 4,
+  "source_files_verified": 114,
+  "original_cohort": 10000,
+  "validated_launcher_unchanged": true,
+  "additional_gpu_fleet_allocated": false,
+  "blockers": [
+    "1745 and 1753 still processing, unpublished, with retained CPU claims",
+    "Both need genuine strict terminal/publication/model/memory/cleanup clearance",
+    "Independent recovery supervisor failed during the scheduler outage; original owner controllers are durably stopped while workers/support jobs remain live. No duplicate/replacement supervisor started.",
+    "Recovery quiescence and existing owner exclusion cannot pass while those jobs/claims remain"
+  ],
+  "preflight_result": "Blocked before resource allocation: Final-source long recovery gate not cleared"
+}

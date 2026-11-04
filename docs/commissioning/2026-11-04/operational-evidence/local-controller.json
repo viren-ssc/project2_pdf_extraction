@@ -1,0 +1,10 @@
+{
+  "returncode": 0,
+  "stdout": "Slurmctld(primary) at ib12fe-001 is UP\nSlurmctld(backup1) at ib12fe-002 is UP\nSlurmctld(backup2) at ib12fe-003 is UP\n",
+  "stderr": "",
+  "argv": [
+    "scontrol",
+    "ping"
+  ],
+  "at": "2026-11-04T19:14:31.042349+00:00"
+}
