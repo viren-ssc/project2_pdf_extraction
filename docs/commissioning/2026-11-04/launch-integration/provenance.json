@@ -1,0 +1,104 @@
+[
+  {
+    "file": "continuation/continuation.py.txt",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/continuation.py",
+    "sha256": "9e20a5ede6d92b22c2241073ea49c575d668752c2eb47b476287e41cd6d9c146",
+    "bytes": 25933
+  },
+  {
+    "file": "continuation/supervisor.py.txt",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/supervisor.py",
+    "sha256": "5f163d36ced0482d8588af33479465c42e6ec6f794f36ed6c7d89acaba01c49f",
+    "bytes": 340
+  },
+  {
+    "file": "continuation/test_continuation.py.txt",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/test_continuation.py",
+    "sha256": "5a315e23cd48b2b32fec33df4afff7c7a7d6010bf27543d8a053293be3a4c9a7",
+    "bytes": 31050
+  },
+  {
+    "file": "continuation/operator-config.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/operator-config.json",
+    "sha256": "bce370c9c62f902555182c518e0116bc57b185f89dd0d287a6f0ca292fffc190",
+    "bytes": 2020
+  },
+  {
+    "file": "continuation/OPERATIONS.md",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/OPERATIONS.md",
+    "sha256": "0c8a1e7960aa3b34adc5e8712d0c2f60a6978a38453e64ba9a3da091943d6395",
+    "bytes": 13785
+  },
+  {
+    "file": "continuation/test-evidence.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/test-evidence.json",
+    "sha256": "42fe9f2816d9e791ac135ece5623675c17bd084017fcb897f3f210f65171f315",
+    "bytes": 13341
+  },
+  {
+    "file": "continuation/validation-results.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/validation-results.json",
+    "sha256": "937ff25d7a8d99eb0a93a4eb6ccdb35298691fcda088ae633f2378db8f8e8a18",
+    "bytes": 720
+  },
+  {
+    "file": "continuation/evidence-integrity.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/evidence-integrity.json",
+    "sha256": "9e60401d1201610b6a44cda602efa4c4168a1cbfc28d28636fc4712fcdccb48f",
+    "bytes": 3668
+  },
+  {
+    "file": "continuation/real-input-inspect.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/real-input-inspect.json",
+    "sha256": "22b179b3d390fce9b19d2778ac261cb61074a74a695486530c09217abf790b91",
+    "bytes": 4271
+  },
+  {
+    "file": "launcher/launch.py.txt",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/launch.py",
+    "sha256": "793a3e429fd1e33b2e5c7712eabf2fd88feaf539a195d17c5073601d0023f936",
+    "bytes": 13535
+  },
+  {
+    "file": "launcher/supervisor.py.txt",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/supervisor.py",
+    "sha256": "b4600d2287de8d34e7072da5d3ef5c936f7dad36e3183021109160c8c826d5bb",
+    "bytes": 600
+  },
+  {
+    "file": "launcher/test_launch.py.txt",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/test_launch.py",
+    "sha256": "a1162488258cc01920457df9c2e4e99a3871870937765fd02dba337fa9926ef7",
+    "bytes": 11062
+  },
+  {
+    "file": "launcher/run-config.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/run-config.json",
+    "sha256": "549180717451d3f907d44c25b976a3a145e244ec47f32cfeb6beffc98825bec6",
+    "bytes": 16538
+  },
+  {
+    "file": "launcher/launch-gate.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/launch-gate.json",
+    "sha256": "17ff8e18e0d1cbc0ddfbbf3385a8e11449f17560f75f66f05b60c2dfc3f2ed0d",
+    "bytes": 294
+  },
+  {
+    "file": "launcher/OPERATIONS.md",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/OPERATIONS.md",
+    "sha256": "fe0c6910a87837a5f09aafdaf787cd95e574861208a17f2186b6a9718053f089",
+    "bytes": 5625
+  },
+  {
+    "file": "launcher/tests.log",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/tests.log",
+    "sha256": "fbaaa408a6b43e36850e13f1f3e35c2e7e95ef5ddf3772550c8a66e48fdac5a9",
+    "bytes": 4767
+  },
+  {
+    "file": "launcher/validated-package.json",
+    "original_path": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/validated-package.json",
+    "sha256": "ddc3d21f7a6e5b5451d27e1f97e6cd1adb9fe4147f2945075105c9077b9aec51",
+    "bytes": 3851
+  }
+]

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""External transport and one-shot integration. Frozen OCR and adapter untouched."""
+import argparse,contextlib,datetime,fcntl,getpass,hashlib,json,os,shlex,subprocess,sys,time,uuid,threading,signal
+from pathlib import Path
+BASE=Path(__file__).resolve().parent
+ADAPTER=BASE.parent/'continuation-implementation-20261104'
+sys.path.insert(0,str(ADAPTER));import continuation as c
+CONFIG=ADAPTER/'operator-config.json'
+PYTHON='/gpfs/fs7/ssc/ssc_dsai/.cache/envs/vib000/canai-rag/bin/python'
+SCRIPTS=('slurm/s1/run_elastic_lane.sh','slurm/s1/run_elastic_consumers.sh','slurm/final/run_chandra_vllm.sh','slurm/final/run_granite_vllm.sh','slurm/s1/run_commissioning_supervisor.sh')
+def transport(config,argv):
+ argv=list(map(str,argv))
+ if not argv or argv[0]!='sbatch':return argv
+ allowed={str(Path(config['source'])/s) for s in SCRIPTS}
+ if argv[-1] not in allowed:raise c.Blocked('Unreviewed Slurm script transport')
+ return argv[:-1]+['--wrap=exec /bin/bash '+shlex.quote(argv[-1])]
+@contextlib.contextmanager
+def transports(config,er,ms):
+ command=er.command;reconcile=ms.reconcile_once;runtime_reconcile=er.reconcile_once
+ def submit(argv):
+  p=subprocess.run(transport(config,argv),capture_output=True,text=True,timeout=40)
+  # A nonzero client exit is not proof that Slurm rejected a submission.
+  # Accepted reconciler retains uncertainty on timeout and quarantines the slot.
+  if p.returncode:raise subprocess.TimeoutExpired(argv,40,output=p.stdout,stderr=p.stderr)
+  return p
+ def models(root,project,**kwargs):
+  if kwargs.get('submit') is not None:raise c.Blocked('Conflicting model submit transport')
+  return reconcile(root,project,submit=submit,**kwargs)
+ er.command=lambda argv:command(transport(config,argv));ms.reconcile_once=models;er.reconcile_once=models
+ try:yield
+ finally:er.command=command;ms.reconcile_once=reconcile;er.reconcile_once=runtime_reconcile
+
+def query(argv):return subprocess.run(argv,capture_output=True,text=True,check=True,timeout=40).stdout
+
+def recovery_quiescent(config,ms,*,get=query):
+ bridge=c.read(BASE.parent/'round3-2b-long-recovery-bridge-20261104/bridge-config.json')
+ jobs={('gpsc5','6370516'):'recovery-bridge-1745-1753'}
+ prefixes=[]
+ for x in bridge['recoveries'].values():
+  s=c.read(Path(x['controller'])/'controller-state.json')
+  if s.get('run_id')!=x['run_id'] or s.get('deployment')!=x['deployment']:raise c.Blocked('Recovery owner changed')
+  if not s.get('controller_stopped_at') or s.get('observed_at')!=0:raise c.Blocked('Recovery controller not durably quiescent')
+  prefixes.append('ocr-'+x['deployment']+'-')
+  for group in ('lanes','long_jobs','support_jobs'):
+   for row in s.get(group,{}).values():
+    if row.get('submission_uncertain') or row.get('needs_guidance'):raise c.Blocked('Recovery submission uncertain')
+    if row.get('job_id'):jobs[(row['cluster'],str(row['job_id']))]=row['submission_name']
+  ledger=c.read(Path(x['root'])/'admission.json')
+  if any(row.get('claim') for row in ledger.get('active',{}).values()):raise c.Blocked('Recovery claims remain')
+ for cluster in ('gpsc5','gpsc6','gpsc7','gpsc8'):
+  for line in get(['squeue','-M',cluster,'-h','-u',getpass.getuser(),'-o','%i|%u|%j|%T']).splitlines():
+   f=line.split('|')
+   if len(f)!=4:raise c.Blocked('Malformed recovery scheduler census')
+   if f[2].startswith(tuple(prefixes)) or f[2]=='recovery-bridge-1745-1753':raise c.Blocked('Recovery owner/worker still live')
+ for (cluster,job),name in jobs.items():
+  rows=get(['sacct','-M',cluster,'-j',job,'-X','-n','-P','--format=JobIDRaw,User,JobName%100,State']).splitlines()
+  matched=[line.split('|') for line in rows if line.split('|')[0]==job]
+  if len(matched)!=1 or matched[0][1:3]!=[getpass.getuser(),name] or matched[0][3].split('+')[0].split()[0] not in ms.DEAD_STATES:raise c.Blocked('Recovery job lacks positive terminal accounting: '+cluster+'/'+job)
+ return True
+
+@contextlib.contextmanager
+def recovery_exclusion(config):
+ # Reuse the exact two recovery ownership leases. Holding them after verified
+ # shutdown prevents the existing bridge from restarting these document owners.
+ from elastic_capacity import deployment_lease
+ bridge=c.read(BASE.parent/'round3-2b-long-recovery-bridge-20261104/bridge-config.json')
+ with contextlib.ExitStack() as stack:
+  tokens=[]
+  for pages in ('1745','1753'):
+   directory=Path(bridge['recoveries'][pages]['ownership_directory'])
+   if not (directory/'elastic-owner.lock').is_file():raise c.Blocked('Existing recovery lease missing')
+   tokens.append(stack.enter_context(deployment_lease(directory)))
+  for token in tokens:token.verify()
+  yield tokens
+
+def supervisor_quiescent(*,get=query):
+ for line in get(['squeue','-M','gpsc5','-h','-u',getpass.getuser(),'-o','%i|%u|%j|%T']).splitlines():
+  f=line.split('|')
+  if len(f)!=4:raise c.Blocked('Malformed supervisor census')
+  if f[2].startswith('continuation-80c5599ce1e8') and f[0]!=os.environ.get('SLURM_JOB_ID'):raise c.Blocked('Existing 10K supervisor allocation')
+ return True
+
+def verify_package():
+ manifest=c.read(BASE/'validated-package.json')
+ if manifest.get('status')!='PASS':raise c.Blocked('Integration tests not accepted')
+ for p,h in manifest['sha256'].items():
+  if c.sha(p)!=h:raise c.Blocked('Validated integration dependency changed: '+p)
+
+def preflight(config,*,live=True):
+ er,ms,freeze=c.load(config);c.gate(config,freeze)
+ r,control,session=c.paths(config)
+ recovery_quiescent(config,ms);supervisor_quiescent()
+ with c.supervisor_lock(control),er.deployment_lease(r['services']) as token:
+  token.verify();s=c.check_authority(config,ms);c.scheduler_quiescent(r,s,ms);c.storage_gate(r,s)
+  c.preserve(c.read(config['initial_output_baseline'])['outputs'],c.output_snapshot(config))
+  for p,h in config['immutable_inputs'].items():
+   if c.sha(p)!=h:raise c.Blocked('Immutable original input changed')
+  # Existing guarded lease validates explicit disposition and all startup gates.
+  # Inspect the approval itself here before allocating any model services.
+  dispositions=c.read(config['release_gates']).get('historical_exhausted_dispositions',{})
+  for lane in s.get('long_jobs',{}).values():
+   if lane.get('attempt',0)>=3 and not lane.get('allocation_exhausted') and lane['document_id'] not in dispositions:raise c.Blocked('Required exhausted disposition missing')
+  for doc,d in dispositions.items():
+   e=d['evidence'];row=c.read(e['path'])
+   if c.sha(e['path'])!=e['sha256'] or row.get('approved') is not True or row.get('document_id')!=doc or row.get('action')!='retain_exhausted' or row.get('source_inventory_sha256')!=freeze['inventory_sha256']:raise c.Blocked('Disposition approval invalid')
+ if live:
+  query(['quota','-s'])
+  query(['sbatch','--test-only','--clusters=gpsc6','--partition=standard','--account=ssc_dsai','--qos=low','--nodes=1','--ntasks=1','--cpus-per-task=40','--mem=144000M','--time=48:00:00','--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04','--wrap=true'])
+  args=supervisor_argv(config,'preflight-only')
+  query(args[:-1]+['--test-only',args[-1]])
+  query(['sbatch','--test-only','--clusters=gpsc7','--partition=gpu_a100','--account=ssc_dsai__gpu_a100','--nodes=1','--ntasks=1','--cpus-per-task=8','--mem=64G','--gres=gpu:1','--time=18:00:00','--requeue','--signal=B:TERM@120','--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04','--wrap=true'])
+ return dict(passed=True,source_inventory_sha256=freeze['inventory_sha256'],deployment=r['deployment'],at=time.time())
+
+def supervisor_argv(config,name):
+ return transport(config,['sbatch','--parsable','--clusters=gpsc5','--partition=standard','--account=ssc_dsai','--qos=low','--nodes=1','--ntasks=1','--cpus-per-task=2','--mem=16G','--time=48:00:00','--no-requeue','--signal=B:TERM@600','--job-name='+name,'--comment=image=registry.maze.science.gc.ca/ssc-hpcs/generic-job:ubuntu24.04','--output='+str(BASE/'continuation-%j.out'),'--error='+str(BASE/'continuation-%j.err'),'--export=ALL,SUPERVISOR_RUN_DIRECTORY='+str(BASE)+',PROJECT_ROOT='+config['source'],str(Path(config['source'])/SCRIPTS[-1])])
+
+def one_shot(config,*,check=None,submit=None,directory=BASE):
+ check=check or (lambda:preflight(config));submit=submit or (lambda argv:subprocess.run(argv,capture_output=True,text=True,timeout=40))
+ directory=Path(directory);record=directory/'submission.json'
+ with (directory/'submission.lock').open('a+b') as lock:
+  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  if record.exists():raise c.Blocked('Existing durable submission intent; reconcile, never resubmit')
+  proof=check() # No GPU provisioning or intent is created if clearance is pending.
+  name='continuation-80c5599ce1e8-'+uuid.uuid4().hex[:12];argv=supervisor_argv(config,name)
+  row=dict(status='INTENT_ACKNOWLEDGMENT_UNCERTAIN',name=name,user=getpass.getuser(),cluster='gpsc5',created_at=time.time(),argv=argv,preflight=proof,config_sha256=c.sha(CONFIG),release_gates_sha256=c.sha(config['release_gates']),package_sha256=c.sha(BASE/'validated-package.json'))
+  c.atomic(record,row)
+  try:p=submit(argv)
+  except Exception as exc:
+   row.update(error=repr(exc));c.atomic(record,row);raise
+  row.update(returncode=p.returncode,stdout=p.stdout,stderr=p.stderr)
+  ack=p.stdout.strip().split(';')
+  if p.returncode==0 and len(ack)==2 and ack[0].isdigit() and ack[1]=='gpsc5':row.update(status='SUBMITTED',job_id=ack[0],acknowledged_at=time.time())
+  c.atomic(record,row)
+  if row['status']!='SUBMITTED':raise c.Blocked('Ambiguous acknowledgment retained; no retry')
+  return row
+
+def reconcile(directory=BASE,*,get=query):
+ directory=Path(directory)
+ with (directory/'submission.lock').open('a+b') as lock:
+  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);p=directory/'submission.json';row=c.read(p)
+  since=datetime.datetime.fromtimestamp(row['created_at']-60,datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
+  lines=get(['sacct','-M','gpsc5','-X','-n','-P','--name='+row['name'],'-S',since,'--format=JobIDRaw,User,JobName%100']).splitlines()
+  lines+=get(['squeue','-M','gpsc5','-h','-u',row['user'],'-n',row['name'],'-o','%i|%u|%j']).splitlines()
+  ids={f[0] for line in lines if len(f:=line.split('|'))>=3 and f[0].isdigit() and f[1:3]==[row['user'],row['name']]}
+  if len(ids)!=1 or row.get('job_id') and row['job_id'] not in ids:raise c.Blocked('Submission unresolved or conflicting; no resubmission permitted')
+  row.update(job_id=next(iter(ids)),status='SUBMITTED_RECOVERED',reconciled_at=time.time());c.atomic(p,row);return row
+
+def checkpoint(config,ms):
+ r,control,session=c.paths(config);state=c.check_authority(config,ms,baseline=False)
+ before=c.read(config['initial_output_baseline'])['outputs'];after=c.output_snapshot(config);c.preserve(before,after)
+ rows=[line.split('|') for line in query(['squeue','-M','gpsc5,gpsc6,gpsc7,gpsc8','-h','-u',getpass.getuser(),'-o','%i|%u|%j|%T']).splitlines()]
+ registered=[lane for group in ('lanes','long_jobs') for lane in state.get(group,{}).values()]
+ running=[lane for lane in registered if any(len(f)==4 and f==[str(lane.get('job_id')),getpass.getuser(),lane.get('submission_name'),'RUNNING'] for f in rows)]
+ health=c.gpu_health(config,ms);new=sorted(set(after['published'])-set(before['published']))
+ fresh=0<time.time()-state.get('observed_at',0)<60 and not state.get('controller_stopped_at')
+ row=dict(at=time.time(),controller_running=fresh,running_cpu_allocations=len(running),newly_published_documents=len(new),new_publication_identities=new,original_publications_preserved=True,gpu_ready=health['ready'],real_processing_verified=bool(fresh and running and new and health['ready']),note='Early operational checkpoint; full stopped semantic/output audit remains required.')
+ c.atomic(BASE/'operational-checkpoint.json',row);return row
+
+def controller():
+ verify_package();config=c.read(CONFIG)
+ preflight(config)
+ er,ms,_=c.load(config)
+ with recovery_exclusion(config) as recovery_tokens,transports(config,er,ms):
+  preflight(config)
+  health=c.gpu_start(config,execute=True,warm_seconds=3600)
+  if not health['ready']:raise c.Blocked('GPU warmup deadline; no CPU admission')
+  # Recheck recovery exclusion and certificates after warmup, before CPU startup.
+  preflight(config)
+  done=threading.Event()
+  def observe():
+   while not done.wait(60):
+    try:
+     for token in recovery_tokens:token.verify()
+    except Exception as exc:
+     c.atomic(BASE/'recovery-exclusion-fault.json',dict(error=repr(exc),at=time.time()));os.kill(os.getpid(),signal.SIGTERM);return
+    try:checkpoint(config,ms)
+    except Exception as exc:c.atomic(BASE/'checkpoint-pending.json',dict(error=repr(exc),at=time.time(),real_processing_verified=False))
+  monitor=threading.Thread(target=observe,daemon=True);monitor.start()
+  try:c.run(config,execute=True)
+  finally:done.set();monitor.join(5)
+
+if __name__=='__main__':
+ parser=argparse.ArgumentParser();parser.add_argument('action',choices=['preflight','submit','reconcile','checkpoint']);parser.add_argument('--execute',action='store_true');a=parser.parse_args()
+ try:
+  verify_package();config=c.read(CONFIG)
+  if a.action=='submit':
+   if not a.execute:raise c.Blocked('--execute required')
+   out=one_shot(config)
+  elif a.action=='reconcile':out=reconcile()
+  elif a.action=='checkpoint':
+   _,ms,_=c.load(config);out=checkpoint(config,ms)
+  else:out=preflight(config)
+  print(json.dumps(out,indent=2))
+ except Exception as exc:
+  c.atomic(BASE/'last-result.json',dict(action=a.action,status='BLOCKED',error=repr(exc),at=time.time()));print(str(exc),file=sys.stderr);raise SystemExit(2)

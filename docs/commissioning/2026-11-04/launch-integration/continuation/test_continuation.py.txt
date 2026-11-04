@@ -1,0 +1,320 @@
+"""Disposable integration proofs; scheduler/HTTP and expensive extraction boundaries fake.
+Real accepted controller, lease, claim, commit, Parquet/TAR and publication code run.
+"""
+import argparse, contextlib, hashlib, json, os, shutil, subprocess, sys, tempfile, time, unittest
+from pathlib import Path
+from unittest.mock import patch
+import continuation as c
+BASE=Path(__file__).resolve().parent
+SOURCE=BASE/'accepted-source'
+sys.path.insert(0,str(SOURCE/c.FINAL))
+import elastic_runtime as er, model_services as ms
+from elastic_capacity import Config,initial,bind_root,deployment_lease
+from resource_admission import Admission
+from work_units import WorkUnit
+from unit_runner import run_cpu,run_commit
+from warc_pipeline import command_publish
+from test_rolling_admission import planned_unit,fixture_materialize,simulated_extract
+EVIDENCE={}
+
+def fixture(parent):
+ root=parent/'P0';root.mkdir(mode=0o700);control=parent/'original-10k';control.mkdir();services=parent/'services';services.mkdir();session=parent/'session';session.mkdir()
+ unit,docs=planned_unit(root,'g0001-u00000','ABCD');later,more=planned_unit(root,'g0002-u00000','EFGH')
+ with patch('unit_runner._materialize_and_inspect',fixture_materialize),patch('unit_runner._extract',simulated_extract):
+  assert run_cpu(unit,[],1)['extracted']==4
+ assert run_commit(unit)['committed']==4
+ command_publish(argparse.Namespace(root=str(root),target_documents=10000,flush=True))
+ # Retain a genuine pre-interruption extraction failure, exhausted failure and staged extraction.
+ later.record(more['F']['document_id'],'transient_failure',error='infrastructure before interruption')
+ for _ in range(3):later.record(more['G']['document_id'],'transient_failure',error='bounded exhausted history')
+ membership={str(root):{u.unit_id:[d['document_id'] for d in u.documents()] for u in (unit,later)}};ms.atomic(control/'planned-membership.json',membership)
+ ids=sorted(d for units in membership.values() for ds in units.values() for d in ds);cohort=dict(count=len(ids),sha256=hashlib.sha256(''.join(d+'\n' for d in ids).encode()).hexdigest());ms.atomic(parent/'cohort.json',cohort)
+ cfg=Config();s=initial(control.name,'fixture-deployment',cfg);s.update(observed_at=0,controller_stopped_at=time.time());ms.atomic(control/'controller-state.json',s);ms.atomic(control/'scaling-policy.json',s['config'])
+ ms.atomic(services/'services.json',dict(schema='owned-model-services-1',deployment=s['deployment'],user=c.getpass.getuser(),desired=dict(c.KINDS),slots={}));ms.atomic(services/'client-budget.json',{'aggregate_endpoint_concurrency':8});bind_root(root,control/'controller-state.json',s['run_id'],s['deployment'])
+ r=dict(evidence=str(control),run_id=control.name,deployment=s['deployment'],roots=[str(root)],services=str(services));ms.atomic(parent/'original.json',r)
+ freeze=c.read(BASE/'accepted-freeze.json');longs={}
+ for pages in (1717,1745,1753):
+  f=parent/f'long-{pages}.json';ms.atomic(f,dict(passed=True,pages=pages,document_id=c.LONG_IDS[str(pages)],source_inventory_sha256=freeze['inventory_sha256'],fixture_only=True));longs[str(pages)]=dict(path=str(f),sha256=c.sha(f))
+ ms.atomic(parent/'gates.json',dict(source_inventory_sha256=freeze['inventory_sha256'],long_recovery_passed=True,long_evidence=longs,fixture_only=True))
+ config=dict(source=str(SOURCE),freeze=str(BASE/'accepted-freeze.json'),original_run_config=str(parent/'original.json'),session=str(session),cohort_evidence=str(parent/'cohort.json'),release_gates=str(parent/'gates.json'),budget_seconds=.02)
+ return config,unit,later,more
+
+class ContinuationTests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory(prefix='continuation-disposable-');self.addCleanup(self.tmp.cleanup);self.config,self.unit,self.later,self.docs=fixture(Path(self.tmp.name));self.r,self.control,self.session=c.paths(self.config)
+ def guard(self):return c.guarded_lease(deployment_lease,self.config,ms,c.verify_source(self.config))
+ def patches(self):
+  stack=contextlib.ExitStack();stack.enter_context(patch('continuation.storage_gate',return_value=None));stack.enter_context(patch('continuation.scheduler_quiescent',return_value=True));stack.enter_context(patch('continuation.gpu_health',return_value={'ready':True}));return stack
+ def test_real_controller_start_stop_restart_twice_no_duplicate_publication(self):
+  before=c.output_snapshot(self.config);history=self.later.journal_path.read_bytes();ms.atomic(self.control/'DRAIN',{'historical':True});ms.atomic(self.control/'STOP',{'historical':True});ms.atomic(self.control/'final-result.json',{'historical':True})
+  class Adapter:
+   def __init__(self,*a):self.roots=self_outer.r['roots']
+   def schedule_reconciliation(self,*a):pass
+   def collect(self,s,now):return dict(valid=False,timestamp=now,deployment=s['deployment'])
+   def apply(self,*a):raise AssertionError('Invalid observations must never allocate')
+  self_outer=self
+  with self.patches(),patch('elastic_runtime.Slurm',Adapter):
+   for _ in range(3):c.run(self.config,execute=True)
+  after=c.output_snapshot(self.config);c.preserve(before,after);self.assertEqual(len(after['published']),4);self.assertEqual(history,self.later.journal_path.read_bytes());self.assertTrue((self.control/'STOP').exists());self.assertEqual(c.read(self.control/'final-result.json'),{'historical':True});self.assertTrue(c.read(self.control/'controller-state.json')['controller_stopped_at'])
+  EVIDENCE['real_controller_three_starts']=dict(published=4,immutable_files=len(before['immutable_files']),duplicate_publications=0,history_unchanged=True,old_markers_retained=True)
+ @patch.dict(os.environ,{'OCR_LANE_ID':'P0-L0','OCR_LANE_GENERATION':'1','SLURM_JOB_ID':'fixture-101'})
+ def test_resume_real_claim_extraction_commit_publication_and_repeat(self):
+  before=c.output_snapshot(self.config)
+  with self.patches(),self.guard():
+   s=c.read(self.control/'controller-state.json');self.assertNotIn('controller_stopped_at',s);s['observed_at']=time.time();s['lanes']['P0-L0']=dict(root=self.r['roots'][0],generation=1,job_id='fixture-101',status='ACTIVE',scheduler_state='RUNNING');ms.atomic(self.control/'controller-state.json',s)
+   with patch('unit_runner._materialize_and_inspect',fixture_materialize),patch('unit_runner._extract',simulated_extract):result=run_cpu(self.later,[],1)
+   self.assertEqual(result['extracted'],3,result);self.assertEqual(run_commit(self.later)['committed'],3)
+   command_publish(argparse.Namespace(root=self.r['roots'][0],target_documents=10000,flush=True))
+   after=c.output_snapshot(self.config);c.preserve(before,after);self.assertEqual(len(after['published']),7)
+  for _ in range(2):
+   with self.patches(),self.guard():
+    s=c.read(self.control/'controller-state.json');s['observed_at']=time.time();s['lanes']['P0-L0']=dict(root=self.r['roots'][0],generation=1,job_id='fixture-101',status='ACTIVE',scheduler_state='RUNNING');ms.atomic(self.control/'controller-state.json',s)
+    with patch('unit_runner._materialize_and_inspect',fixture_materialize),patch('unit_runner._extract',simulated_extract):self.assertEqual(run_cpu(self.later,[],1)['extracted'],0)
+    run_commit(self.later);command_publish(argparse.Namespace(root=self.r['roots'][0],target_documents=10000,flush=True));c.preserve(after,c.output_snapshot(self.config))
+  self.assertEqual(self.later.states()[self.docs['G']['document_id']]['failures'],3)
+  self.assertEqual(Admission(self.later.root).read_state()['active'],{})
+  EVIDENCE['interrupted_real_processing']=dict(initial_publications=4,final_publications=7,exhausted_failures_preserved=3,repeated_restarts=2,active_claims=0,real_parquet_tar=True)
+ def test_interrupted_startup_after_drain_removal_restores_stop_and_restarts(self):
+  with self.patches():
+   with self.assertRaisesRegex(RuntimeError,'crash'):
+    with self.guard():raise RuntimeError('crash before controller startup')
+   self.assertTrue((self.control/'DRAIN').exists());self.assertEqual(c.read(self.control/'controller-state.json')['observed_at'],0)
+   with self.guard():self.assertFalse((self.control/'DRAIN').exists())
+ def test_duplicate_controller_lease_blocks_before_state_mutation(self):
+  before=(self.control/'controller-state.json').read_bytes()
+  with deployment_lease(self.r['services']),self.patches():
+   with self.assertRaises(BlockingIOError):
+    with self.guard():pass
+  self.assertEqual(before,(self.control/'controller-state.json').read_bytes())
+ def test_uncertain_submission_blocks_without_resetting_history(self):
+  s=c.read(self.control/'controller-state.json');s['lanes']['P0-L0']=dict(submission_uncertain=True);ms.atomic(self.control/'controller-state.json',s);before=(self.control/'controller-state.json').read_bytes()
+  with self.assertRaisesRegex(c.Blocked,'Uncertain'):c.check_authority(self.config,ms)
+  self.assertEqual(before,(self.control/'controller-state.json').read_bytes())
+ def test_missing_endpoints_blocks_before_drain_or_controller_transition(self):
+  before=(self.control/'controller-state.json').read_bytes()
+  with patch('continuation.scheduler_quiescent',return_value=True),patch('model_services.scheduler',return_value={}):
+   with self.assertRaisesRegex(c.Blocked,'unavailable'):
+    with self.guard():pass
+  self.assertEqual(before,(self.control/'controller-state.json').read_bytes())
+ def test_changed_published_shard_rejected(self):
+  before=c.output_snapshot(self.config);f=Path(next(k for k in before['immutable_files'] if k.endswith('.tar')));f.write_bytes(f.read_bytes()+b'tamper')
+  with self.assertRaises(c.Blocked):c.preserve(before,c.output_snapshot(self.config))
+ def test_owner_root_binding_mismatch_blocks(self):
+  ledger=c.read(self.later.root/'admission.json');ledger['elastic_controller']['deployment']='other';ms.atomic(self.later.root/'admission.json',ledger)
+  with self.assertRaisesRegex(c.Blocked,'binding'):c.check_authority(self.config,ms)
+ def test_unaccepted_or_tampered_freeze_rejected(self):
+  freeze=c.read(BASE/'accepted-freeze.json');freeze['accepted']=False;f=Path(self.tmp.name)/'bad-freeze.json';ms.atomic(f,freeze)
+  with self.assertRaisesRegex(c.Blocked,'accepted'):c.verify_source(dict(self.config,freeze=str(f)))
+ def test_uncleared_long_gate_blocks_real_entrypoint(self):
+  g=c.read(self.config['release_gates']);g['long_recovery_passed']=False;ms.atomic(self.config['release_gates'],g)
+  with self.assertRaisesRegex(c.Blocked,'gate'):c.run(self.config,execute=True)
+ def test_unknown_scheduler_job_is_not_treated_as_dead(self):
+  s=c.read(self.control/'controller-state.json');s['lanes']['P0-L0']=dict(job_id='101',cluster='gpsc5',submission_name='ocr-fixture-deployment-P0-L0')
+  with self.assertRaisesRegex(c.Blocked,'positively terminal'):c.scheduler_quiescent(self.r,s,ms,query=lambda _: '')
+ def test_live_job_blocks_restart(self):
+  s=c.read(self.control/'controller-state.json')
+  def query(argv):return '101|'+c.getpass.getuser()+'|ocr-fixture-deployment-P0-L0|RUNNING' if argv[0]=='squeue' else ''
+  with self.assertRaisesRegex(c.Blocked,'still live'):c.scheduler_quiescent(self.r,s,ms,query=query)
+ def test_gpu_reconciler_restores_6_2_no_duplicate_on_second_call(self):
+  sent=[];jobs={}
+  def submit(argv):
+   sent.append(argv);job=str(1000+len(sent));name=next(x.split('=',1)[1] for x in argv if x.startswith('--job-name='));jobs[job]=dict(user=c.getpass.getuser(),name=name,state='PENDING');return subprocess.CompletedProcess(argv,0,job+';gpsc7','')
+  with patch('model_services.scheduler',side_effect=lambda _:jobs),patch('model_services.find_submission',return_value=None):
+   # Production API injects scheduler via explicit parameter (default binding is static).
+   for _ in range(2):ms.reconcile_once(self.r['services'],SOURCE,query=lambda _:jobs,submit=submit,find=lambda *a:None)
+  self.assertEqual(len(sent),8);self.assertEqual(sum('run_chandra_vllm.sh' in x[-1] for x in sent),6);self.assertTrue(all('--cpus-per-task=8' in x and '--mem=64G' in x and '--gres=gpu:1' in x for x in sent))
+  EVIDENCE['gpu_restore']=dict(submissions=8,chandra=6,granite=2,second_reconcile_submissions=0,argv=sent)
+ def test_gpu_uncertain_delivery_never_blindly_resubmits(self):
+  def timeout(argv):raise subprocess.TimeoutExpired(argv,30)
+  for _ in range(2):ms.reconcile_once(self.r['services'],SOURCE,query=lambda _:{},submit=timeout,find=lambda *a:None)
+  reg=c.read(Path(self.r['services'])/'services.json');self.assertEqual(len(reg['slots']),8);self.assertTrue(all(x['submission_uncertain'] and x['failures']==1 for x in reg['slots'].values()))
+ def test_stopped_cleanup_exact_identity_and_no_gpu_cancel(self):
+  s=c.read(self.control/'controller-state.json');name='ocr-fixture-deployment-P0-L0';s['lanes']['P0-L0']=dict(job_id='101',cluster='gpsc5',submission_name=name,status='ACTIVE');ms.atomic(self.control/'controller-state.json',s);cancelled=[]
+  def query(argv):
+   if argv[0]=='sacct':return f'101|{c.getpass.getuser()}|{name}|CANCELLED\n'
+   if argv[argv.index('-M')+1]=='gpsc5' and not cancelled:return f'101|{c.getpass.getuser()}|{name}|RUNNING\n'
+   return ''
+  def cancel(argv):
+   self.assertEqual(c.read(self.control/'controller-state.json')['observed_at'],0);self.assertTrue(c.read(self.control/'controller-state.json')['controller_stopped_at']);cancelled.append(argv)
+  result=c.stop_jobs(self.config,execute=True,query=query,cancel=cancel);self.assertEqual(len(cancelled),1);self.assertTrue(result['gpus_preserved'])
+ def test_nonzero_cancellation_preserves_stop_and_releases_lease(self):
+  s=c.read(self.control/'controller-state.json');name='ocr-fixture-deployment-P0-L0';s['lanes']['P0-L0']=dict(job_id='101',cluster='gpsc5',submission_name=name,status='ACTIVE');ms.atomic(self.control/'controller-state.json',s)
+  def query(argv):return f'101|{c.getpass.getuser()}|{name}|RUNNING\n' if argv[argv.index('-M')+1]=='gpsc5' else ''
+  with self.assertRaises(subprocess.CalledProcessError):c.stop_jobs(self.config,execute=True,query=query,cancel=lambda argv:(_ for _ in ()).throw(subprocess.CalledProcessError(1,argv)))
+  self.assertEqual(c.read(self.control/'controller-state.json')['observed_at'],0)
+  with deployment_lease(self.r['services']):pass
+ def test_abrupt_process_death_during_startup_is_recoverable(self):
+  configfile=Path(self.tmp.name)/'child-config.json';ms.atomic(configfile,self.config)
+  code="""import json,os,sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1]);import continuation as c
+config=json.loads(Path(sys.argv[2]).read_text());er,ms,freeze=c.load(config)
+with patch('continuation.storage_gate',return_value=None),patch('continuation.scheduler_quiescent',return_value=True),patch('continuation.gpu_health',return_value={'ready':True}):
+ with c.guarded_lease(er.deployment_lease,config,ms,freeze):os._exit(23)
+"""
+  child=subprocess.run([sys.executable,'-B','-c',code,str(BASE),str(configfile)],capture_output=True,text=True,timeout=30);self.assertEqual(child.returncode,23,child.stderr)
+  s=c.read(self.control/'controller-state.json');self.assertEqual(s['observed_at'],0)
+  with self.patches(),self.guard():self.assertEqual(len(c.output_snapshot(self.config)['published']),4)
+  EVIDENCE['abrupt_startup_death']=dict(exit_code=23,lease_reacquired=True,existing_publications=4)
+ def test_real_gpu_discovery_revision_health_and_concurrency(self):
+  import threading
+  root=Path(self.r['services']);reg=c.read(root/'services.json');jobs={}
+  for kind,count in c.KINDS.items():
+   for n in range(count):
+    logical=f'{kind}-{n}';job=f'{kind}{n}';name='elastic-fixture-'+logical;folder=root/kind/f'replica-{n}'
+    reg['slots'][logical]=dict(kind=kind,replica=n,job_id=job,name=name)
+    jobs[job]=dict(user=reg['user'],name=name,state='RUNNING',node='fixture-host',restart_count=0)
+    ms.atomic(folder/'state.json',dict(kind=kind,replica=n,logical_service=logical,job_id=job,deployment=reg['deployment'],generation='g1-'+logical,host='fixture-host',port=23456+n,state='READY',last_health_at=time.time(),model_id=ms.MODELS[kind],revision=c.REVISIONS[kind],restart_count=0))
+  ms.atomic(root/'services.json',reg);ms.atomic(root/'scheduler.json',dict(observed_at=time.time(),jobs=jobs))
+  with patch('model_services.health',return_value=True):self.assertTrue(c.gpu_health(self.config,ms)['ready'])
+  endpoint=ms.discover(root,'chandra')[0];stack=contextlib.ExitStack()
+  for _ in range(8):stack.enter_context(ms.endpoint_client_slot(endpoint))
+  entered=threading.Event();errors=[]
+  def ninth():
+   try:
+    with ms.endpoint_client_slot(endpoint):entered.set()
+   except BaseException as e:errors.append(repr(e))
+  thread=threading.Thread(target=ninth);thread.start();self.assertFalse(entered.wait(.2));stack.close();thread.join(5);self.assertTrue(entered.is_set());self.assertEqual(errors,[])
+  with patch('model_services.health',return_value=False):self.assertFalse(c.gpu_health(self.config,ms)['ready'])
+  state=c.read(endpoint.folder/'state.json');state['revision']='wrong';ms.atomic(endpoint.folder/'state.json',state)
+  with patch('model_services.health',return_value=True):self.assertFalse(c.gpu_health(self.config,ms)['ready'])
+  ms.atomic(root/'scheduler.json',dict(observed_at=time.time()-100,jobs=jobs));self.assertEqual(ms.discover(root,'granite'),[])
+  EVIDENCE['gpu_discovery']=dict(distinct_chandra=6,distinct_granite=2,concurrency_slots=8,ninth_waited=True,stale_scheduler_rejected=True,wrong_revision_rejected=True,http_unavailable_rejected=True)
+ def test_original_10000_membership_four_real_publications_fixture_restart_twice(self):
+  # Only small published artifacts and durable metadata copied; no WARC payloads read.
+  historical=BASE.parent/'final-10k-commissioning-2026-11-03';membership=c.read(historical/'planned-membership.json');account=c.read(historical/'current-accounting.json');base=Path(self.tmp.name)/'tenk';base.mkdir();control=base/'original-10k';control.mkdir();newr=dict(self.r,evidence=str(control),roots=[]);newmember={}
+  for rs,units in membership.items():
+   root=base/Path(rs).name;root.mkdir();newr['roots'].append(str(root));newmember[str(root)]=units
+   Admission(root).configure({})
+   if (Path(rs)/'dataset').exists():shutil.copytree(Path(rs)/'dataset',root/'dataset')
+   for unit,ids in units.items():
+    rows=[{k:v for k,v in account[d].items() if k in ('doc','state','stage','execution_route','failure_category','epoch')} for d in ids if account[d].get('state')!='pending']
+    if rows:
+     folder=root/'units'/unit;folder.mkdir(parents=True);(folder/'journal.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
+  ms.atomic(control/'planned-membership.json',newmember);s=initial(control.name,newr['deployment'],Config());s['controller_stopped_at']=time.time();ms.atomic(control/'controller-state.json',s);ms.atomic(control/'scaling-policy.json',s['config']);ms.atomic(base/'original.json',newr)
+  for rs in newr['roots']:bind_root(Path(rs),control/'controller-state.json',s['run_id'],s['deployment'])
+  config=dict(self.config,original_run_config=str(base/'original.json'),session=str(base/'session'),cohort_evidence=str(BASE.parent/'commissioning-readiness-20261104/cohort-verification.json'))
+  before=c.output_snapshot(config);self.assertEqual(before['documents'],10000);self.assertEqual(len(before['published']),4)
+  for _ in range(3):
+   with self.patches(),c.guarded_lease(deployment_lease,config,ms,c.verify_source(config)):c.preserve(before,c.output_snapshot(config))
+  EVIDENCE['original_10000_fixture']=dict(documents=10000,real_prior_publications=4,starts=3,prior_files_unchanged=len(before['immutable_files']),provenance_files_retained=True,source_archives_read=0)
+ def test_generation_replacement_rejects_stale_commit_before_publication(self):
+  from resource_admission import AdmissionBlocked
+  actor=dict(OCR_LANE_ID='P0-L0',OCR_LANE_GENERATION='1',SLURM_JOB_ID='101')
+  with self.patches(),self.guard(),patch.dict(os.environ,actor):
+   s=c.read(self.control/'controller-state.json');s['observed_at']=time.time();s['lanes']['P0-L0']=dict(root=self.r['roots'][0],generation=2,job_id='202',status='ACTIVE',scheduler_state='RUNNING');ms.atomic(self.control/'controller-state.json',s)
+   before=c.output_snapshot(self.config)
+   with self.assertRaises(AdmissionBlocked):
+    with Admission(self.later.root).claim(self.later,self.docs['E'],'cpu_processing'):pass
+   result=run_commit(self.later);self.assertEqual(result.get('reason'),'STALE_GENERATION');c.preserve(before,c.output_snapshot(self.config))
+  EVIDENCE['stale_actor']=dict(claim_rejected=True,commit_rejected=True,publication_rows_added=0)
+ @patch.dict(os.environ,{'OCR_LANE_ID':'P0-L0','OCR_LANE_GENERATION':'1','SLURM_JOB_ID':'local'})
+ def test_dead_worker_claim_reuses_reservation_without_duplicate_work(self):
+  with self.patches(),self.guard():
+   s=c.read(self.control/'controller-state.json');s['observed_at']=time.time();s['lanes']['P0-L0']=dict(root=self.r['roots'][0],generation=1,job_id='local',status='ACTIVE',scheduler_state='RUNNING');ms.atomic(self.control/'controller-state.json',s)
+   code="""import os,sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from work_units import WorkUnit
+from resource_admission import Admission
+u=WorkUnit(Path(sys.argv[2]),sys.argv[3]);d=next(d for d in u.documents() if d['document_id']==sys.argv[4]);ctx=Admission(u.root).claim(u,d,'cpu_processing');ctx.__enter__();os._exit(0)
+"""
+   doc=self.docs['E']['document_id'];child=subprocess.run([sys.executable,'-B','-c',code,str(SOURCE/c.FINAL),str(self.later.root),self.later.unit_id,doc],capture_output=True,text=True,timeout=30);self.assertEqual(child.returncode,0,child.stderr)
+   reservation=Admission(self.later.root).read_state()['active'][doc];self.assertIn('claim',reservation)
+   with patch('unit_runner._materialize_and_inspect',fixture_materialize),patch('unit_runner._extract',simulated_extract):self.assertEqual(run_cpu(self.later,[],1)['extracted'],3)
+   after=Admission(self.later.root).read_state()['active'][doc];self.assertEqual(after['admitted_at'],reservation['admitted_at']);self.assertNotIn('claim',after)
+   self.assertEqual(run_commit(self.later)['committed'],3);command_publish(argparse.Namespace(root=self.r['roots'][0],target_documents=10000,flush=True));self.assertEqual(len(c.output_snapshot(self.config)['published']),7)
+  EVIDENCE['dead_worker_claim']=dict(actual_child_process_died=True,reservation_reused=True,duplicate_claims=0,initial_publications=4,final_publications=7)
+ def test_exhausted_original_allocation_budget_requires_explicit_disposition(self):
+  s=c.read(self.control/'controller-state.json');doc=self.docs['E']['document_id'];s['long_jobs']={'long-old':dict(document_id=doc,attempt=3,submission_uncertain=False)};ms.atomic(self.control/'controller-state.json',s);before=(self.control/'controller-state.json').read_bytes()
+  with self.patches(),self.assertRaisesRegex(c.Blocked,'allocation cap'):
+   with self.guard():pass
+  self.assertEqual(before,(self.control/'controller-state.json').read_bytes())
+  f=Path(self.tmp.name)/'exhaustion.json';ms.atomic(f,dict(action='retain_exhausted',document_id=doc,source_inventory_sha256=c.verify_source(self.config)['inventory_sha256']));g=c.read(self.config['release_gates']);g['historical_exhausted_dispositions']={doc:dict(action='retain_exhausted',evidence=dict(path=str(f),sha256=c.sha(f)))};ms.atomic(self.config['release_gates'],g)
+  with self.patches(),self.guard():self.assertEqual(c.read(self.control/'controller-state.json')['long_jobs']['long-old']['attempt'],3)
+  EVIDENCE['allocation_budget']=dict(cap=3,no_reset=True,unreviewed_exhaustion_blocked=True)
+ def test_executable_gpu_start_adapter_is_idempotent_with_pending_allocations(self):
+  real=ms.reconcile_once;sent=[];jobs={}
+  def submit(argv):
+   sent.append(argv);job=str(len(sent)+2000);name=next(x.split('=',1)[1] for x in argv if x.startswith('--job-name='));jobs[job]=dict(user=c.getpass.getuser(),name=name,state='PENDING');return subprocess.CompletedProcess(argv,0,job+';gpsc7','')
+  def reconcile(root,project):return real(root,project,query=lambda _:jobs,submit=submit,find=lambda *a:None)
+  with patch('continuation.scheduler_quiescent',return_value=True),patch('model_services.reconcile_once',side_effect=reconcile):
+   for _ in range(2):self.assertFalse(c.gpu_start(self.config,execute=True)['ready'])
+  self.assertEqual(len(sent),8);EVIDENCE['gpu_start_entrypoint']=dict(total_submissions=8,second_start_submissions=0,ready_while_pending=False)
+ def test_request_stop_signal_reaches_real_controller_shutdown(self):
+  import threading
+  timers=[];self_outer=self
+  class Adapter:
+   def __init__(self,*a):self.roots=self_outer.r['roots']
+   def schedule_reconciliation(self,*a):pass
+   def collect(self,s,now):
+    if not timers:
+     timer=threading.Timer(.1,lambda:c.atomic(self_outer.session/'STOP',{'fixture_stop':True}));timers.append(timer);timer.start()
+    return dict(valid=False,timestamp=now,deployment=s['deployment'])
+   def apply(self,*a):raise AssertionError('No scheduling on invalid observations')
+  config=dict(self.config,budget_seconds=20)
+  try:
+   with self.patches(),patch('elastic_runtime.Slurm',Adapter):c.run(config,execute=True)
+  finally:
+   for timer in timers:timer.cancel();timer.join()
+  s=c.read(self.control/'controller-state.json');self.assertEqual(s['observed_at'],0);self.assertTrue(s['controller_stopped_at']);self.assertEqual(len(c.output_snapshot(self.config)['published']),4)
+  EVIDENCE['signal_stop']=dict(real_controller_stopped=True,observed_at=0,old_publications=4)
+
+ def test_compact_authority_inspection_is_read_only_and_preserves_query_semantics(self):
+  from control_state import ControlState
+  root=self.later.root;store=ControlState(root)
+  # Real accepted SQLite schema, one authoritative compact unit, sparse exception.
+  with store.connection(create=True) as db:
+   summary=dict(unit=self.later.unit_id,default_state='complete',documents=4,states={'complete':3,'transient_failure':1},committed_epoch=123)
+   with db:
+    db.execute('INSERT INTO units(unit,generation,summary,authoritative,cleanup_pending,updated,kind) VALUES(?,?,?,?,?,?,?)',(self.later.unit_id,1,json.dumps(summary),1,0,time.time(),'original'))
+    doc=self.docs['G']['document_id'];db.execute('INSERT INTO exceptions(unit,doc,entry,plan,retry_unit) VALUES(?,?,?,?,?)',(self.later.unit_id,doc,json.dumps(dict(state='transient_failure',failures=3)),json.dumps(self.docs['G']),None))
+  before=c.sha(store.path);resolver=c.readonly_authority(self.config)(root,self.later.unit_id)
+  self.assertTrue(resolver.compact);self.assertEqual(resolver.state(self.docs['E']['document_id'])['state'],'complete');self.assertEqual(resolver.state(doc)['failures'],3);self.assertEqual(c.sha(store.path),before)
+  with self.assertRaises(Exception):
+   with resolver.store.connection() as db:db.execute('DELETE FROM units')
+  self.assertEqual(c.sha(store.path),before)
+  from control_state import HistoricalUnitState
+  self.assertEqual(resolver.state(doc),HistoricalUnitState(root,self.later.unit_id).state(doc));EVIDENCE['readonly_compact']=dict(default_and_sparse_exception_parity=True,database_bytes_unchanged=True,write_refused=True)
+ def test_hot_compact_journal_is_blocked_without_recovery_writes(self):
+  from control_state import ControlState
+  store=ControlState(self.later.root)
+  with store.connection(create=True):pass
+  journal=Path(str(store.path)+'-journal');journal.write_bytes(b'fixture uncertain journal');before=c.sha(store.path)
+  with self.assertRaisesRegex(c.Blocked,'recovering'):c.readonly_authority(self.config)(self.later.root,self.later.unit_id)
+  self.assertEqual(c.sha(store.path),before)
+
+ def test_final_storage_gate_uses_original_thresholds(self):
+  from types import SimpleNamespace
+  s=c.read(self.control/'controller-state.json')
+  with patch('continuation.os.statvfs',return_value=SimpleNamespace(f_bavail=1,f_frsize=1,f_favail=1)):
+   with self.assertRaisesRegex(c.Blocked,'unchanged startup floors'):c.storage_gate(self.r,s)
+
+ def test_export_reuses_existing_output_auditor_without_original_observer(self):
+  from unittest.mock import Mock
+  before=c.output_snapshot(self.config);out=c.export_snapshot(self.config);self.assertEqual(out['published'],4)
+  self.assertEqual(c.read(self.session/'current-accounting.json')[next(iter(before['published']))]['state'],'complete')
+  c.preserve(before,c.output_snapshot(self.config));self.assertEqual(c.read(self.session/'run-config.json')['source_final'],str(SOURCE/c.FINAL))
+  import gzip
+  mapping=Path(self.tmp.name)/'mapping.json.gz'
+  with gzip.open(mapping,'wt') as f:json.dump({'documents':{d['document_id']:d for unit in (self.unit,self.later) for d in unit.documents()}},f)
+  audit=BASE.parent/'commissioning-readiness-20261104/audit_outputs.py'
+  process=subprocess.run([sys.executable,'-B',str(audit),'--run',str(self.session),'--mapping',str(mapping)],capture_output=True,text=True,timeout=30)
+  self.assertEqual(process.returncode,0,process.stdout+process.stderr);result=json.loads(process.stdout);self.assertTrue(result['passed']);self.assertEqual(result['published'],4)
+  EVIDENCE['monitor_export']=dict(original_observer_started=False,authority_exported=True,publication_summary_published=4,existing_auditor_exit=process.returncode,existing_auditor=result)
+
+ def test_wrong_long_document_cannot_clear_release_gate(self):
+  g=c.read(self.config['release_gates']);path=Path(g['long_evidence']['1745']['path']);row=c.read(path);row['document_id']='0'*64;ms.atomic(path,row);g['long_evidence']['1745']['sha256']=c.sha(path);ms.atomic(self.config['release_gates'],g)
+  with self.assertRaisesRegex(c.Blocked,'1745'):c.gate(self.config,c.verify_source(self.config))
+
+ def test_approved_scaled_fleet_is_preserved_on_restart(self):
+  s=c.read(self.control/'controller-state.json');s['desired_gpu']={'chandra':9,'granite':3};ms.atomic(self.control/'controller-state.json',s);reg=c.read(Path(self.r['services'])/'services.json');reg['desired']=dict(s['desired_gpu']);ms.atomic(Path(self.r['services'])/'services.json',reg)
+  self.assertEqual(c.check_authority(self.config,ms)['desired_gpu'],{'chandra':9,'granite':3})
+  with self.patches(),self.guard():self.assertEqual(c.read(self.control/'controller-state.json')['desired_gpu'],{'chandra':9,'granite':3})
+  self.assertEqual(c.read(Path(self.r['services'])/'services.json')['desired'],{'chandra':9,'granite':3});EVIDENCE['scaled_restart']=dict(durable_desired_preserved={'chandra':9,'granite':3},retained_baseline={'chandra':6,'granite':2},no_scaling_changes=True)
+
+if __name__=='__main__':
+ suite=unittest.defaultTestLoader.loadTestsFromTestCase(ContinuationTests);result=unittest.TextTestRunner(verbosity=2).run(suite)
+ c.atomic(BASE/'test-evidence.json',dict(tests=result.testsRun,passed=result.testsRun-len(result.failures)-len(result.errors),failures=[(str(t),e) for t,e in result.failures],errors=[(str(t),e) for t,e in result.errors],skips=len(result.skipped),evidence=EVIDENCE,fixture_scope='Disposable state; real accepted lifecycle/claims/commits/publication. Expensive extraction, HTTP and scheduler boundaries simulated.'))
+ raise SystemExit(not result.wasSuccessful())

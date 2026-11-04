@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""External continuation adapter. No discovery, replanning, claim edits or OCR changes.
+The accepted deployment lease is retained intact; its acquisition is wrapped to
+perform guarded restart checks BEFORE the accepted controller reads/writes state.
+Only run/gpu-start with --execute can mutate original operational state.
+"""
+import argparse, contextlib, dataclasses, fcntl, getpass, hashlib, importlib, json, math, os
+from pathlib import Path
+import signal, subprocess, sys, threading, time, uuid
+FINAL=Path('scripts/text-extraction/document-routing/final')
+KINDS={'chandra':6,'granite':2}
+LONG_IDS={'1717':'09ad333650185a5b367e4730ae9b085cd1abe23e5074eea5f84e693e494b44af','1745':'0d56fc8d5535d6da16f7c856991761de9438add53f3cdd5796e9bdbca030bd96','1753':'031c9aa6bae7803e5c9fa8242e83ee5089d08ba84491a0674ca00f76b9539ad7'}
+REVISIONS={'chandra':'af93b47dba1b47b6640c86ccf487ed2260ab9a09','granite':'37d591f06319e8f1638b5adcf58bdf50e0f84f7a'}
+class Blocked(RuntimeError):pass
+
+def read(p):return json.loads(Path(p).read_text())
+def sha(p):
+ h=hashlib.sha256()
+ with Path(p).open('rb') as f:
+  for b in iter(lambda:f.read(1048576),b''):h.update(b)
+ return h.hexdigest()
+def atomic(p,value):
+ p=Path(p);p.parent.mkdir(mode=0o700,parents=True,exist_ok=True);tmp=p.with_name('.'+p.name+'.'+uuid.uuid4().hex)
+ with tmp.open('x') as f:json.dump(value,f,indent=2);f.flush();os.fsync(f.fileno())
+ os.replace(tmp,p);fd=os.open(p.parent,os.O_DIRECTORY)
+ try:os.fsync(fd)
+ finally:os.close(fd)
+
+def verify_source(config):
+ source=Path(config['source']).resolve();freeze=read(config['freeze'])
+ if freeze.get('accepted') is not True:raise Blocked('Source is not finally accepted')
+ hashes=freeze['sha256'];inventory=hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()
+ if inventory!=freeze['inventory_sha256'] or sorted(hashes)!=freeze['tracked_files']:raise Blocked('Freeze inventory inconsistent')
+ totals=freeze['accepted_test_totals']
+ if not totals or any(t['tests']!=t['passed'] or any(t[k] for k in ('failures','errors','skips')) for t in totals.values()):raise Blocked('Acceptance totals are not passing')
+ for name,want in hashes.items():
+  f=source/name
+  if not f.resolve().is_relative_to(source) or f.is_symlink() or sha(f)!=want:raise Blocked('Source hash/path mismatch: '+name)
+ # Reject unmanifested executable modules that could shadow an accepted import.
+ for f in (source/FINAL).glob('*.py'):
+  if str(f.relative_to(source)) not in hashes:raise Blocked('Unfrozen module '+str(f))
+ return freeze
+
+def load(config):
+ freeze=verify_source(config);folder=str((Path(config['source'])/FINAL).resolve())
+ if 'elastic_runtime' in sys.modules and str(Path(sys.modules['elastic_runtime'].__file__).parent.resolve())!=folder:raise Blocked('Different source already imported')
+ sys.path.insert(0,folder)
+ return importlib.import_module('elastic_runtime'),importlib.import_module('model_services'),freeze
+
+def paths(config):
+ r=read(config['original_run_config']);control=Path(r['evidence']).resolve()
+ if control.name!=r['run_id']:raise Blocked('Controller identity/path mismatch')
+ session=Path(config['session']).resolve()
+ if session==control or session.is_relative_to(control):raise Blocked('Session evidence must be separate')
+ return r,control,session
+
+@contextlib.contextmanager
+def supervisor_lock(control):
+ # Same POSIX lock as obsolete supervisor. Never unlink stable lock files.
+ with (control/'supervisor.lock').open('a+b') as f:
+  fcntl.lockf(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  try:yield
+  finally:fcntl.lockf(f,fcntl.LOCK_UN)
+
+def check_authority(config,services,*,baseline=True):
+ r,control,_=paths(config);s=read(control/'controller-state.json');registry=read(Path(r['services'])/'services.json')
+ if s['run_id']!=r['run_id'] or s['deployment']!=r['deployment'] or registry['deployment']!=r['deployment'] or registry['user']!=getpass.getuser():raise Blocked('Controller/deployment ownership mismatch')
+ if s['config']!=read(control/'scaling-policy.json'):raise Blocked('Controller policy changed')
+ if baseline and (registry['desired']!=s['desired_gpu'] or s.get('retained_gpu')!=KINDS):raise Blocked('Durable desired fleet or retained approved baseline mismatch')
+ if baseline:
+  desired=services.desired_fleet(registry)
+  if sum(desired.values())>s['config']['max_gpus'] or any(desired[k]<KINDS[k] for k in KINDS):raise Blocked('Fleet outside retained approved policy')
+ if read(Path(r['services'])/'client-budget.json')!={'aggregate_endpoint_concurrency':8}:raise Blocked('Endpoint concurrency is not approved 8')
+ for group in ('lanes','long_jobs','support_jobs'):
+  for lane in s.get(group,{}).values():
+   if lane.get('submission_uncertain') or lane.get('needs_guidance'):raise Blocked('Uncertain submission/ownership requires authoritative reconciliation')
+ for rs in r['roots']:
+  ledger=read(Path(rs)/'admission.json');binding=dict(path=str(control/'controller-state.json'),run_id=r['run_id'],deployment=r['deployment'],root=str(Path(rs).resolve()))
+  if ledger.get('elastic_controller')!=binding:raise Blocked('Original root binding differs: '+rs)
+  if ledger.get('pipeline_fault'):raise Blocked('Root pipeline integrity fault')
+ return s
+
+def scheduler_quiescent(r,s,services,query=None):
+ """Require positive terminal evidence for every old CPU/support/long job.
+ A missing scheduler row is UNCERTAIN, not permission to replace a worker.
+ """
+ query=query or (lambda argv:subprocess.run(argv,capture_output=True,text=True,check=True,timeout=35).stdout)
+ registered={}
+ for group in ('lanes','long_jobs','support_jobs'):
+  for lane in s.get(group,{}).values():
+   if lane.get('job_id'):
+    key=(lane['cluster'],str(lane['job_id']));value=(getpass.getuser(),lane['submission_name'])
+    if key in registered and registered[key]!=value:raise Blocked('Conflicting scheduler identity')
+    registered[key]=value
+ for cluster in ('gpsc5','gpsc6','gpsc7','gpsc8'):
+  live=query(['squeue','-M',cluster,'-h','-u',getpass.getuser(),'-o','%i|%u|%j|%T'])
+  for line in live.splitlines():
+   f=line.split('|')
+   if len(f)!=4:raise Blocked('Malformed scheduler response')
+   if f[2].startswith('ocr-'+r['deployment']+'-'):raise Blocked('Owned CPU/support/long allocation still live: '+line)
+  known={job:owner for (c,job),owner in registered.items() if c==cluster}
+  if not known:continue
+  raw=query(['sacct','-M',cluster,'-j',','.join(known),'-X','-n','-P','--format=JobIDRaw,User,JobName%100,State'])
+  rows={}
+  for line in raw.splitlines():
+   f=line.split('|')
+   if len(f)>=4 and f[0] in known:rows[f[0]]=f
+  for job,owner in known.items():
+   f=rows.get(job)
+   if not f or tuple(f[1:3])!=owner or f[3].split('+')[0].split()[0] not in services.DEAD_STATES:raise Blocked('Old job not positively terminal: '+cluster+'/'+job)
+ return True
+
+def gpu_health(config,services,*,refresh=False):
+ r,control,_=paths(config);root=Path(r['services']);reg=read(root/'services.json');state=read(control/'controller-state.json');desired=state['desired_gpu']
+ if state.get('retained_gpu')!=KINDS or reg['deployment']!=r['deployment'] or reg['desired']!=desired or reg['user']!=getpass.getuser():raise Blocked('GPU registry identity/baseline mismatch')
+ if read(root/'client-budget.json')!={'aggregate_endpoint_concurrency':8}:raise Blocked('GPU client concurrency mismatch')
+ if refresh:
+  jobs=services.scheduler([x['job_id'] for x in reg['slots'].values() if x.get('job_id')]);services.atomic(root/'scheduler.json',dict(observed_at=time.time(),jobs=jobs))
+ found={};errors=[]
+ for kind,count in desired.items():
+  endpoints=services.discover(root,kind);found[kind]=[dict(url=str(e),**e.record) for e in endpoints]
+  if len(endpoints)!=count or {e.record['replica'] for e in endpoints}!=set(range(count)):errors.append(kind+': expected distinct replicas 0..'+str(count-1))
+  for e in endpoints:
+   if e.record.get('revision')!=REVISIONS[kind] or not services.health(e,services.MODELS[kind]):errors.append(kind+': model revision or live HTTP model health failed')
+ return dict(ready=not errors,desired=desired,retained_baseline=KINDS,endpoint_concurrency=8,endpoints=found,issues=errors,observed_at=time.time())
+
+_READERS={}
+def readonly_authority(config):
+ """Private copy of accepted resolver definitions with read-only DB connections.
+ The live accepted control_state module is never monkeypatched. Query semantics
+ (including sparse retry resolution) are reused; migration/recovery writes fail.
+ """
+ source=Path(config['source'])/FINAL/'control_state.py';key=str(source.resolve())
+ if key not in _READERS:
+  import importlib.util,sqlite3
+  spec=importlib.util.spec_from_file_location('continuation_readonly_control',source);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+  @contextlib.contextmanager
+  def connection(store,*,create=False):
+   if create:raise Blocked('Read-only diagnostic attempted database creation')
+   if not store.path.exists():yield None;return
+   for suffix in ('','-journal','-wal','-shm'):
+    f=Path(str(store.path)+suffix)
+    if f.is_symlink() or (suffix in ('-journal','-wal') and f.exists()):raise Blocked('Unsafe or recovering compact database; inspect a consistent stopped snapshot')
+   db=sqlite3.connect(store.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5)
+   try:
+    db.execute('PRAGMA query_only=ON');version=db.execute('PRAGMA user_version').fetchone()[0]
+    if version==0 and not db.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]:yield None;return
+    if version!=module.SCHEMA:raise Blocked('Unsupported read-only compact schema')
+    yield db
+   finally:db.close()
+  module.ControlState.connection=connection;_READERS[key]=module
+ return _READERS[key].HistoricalUnitState
+
+def output_snapshot(config):
+ """Use accepted compact/retry-aware authority and current publication manifests.
+ Reads original plan membership; never creates plans or rewrites dispositions.
+ """
+ HistoricalUnitState=readonly_authority(config)
+ import pyarrow.parquet as pq
+ r,control,_=paths(config);membership=read(control/'planned-membership.json');published={};files={};states={};issues=[];assets=0
+ for rs,units in membership.items():
+  if rs not in r['roots']:raise Blocked('Membership root mismatch')
+  root=Path(rs);dataset=root/'dataset';manifest=dataset/'published.json'
+  for unit,ids in units.items():
+   authority=HistoricalUnitState(root,unit)
+   from work_units import WorkUnit
+   legacy={} if authority.compact else WorkUnit(root,unit)._legacy_states()
+   for d in ids:
+    if d in states:raise Blocked('Repeated original membership identity')
+    states[d]=(authority.state(d) if authority.compact else legacy.get(d)) or {'state':'pending'}
+  if not manifest.exists():continue
+  names=set()
+  for shard in read(manifest)['shards']:
+   n=shard['shard']
+   if Path(n).name!=n or n in names:raise Blocked('Unsafe/duplicate publication shard')
+   names.add(n)
+   for rel in (f'documents/{n}.parquet',f'provenance/{n}.parquet',f'assets/{n}.tar',f'assets/{n}.index.parquet'):
+    f=dataset/rel
+    if f.is_symlink() or not f.resolve().is_relative_to(dataset.resolve()):raise Blocked('Unsafe publication path')
+    files[str(f)]=sha(f)
+   rows=pq.read_table(dataset/'documents'/f'{n}.parquet',columns=['document_id','assembly_complete','committed_epoch']).to_pylist()
+   if len(rows)!=shard['documents']:raise Blocked('Manifest row disagreement')
+   assets+=shard['assets']
+   for row in rows:
+    d=row['document_id']
+    if d in published or d not in states or states[d].get('state')!='complete':raise Blocked('Duplicate/unknown/noncomplete publication '+d)
+    published[d]=row
+ expected=read(config['cohort_evidence'])
+ if len(states)!=expected['count']:raise Blocked('Retained membership count mismatch')
+ # Reuse audited manifest checksum, not discovery; freeze exact original membership.
+ cohort_hash=hashlib.sha256(''.join(d+'\n' for d in sorted(states)).encode()).hexdigest()
+ if cohort_hash!=expected['sha256']:raise Blocked('Retained identity set changed')
+ return dict(authoritative_states={d:{k:v for k,v in x.items() if k in ('doc','state','stage','failures','failure_category','execution_route','epoch')} for d,x in states.items()},documents=len(states),state_counts=dict(__import__('collections').Counter(x['state'] for x in states.values())),published=published,immutable_files=files,assets=assets,complete_unpublished=sorted(d for d,x in states.items() if x['state']=='complete' and d not in published))
+
+def preserve(before,after):
+ if any(after['immutable_files'].get(k)!=v for k,v in before['immutable_files'].items()):raise Blocked('Existing immutable publication changed/missing')
+ if any(after['published'].get(k)!=v for k,v in before['published'].items()):raise Blocked('Previously published identity/commit changed')
+
+def gate(config,freeze):
+ g=read(config['release_gates'])
+ if g.get('source_inventory_sha256')!=freeze['inventory_sha256'] or g.get('long_recovery_passed') is not True:raise Blocked('Final-source long recovery gate not cleared')
+ # Hash-bound independent recovery evidence, not a boolean waiver.
+ for pages in ('1717','1745','1753'):
+  e=g['long_evidence'][pages]
+  if sha(e['path'])!=e['sha256']:raise Blocked('Long recovery evidence changed')
+  row=read(e['path'])
+  if row.get('passed') is not True or row.get('document_id')!=LONG_IDS[pages] or row.get('pages')!=int(pages) or row.get('source_inventory_sha256')!=freeze['inventory_sha256']:raise Blocked('Long recovery evidence lacks final-source clearance: '+pages)
+ return g
+
+def storage_gate(r,s):
+ fs=os.statvfs(r['roots'][0]);policy=s['config']
+ if fs.f_bavail*fs.f_frsize<policy['startup_bytes'] or fs.f_favail<policy['startup_inodes']:raise Blocked('Final runtime storage gate below unchanged startup floors')
+
+def transition(config,services,*,starting):
+ """Lifecycle flags only; never reset jobs, generations, claims or retry state.
+ Called exclusively while holding the accepted deployment lease.
+ """
+ from contextlib import ExitStack
+ from commit_authority import fence
+ r,control,_=paths(config)
+ with ExitStack() as fences:
+  for root in sorted(r['roots']):fences.enter_context(fence(root))
+  s=check_authority(config,services,baseline=starting)
+  if starting and s.get('filesystem_state')=='RECOVERY_GRACE':raise Blocked('Filesystem authority still uncertain')
+  s['observed_at']=0
+  if starting:s.pop('controller_stopped_at',None)
+  else:
+   s['controller_stopped_at']=time.time()
+   for lane in s['lanes'].values():
+    if lane['status'] not in ('LOST','RETIRED'):lane['status']='DRAINING'
+  services.atomic(control/'controller-state.json',s)
+
+@contextlib.contextmanager
+def guarded_lease(original,config,services,freeze,*,require_ready=True):
+ r,control,session=paths(config)
+ with original(r['services']) as token:
+  token.verify();verify_source(config);gate(config,freeze);s=check_authority(config,services);scheduler_quiescent(r,s,services)
+  gates=read(config['release_gates'])
+  for lane in s.get('long_jobs',{}).values():
+   if lane.get('attempt',0)>=3 and not lane.get('allocation_exhausted'):
+    d=lane['document_id'];disposition=gates.get('historical_exhausted_dispositions',{}).get(d,{})
+    if disposition.get('action')!='retain_exhausted' or not disposition.get('evidence'):
+     raise Blocked('Historical long allocation cap exhausted; explicit retained-exhaustion disposition required: '+d)
+    e=disposition['evidence']
+    if sha(e['path'])!=e['sha256']:raise Blocked('Exhaustion disposition evidence changed')
+    row=read(e['path'])
+    if row.get('document_id')!=d or row.get('source_inventory_sha256')!=freeze['inventory_sha256'] or row.get('action')!='retain_exhausted':raise Blocked('Invalid exhaustion disposition evidence')
+  before=output_snapshot(config);session.mkdir(parents=True,exist_ok=True,mode=0o700)
+  old=read(session/'baseline.json') if (session/'baseline.json').exists() else (read(config['initial_output_baseline'])['outputs'] if config.get('initial_output_baseline') else before)
+  preserve(old,before)
+  if require_ready:
+   h=gpu_health(config,services,refresh=True);atomic(session/'gpu-health.json',h)
+   if not h['ready']:raise Blocked('Model endpoints unavailable')
+  if not (session/'baseline.json').exists():atomic(session/'baseline.json',before)
+  token.verify()
+  for name,want in config.get('immutable_inputs',{}).items():
+   if sha(name)!=want:raise Blocked('Original input/provenance changed: '+name)
+  storage_gate(r,s)
+  marker=control/'DRAIN';attempt=uuid.uuid4().hex;atomic(session/'state.json',dict(phase='STARTING',attempt=attempt,source=freeze['inventory_sha256'],old_drain_present=marker.exists(),timestamp=time.time()))
+  # STOP/final-result of the historical supervisor are deliberately untouched.
+  # Write intent before removing DRAIN while deployment ownership is exclusive.
+  if marker.exists():
+   atomic(session/('drain-before-'+attempt+'.json'),dict(contents=marker.read_text(),attempt=attempt))
+   marker.unlink();fd=os.open(control,os.O_DIRECTORY)
+   try:os.fsync(fd)
+   finally:os.close(fd)
+  token.verify();transition(config,services,starting=True)
+  try:yield token
+  finally:
+   token.verify();transition(config,services,starting=False)
+   # Never invent controller stopped persistence if the accepted controller failed.
+   atomic(marker,{'continuation_stop':attempt});atomic(session/'state.json',dict(phase='STOPPED_REQUIRES_JOB_RECONCILIATION',attempt=attempt,timestamp=time.time()))
+   after=output_snapshot(config);preserve(old,after);atomic(session/'after.json',after)
+
+def run(config,*,execute=False):
+ runtime,services,freeze=load(config);r,control,session=paths(config)
+ if not execute:raise Blocked('Execution requires explicit --execute; inspect is read-only')
+ if (session/'STOP').exists():raise Blocked('Session STOP present; use a new session directory with prior baseline')
+ gate(config,freeze);os.environ.update(OMP_NUM_THREADS='1',PYTHONDONTWRITEBYTECODE='1')
+ for k in tuple(os.environ):
+  if k.startswith(('OCR_TEST_','OCR_THROUGHPUT_')) or k=='OCR_R4_FINAL':os.environ.pop(k,None)
+ original=runtime.deployment_lease;done=threading.Event();faults=[]
+ def supervise():
+  last_reconcile=0
+  while not done.wait(5):
+   try:
+    if (session/'STOP').exists():os.kill(os.getpid(),signal.SIGTERM);return
+    baseline=read(session/'baseline.json')
+    # Live compaction may have an active rollback journal. Monitoring never opens
+    # authority databases or asks SQLite to recover them. Full audit runs stopped.
+    for name,want in baseline['immutable_files'].items():
+     if sha(name)!=want:raise Blocked('Previously published immutable file changed: '+name)
+    if time.monotonic()-last_reconcile>=30:
+     services.reconcile_once(r['services'],config['source']);last_reconcile=time.monotonic()
+   except Exception as e:
+    faults.append(repr(e));atomic(session/'supervision-fault.json',dict(error=repr(e)));os.kill(os.getpid(),signal.SIGTERM);return
+ @contextlib.contextmanager
+ def lease(root):
+  if Path(root).resolve()!=Path(r['services']).resolve():raise Blocked('Unexpected deployment lease')
+  with guarded_lease(original,config,services,freeze) as token:
+   thread=threading.Thread(target=supervise,daemon=True);thread.start()
+   try:yield token
+   finally:done.set();thread.join(40)
+ with supervisor_lock(control):
+  runtime.deployment_lease=lease
+  try:
+   policy=runtime.Config(**read(control/'scaling-policy.json'))
+   runtime.run(control,r['services'],Path(config['source']),r['roots'],policy,config.get('budget_seconds',47*3600),mutate=True)
+  finally:runtime.deployment_lease=original
+ if faults:raise Blocked('Supervision failed: '+str(faults))
+
+def gpu_start(config,*,execute=False,warm_seconds=0):
+ runtime,services,freeze=load(config);r,control,session=paths(config)
+ if not execute:raise Blocked('GPU allocation requires explicit --execute')
+ if not math.isfinite(warm_seconds) or not 0<=warm_seconds<=3600:raise Blocked('warm_seconds must be 0..3600')
+ with supervisor_lock(control),runtime.deployment_lease(r['services']) as token:
+  s=check_authority(config,services);scheduler_quiescent(r,s,services);deadline=time.monotonic()+warm_seconds
+  while True:
+   token.verify();services.reconcile_once(r['services'],config['source']);h=gpu_health(config,services)
+   atomic(session/'gpu-health.json',h)
+   if h['ready'] or time.monotonic()>=deadline:return h
+   time.sleep(min(30,max(0,deadline-time.monotonic())))
+
+def stop_jobs(config,*,execute=False,query=None,cancel=None):
+ """Persist the accepted stop barrier before exact-identity CPU-only cleanup.
+ GPUs are deliberately preserved for the deployment; no claim/journal is reset.
+ """
+ runtime,services,freeze=load(config);r,control,session=paths(config)
+ if not execute:raise Blocked('Job cleanup requires explicit --execute')
+ query=query or (lambda argv:subprocess.run(argv,capture_output=True,text=True,check=True,timeout=35).stdout)
+ cancel=cancel or (lambda argv:subprocess.run(argv,capture_output=True,text=True,check=True,timeout=35))
+ from contextlib import ExitStack
+ from commit_authority import fence
+ with supervisor_lock(control),runtime.deployment_lease(r['services']) as token:
+  s=check_authority(config,services,baseline=False)
+  token.verify()
+  with ExitStack() as fences:
+   for root in sorted(r['roots']):fences.enter_context(fence(root))
+   s['observed_at']=0;s['controller_stopped_at']=time.time()
+   for lane in s['lanes'].values():
+    if lane['status'] not in ('LOST','RETIRED'):lane['status']='DRAINING'
+   services.atomic(control/'controller-state.json',s)
+  known={(x['cluster'],str(x['job_id'])):x['submission_name'] for group in ('lanes','long_jobs','support_jobs') for x in s.get(group,{}).values() if x.get('job_id')}
+  actions=[]
+  # First validate the whole census, then requery immediately before each cancel.
+  live=[]
+  for cluster in ('gpsc5','gpsc6','gpsc7','gpsc8'):
+   for line in query(['squeue','-M',cluster,'-h','-u',getpass.getuser(),'-o','%i|%u|%j|%T']).splitlines():
+    f=line.split('|')
+    if len(f)!=4:raise Blocked('Malformed cleanup census')
+    if f[2].startswith('ocr-'+r['deployment']+'-'):
+     if f[1]!=getpass.getuser() or known.get((cluster,f[0]))!=f[2]:raise Blocked('Unknown owned-looking CPU job; cleanup quarantined')
+     live.append((cluster,f))
+  for cluster,f in live:
+   current=query(['squeue','-M',cluster,'-h','-j',f[0],'-o','%i|%u|%j|%T'])
+   rows=[line.split('|') for line in current.splitlines()]
+   if any(row[:3]!=f[:3] for row in rows):raise Blocked('Cleanup job identity changed')
+   if rows:
+    atomic(session/'cleanup-intent.json',dict(cluster=cluster,job_id=f[0],name=f[2]))
+    token.verify();cancel(['scancel','-M',cluster,f[0]]);actions.append(dict(cluster=cluster,job_id=f[0],name=f[2]))
+  atomic(session/'cleanup-actions.json',actions)
+  # Cancellation acknowledgement is not proof of terminality; independently recheck.
+  scheduler_quiescent(r,s,services,query=query)
+  return dict(stopped=True,actions=actions,gpus_preserved=True)
+
+def export_snapshot(config):
+ """Export consistent stopped authority into isolated evidence for existing tools.
+ No original observer/finalizer is executed, no source/dataset state is written.
+ """
+ runtime,services,freeze=load(config);r,control,session=paths(config)
+ snapshot=output_snapshot(config);session.mkdir(parents=True,exist_ok=True,mode=0o700)
+ atomic(session/'current-accounting.json',snapshot['authoritative_states'])
+ atomic(session/'planned-membership.json',read(control/'planned-membership.json'))
+ exported=dict(r,project=config['source'],source_final=str(Path(config['source'])/FINAL),evidence=str(session),source_manifest=freeze['sha256'],continuation_controller=str(control),measurement_note='Read-only stopped export. Historical launch time is not continuation active time.')
+ atomic(session/'run-config.json',exported)
+ atomic(session/'manifest-verification.json',read(control/'manifest-verification.json') if (control/'manifest-verification.json').exists() else {})
+ atomic(session/'output-snapshot.json',snapshot)
+ atomic(session/'publication-summary.json',dict(published=len(snapshot['published']),strict=sum(x['assembly_complete'] for x in snapshot['published'].values()),incomplete_quality=sum(not x['assembly_complete'] for x in snapshot['published'].values()),staged_unpublished=len(snapshot['complete_unpublished']),tar_asset_count=snapshot['assets'],measurement_note='Current durable snapshot; no sustained rate inferred.'))
+ return dict(exported_to=str(session),documents=snapshot['documents'],published=len(snapshot['published']),complete_unpublished=snapshot['complete_unpublished'])
+
+def main():
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['inspect','run','gpu-start','gpu-health','request-stop','stop-jobs','export']);p.add_argument('--config',type=Path,required=True);p.add_argument('--execute',action='store_true');p.add_argument('--warm-seconds',type=float,default=0);a=p.parse_args();config=read(a.config)
+ try:
+  if a.action=='run':run(config,execute=a.execute);out={'status':'STOPPED; reconcile owned jobs before restart'}
+  elif a.action=='gpu-start':out=gpu_start(config,execute=a.execute,warm_seconds=a.warm_seconds)
+  elif a.action=='stop-jobs':out=stop_jobs(config,execute=a.execute)
+  elif a.action=='export':out=export_snapshot(config)
+  elif a.action=='request-stop':
+   _,_,session=paths(config);atomic(session/'STOP',dict(requested_at=time.time()));out={'stop_requested':True}
+  else:
+   _,services,freeze=load(config)
+   out=gpu_health(config,services) if a.action=='gpu-health' else dict(source=freeze['release_candidate_identifier'],authority=check_authority(config,services)['run_id'],outputs=output_snapshot(config))
+  print(json.dumps(out,indent=2));return 2 if a.action in ('gpu-health','gpu-start') and not out['ready'] else 0
+ except (Blocked,OSError,ValueError,KeyError) as e:print(json.dumps({'status':'BLOCKED','error':str(e)}));return 2
+if __name__=='__main__':raise SystemExit(main())

@@ -1,0 +1,42 @@
+test_ack_and_idempotency (__main__.LaunchTests.test_ack_and_idempotency) ... ok
+test_all_wrappers_preserve_resources_and_exports (__main__.LaunchTests.test_all_wrappers_preserve_resources_and_exports) ... ok
+test_existing_recovery_leases_exclude_restart (__main__.LaunchTests.test_existing_recovery_leases_exclude_restart) ... ok
+test_failed_clearance_never_creates_intent (__main__.LaunchTests.test_failed_clearance_never_creates_intent) ... ok
+test_intent_is_durable_before_scheduler (__main__.LaunchTests.test_intent_is_durable_before_scheduler) ... ok
+test_live_existing_recovery_lease_not_displaced (__main__.LaunchTests.test_live_existing_recovery_lease_not_displaced) ... ok
+test_live_recovery_controller_blocks_even_with_certificates (__main__.LaunchTests.test_live_recovery_controller_blocks_even_with_certificates) ... ok
+test_lost_ack_never_resubmits (__main__.LaunchTests.test_lost_ack_never_resubmits) ... ok
+test_missing_accounting_blocks (__main__.LaunchTests.test_missing_accounting_blocks) ... ok
+test_non_submission_command_unmodified (__main__.LaunchTests.test_non_submission_command_unmodified) ... ok
+test_nonzero_and_malformed_acks_never_resubmit (__main__.LaunchTests.test_nonzero_and_malformed_acks_never_resubmit) ... ok
+test_positive_terminal_recovery_accounting_passes (__main__.LaunchTests.test_positive_terminal_recovery_accounting_passes) ... ok
+test_real_accepted_gpu_reconciler_quarantines_nonzero (__main__.LaunchTests.test_real_accepted_gpu_reconciler_quarantines_nonzero) ... ok
+test_real_cpu_scheduler_hook_preserves_options (__main__.LaunchTests.test_real_cpu_scheduler_hook_preserves_options) ... ok
+test_real_supervisor_wrapper_path_environment_probe (__main__.LaunchTests.test_real_supervisor_wrapper_path_environment_probe) ... ok
+test_real_wrapper_syntax_and_contract_environment (__main__.LaunchTests.test_real_wrapper_syntax_and_contract_environment) ... ok
+test_reconcile_absent_or_multiple_stays_blocked (__main__.LaunchTests.test_reconcile_absent_or_multiple_stays_blocked) ... ok
+test_reconcile_exact_single_ack (__main__.LaunchTests.test_reconcile_exact_single_ack) ... ok
+test_residual_recovery_claim_blocks (__main__.LaunchTests.test_residual_recovery_claim_blocks) ... ok
+test_same_process_competing_launch_lock (__main__.LaunchTests.test_same_process_competing_launch_lock) ... ok
+test_sequential_root_publications_are_independent_and_idempotent (__main__.LaunchTests.test_sequential_root_publications_are_independent_and_idempotent) ... ok
+test_supervisor_census_accepts_current_allocation_only (__main__.LaunchTests.test_supervisor_census_accepts_current_allocation_only) ... ok
+test_supervisor_census_rejects_existing_allocation (__main__.LaunchTests.test_supervisor_census_rejects_existing_allocation) ... ok
+test_transport_restores_original_hooks (__main__.LaunchTests.test_transport_restores_original_hooks) ... ok
+test_unavailable_scheduler_blocks (__main__.LaunchTests.test_unavailable_scheduler_blocks) ... ok
+test_uncleared_live_gate_blocks_without_scheduler (__main__.LaunchTests.test_uncleared_live_gate_blocks_without_scheduler) ... ok
+test_unknown_script_rejected (__main__.LaunchTests.test_unknown_script_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 27 tests in 7.714s
+
+OK
+{"shard": "part-00000", "documents": 4, "provenance_rows": 4, "assets": 1, "units": ["g0001-u00000"], "document_bytes": 43593, "tar_bytes": 10240, "publication_layout": "publication-layout-2", "row_batch_size": 128, "row_batch_bytes": 33554432, "timings": {"tar_seconds": 0.020916355308145285, "parquet_seconds": 0.07705428265035152, "provenance_seconds": 0.05302308313548565}, "tar_input_bytes": 30, "segments": ["g0001-u00000/seg-00000"]}
+{"compaction": {"compacted": 0, "skipped": 1, "failed": 0, "reasons": {"no_durable_generation": 1}}}
+{"shards": 1, "documents": 4}
+{"compaction": {"compacted": 0, "skipped": 1, "failed": 0, "reasons": {"no_durable_generation": 1}}}
+{"shard": "part-00000", "documents": 4, "provenance_rows": 4, "assets": 1, "units": ["g0001-u00000"], "document_bytes": 43574, "tar_bytes": 10240, "publication_layout": "publication-layout-2", "row_batch_size": 128, "row_batch_bytes": 33554432, "timings": {"tar_seconds": 0.020307821221649647, "parquet_seconds": 0.07558824820443988, "provenance_seconds": 0.052664239425212145}, "tar_input_bytes": 30, "segments": ["g0001-u00000/seg-00000"]}
+{"compaction": {"compacted": 0, "skipped": 1, "failed": 0, "reasons": {"no_durable_generation": 1}}}
+{"shards": 1, "documents": 4}
+{"compaction": {"compacted": 0, "skipped": 1, "failed": 0, "reasons": {"no_durable_generation": 1}}}
+{"shards": 1, "documents": 4}
+{"compaction": {"compacted": 0, "skipped": 1, "failed": 0, "reasons": {"no_durable_generation": 1}}}

@@ -1,0 +1,31 @@
+{
+  "status": "PASS",
+  "tests": 27,
+  "passed": 27,
+  "at": "2026-11-04T19:09:53.887192+00:00",
+  "sha256": {
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/launch.py": "793a3e429fd1e33b2e5c7712eabf2fd88feaf539a195d17c5073601d0023f936",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/supervisor.py": "b4600d2287de8d34e7072da5d3ef5c936f7dad36e3183021109160c8c826d5bb",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/test_launch.py": "a1162488258cc01920457df9c2e4e99a3871870937765fd02dba337fa9926ef7",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/run-config.json": "549180717451d3f907d44c25b976a3a145e244ec47f32cfeb6beffc98825bec6",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/launch-gate.json": "17ff8e18e0d1cbc0ddfbbf3385a8e11449f17560f75f66f05b60c2dfc3f2ed0d",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/tests.log": "fbaaa408a6b43e36850e13f1f3e35c2e7e95ef5ddf3772550c8a66e48fdac5a9",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/10k-launch-integration-20261104/OPERATIONS.md": "fe0c6910a87837a5f09aafdaf787cd95e574861208a17f2186b6a9718053f089",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/continuation.py": "9e20a5ede6d92b22c2241073ea49c575d668752c2eb47b476287e41cd6d9c146",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/operator-config.json": "bce370c9c62f902555182c518e0116bc57b185f89dd0d287a6f0ca292fffc190",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-freeze.json": "e6e387acbd00ba85c27e26f84af033cab806fd6dfe05f35e1eaec13e7f66d422",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/round3-2b-long-recovery-bridge-20261104/bridge-config.json": "a62f3fbaa6ff3a25c9cc3b08510609b19ebd9e441fd8c721fdd8ef2bd197050d",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/final-10k-commissioning-2026-11-03/run-config.json": "549180717451d3f907d44c25b976a3a145e244ec47f32cfeb6beffc98825bec6",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/real-input-inspect.json": "22b179b3d390fce9b19d2778ac261cb61074a74a695486530c09217abf790b91",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/source-rediscovery-20261026/authoritative-identities.txt": "70b030b4485d63633d1ae40883e4d980d40ed91afb5370f6fb82bebcc835e6a3",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/source-rediscovery-20261026/authoritative-source-mapping.json.gz": "9d069b88fce67b3baf1e7a45b257bf34e9ba03dc9b99f9344978853a4533154a",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/source-rediscovery-20261026/archive-roster.json": "bf71af0ee5cf713c391e057e224ee518c2a03d29b709c0a06072e9bc99299ee9",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/source-rediscovery-20261026/archive-before.json": "8e2498cabf8a0a068976ba6e4039a37edc38d8756a0c203e86a7fb1acc18e1fa",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/final-10k-commissioning-2026-11-03/planned-membership.json": "41899311a84e63247a8c975403be892a08ff437345574f0fc0f211600e8d8fd0",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/final-10k-commissioning-2026-11-03/scaling-policy.json": "a61cc13d12dd65bc1b57088fe33d6daa159605a9420006c22837368675c8767e"
+  },
+  "accepted_inventory": "931411607d70aa7e4acaa2a67ad1efc97be2c2ee503bb06590d3d019e2020d61",
+  "frozen_files": 114,
+  "bridge_dependency_unchanged": true,
+  "scope": "Real immutable wrapper execution through simulated spool, real launch environment contracts, accepted GPU reconciler and root-scoped publication; scheduler submissions simulated. Production Slurm deployment not claimed."
+}

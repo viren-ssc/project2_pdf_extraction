@@ -1,0 +1,141 @@
+import contextlib,json,os,subprocess,tempfile,unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import launch as l
+class LaunchTests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory(prefix='10k-launch-test-');self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name);self.config=l.c.read(l.CONFIG)
+ def call(self,submit):return l.one_shot(self.config,directory=self.root,check=lambda:{'passed':True},submit=submit)
+ def test_all_wrappers_preserve_resources_and_exports(self):
+  for s in l.SCRIPTS:
+   argv=['sbatch','--mem=64G','--cpus-per-task=8','--export=ALL,PROJECT_ROOT='+self.config['source'],str(Path(self.config['source'])/s)]
+   out=l.transport(self.config,argv);self.assertEqual(out[:-1],argv[:-1]);self.assertEqual(out[-1],'--wrap=exec /bin/bash '+l.shlex.quote(argv[-1]))
+ def test_unknown_script_rejected(self):
+  with self.assertRaises(l.c.Blocked):l.transport(self.config,['sbatch','/tmp/foreign.sh'])
+ def test_non_submission_command_unmodified(self):self.assertEqual(l.transport(self.config,['sacct','-X']),['sacct','-X'])
+ def test_ack_and_idempotency(self):
+  row=self.call(lambda a:SimpleNamespace(returncode=0,stdout='123;gpsc5\n',stderr=''));self.assertEqual(row['job_id'],'123')
+  with self.assertRaises(l.c.Blocked):self.call(lambda a:self.fail('Duplicate sbatch'))
+ def test_intent_is_durable_before_scheduler(self):
+  def submit(a):
+   self.assertEqual(l.c.read(self.root/'submission.json')['status'],'INTENT_ACKNOWLEDGMENT_UNCERTAIN');return SimpleNamespace(returncode=0,stdout='123;gpsc5',stderr='')
+  self.call(submit)
+ def test_lost_ack_never_resubmits(self):
+  def lost(a):raise subprocess.TimeoutExpired(a,40)
+  with self.assertRaises(subprocess.TimeoutExpired):self.call(lost)
+  with self.assertRaises(l.c.Blocked):self.call(lambda a:self.fail('Duplicate sbatch'))
+ def test_nonzero_and_malformed_acks_never_resubmit(self):
+  for rc,ack in [(1,'123;gpsc5'),(0,''),(0,'123'),(0,'123;gpsc6'),(0,'123;gpsc5\n124;gpsc5')]:
+   with tempfile.TemporaryDirectory() as tmp:
+    with self.assertRaises(l.c.Blocked):l.one_shot(self.config,directory=tmp,check=lambda:{},submit=lambda a:SimpleNamespace(returncode=rc,stdout=ack,stderr='error'))
+    with self.assertRaises(l.c.Blocked):l.one_shot(self.config,directory=tmp,check=lambda:{},submit=lambda a:self.fail('Duplicate'))
+ def test_failed_clearance_never_creates_intent(self):
+  def blocked():raise l.c.Blocked('pending')
+  with self.assertRaises(l.c.Blocked):l.one_shot(self.config,directory=self.root,check=blocked,submit=lambda a:self.fail('Must not submit'))
+  self.assertFalse((self.root/'submission.json').exists())
+ def test_reconcile_exact_single_ack(self):
+  with self.assertRaises(l.c.Blocked):self.call(lambda a:SimpleNamespace(returncode=0,stdout='',stderr=''))
+  row=l.c.read(self.root/'submission.json');line='456|'+row['user']+'|'+row['name']
+  out=l.reconcile(self.root,get=lambda a:line);self.assertEqual(out['job_id'],'456')
+  with self.assertRaises(l.c.Blocked):self.call(lambda a:self.fail('Duplicate'))
+ def test_reconcile_absent_or_multiple_stays_blocked(self):
+  with self.assertRaises(l.c.Blocked):self.call(lambda a:SimpleNamespace(returncode=0,stdout='',stderr=''))
+  row=l.c.read(self.root/'submission.json')
+  for raw in ['', '1|'+row['user']+'|'+row['name']+'\n2|'+row['user']+'|'+row['name']]:
+   with self.assertRaises(l.c.Blocked):l.reconcile(self.root,get=lambda a:raw)
+ def test_same_process_competing_launch_lock(self):
+  with (self.root/'submission.lock').open('a+b') as lock:
+   l.fcntl.flock(lock,l.fcntl.LOCK_EX|l.fcntl.LOCK_NB)
+   with self.assertRaises(BlockingIOError):self.call(lambda a:self.fail('Duplicate'))
+ def test_real_accepted_gpu_reconciler_quarantines_nonzero(self):
+  er,ms,_=l.c.load(self.config);calls=[]
+  def rejected(argv,**kw):calls.append(argv);return SimpleNamespace(returncode=1,stdout='',stderr='lost connection')
+  with l.transports(self.config,er,ms),patch('launch.subprocess.run',side_effect=rejected):
+   for _ in range(2):ms.reconcile_once(self.root/'services',self.config['source'],query=lambda ids:{},now=1000,find=lambda *a:None)
+  reg=l.c.read(self.root/'services/services.json');self.assertEqual(len(calls),8);self.assertTrue(all(x['submission_uncertain'] for x in reg['slots'].values()));self.assertTrue(all('--wrap=exec /bin/bash ' in a[-1] for a in calls))
+ def test_transport_restores_original_hooks(self):
+  er,ms,_=l.c.load(self.config);old=(er.command,ms.reconcile_once)
+  with self.assertRaises(ValueError):
+   with l.transports(self.config,er,ms):raise ValueError()
+  self.assertEqual(old,(er.command,ms.reconcile_once))
+ def test_real_supervisor_wrapper_path_environment_probe(self):
+  env=dict(os.environ,PROJECT_ROOT=self.config['source'],SUPERVISOR_RUN_DIRECTORY=str(l.BASE),TENK_TRANSPORT_PROBE='1')
+  wrapper=str(Path(self.config['source'])/l.SCRIPTS[-1]);spooled=self.root/'slurm_script';spooled.write_text('#!/bin/sh\n'+l.transport(self.config,['sbatch',wrapper])[-1].removeprefix('--wrap=')+'\n');p=subprocess.run(['/bin/sh',str(spooled)],capture_output=True,text=True,env=env,timeout=40)
+  self.assertEqual(p.returncode,0,p.stderr);row=json.loads(p.stdout.splitlines()[-1]);self.assertEqual(row['project_root'],self.config['source']);self.assertEqual(row['run_directory'],str(l.BASE));self.assertEqual(row['omp'],'1');self.assertTrue(row['probe'])
+ def test_real_wrapper_syntax_and_contract_environment(self):
+  final=Path(self.config['source'])/l.c.FINAL
+  for script in l.SCRIPTS:subprocess.run(['/bin/bash','-n',str(Path(self.config['source'])/script)],check=True,capture_output=True)
+  env=dict(os.environ,PROJECT_ROOT=self.config['source'],OCR_CONTROLLER=str(self.root),S1_ROOT=str(self.root),MODEL_SERVICES_ROOT=str(self.root),OCR_LANE_ID='long-opaque-id',OCR_LANE_GENERATION='2',OCR_EXECUTION_CLASS='long',SLURM_JOB_ID='123',SLURM_CPUS_PER_TASK='8',SERVICE_ROOT=str(self.root),MODEL_REPLICA='0',SUPERVISOR_RUN_DIRECTORY=str(l.BASE))
+  for profile in ('elastic_cpu','elastic_consumers','gpu_chandra','gpu_granite','supervisor'):
+   p=subprocess.run([l.PYTHON,'-B',str(final/'launch_contract.py'),'--profile',profile],env=env,capture_output=True,text=True,timeout=30);self.assertEqual(p.returncode,0,p.stderr)
+ def test_sequential_root_publications_are_independent_and_idempotent(self):
+  import test_continuation as t
+  from warc_pipeline import command_publish
+  import argparse
+  a=self.root/'validation';b=self.root/'original';a.mkdir();b.mkdir()
+  ca,*_=t.fixture(a);cb,*_=t.fixture(b)
+  before_a=l.c.output_snapshot(ca);before_b=l.c.output_snapshot(cb)
+  self.assertEqual(set(before_a['published']),set(before_b['published']))
+  self.assertEqual(len(before_a['published']),4);self.assertEqual(len(before_b['published']),4)
+  command_publish(argparse.Namespace(root=l.c.paths(cb)[0]['roots'][0],target_documents=10000,flush=True))
+  l.c.preserve(before_b,l.c.output_snapshot(cb));l.c.preserve(before_a,l.c.output_snapshot(ca))
+ def test_supervisor_census_rejects_existing_allocation(self):
+  with self.assertRaises(l.c.Blocked):l.supervisor_quiescent(get=lambda a:'999|'+l.getpass.getuser()+'|continuation-80c5599ce1e8-old|RUNNING')
+ def test_supervisor_census_accepts_current_allocation_only(self):
+  with patch.dict(os.environ,{'SLURM_JOB_ID':'999'}):self.assertTrue(l.supervisor_quiescent(get=lambda a:'999|'+l.getpass.getuser()+'|continuation-80c5599ce1e8-test|RUNNING'))
+ def recovery_fixture(self,*,stopped=True,claims=False,get=None):
+  _,ms,_=l.c.load(self.config)
+  bridge={'recoveries':{'1745':{'controller':'/fixture/controller','root':'/fixture/root','run_id':'fixture','deployment':'fixture-deployment'}}}
+  state={'run_id':'fixture','deployment':'fixture-deployment','controller_stopped_at':1 if stopped else None,'observed_at':0}
+  ledger={'active':{'doc':{'claim':{'owner':'fixture'}}}} if claims else {'active':{}}
+  def read(path):
+   if str(path).endswith('bridge-config.json'):return bridge
+   if str(path).endswith('controller-state.json'):return state
+   if str(path).endswith('admission.json'):return ledger
+   self.fail(str(path))
+  def terminal(argv):
+   if argv[0]=='squeue':return ''
+   return '6370516|'+l.getpass.getuser()+'|recovery-bridge-1745-1753|COMPLETED'
+  with patch('launch.c.read',side_effect=read):return l.recovery_quiescent(self.config,ms,get=get or terminal)
+ def test_live_recovery_controller_blocks_even_with_certificates(self):
+  with self.assertRaisesRegex(l.c.Blocked,'not durably quiescent'):self.recovery_fixture(stopped=False)
+ def test_residual_recovery_claim_blocks(self):
+  with self.assertRaisesRegex(l.c.Blocked,'claims remain'):self.recovery_fixture(claims=True)
+ def test_positive_terminal_recovery_accounting_passes(self):self.assertTrue(self.recovery_fixture())
+ def test_missing_accounting_blocks(self):
+  with self.assertRaisesRegex(l.c.Blocked,'positive terminal'):self.recovery_fixture(get=lambda a:'')
+ def test_unavailable_scheduler_blocks(self):
+  def unavailable(a):raise subprocess.CalledProcessError(1,a,stderr='database unavailable')
+  with self.assertRaises(subprocess.CalledProcessError):self.recovery_fixture(get=unavailable)
+ def test_real_cpu_scheduler_hook_preserves_options(self):
+  er,ms,_=l.c.load(self.config);calls=[]
+  with patch.object(er,'command',side_effect=lambda a:calls.append(a)):
+   with l.transports(self.config,er,ms):er.command(['sbatch','--mem=144000M',str(Path(self.config['source'])/l.SCRIPTS[0])])
+  self.assertEqual(calls[0][1],'--mem=144000M');self.assertTrue(calls[0][-1].startswith('--wrap=exec /bin/bash '))
+ def test_existing_recovery_leases_exclude_restart(self):
+  l.c.load(self.config)
+  from elastic_capacity import deployment_lease
+  dirs={}
+  for pages in ('1745','1753'):
+   directory=self.root/pages;directory.mkdir();(directory/'elastic-owner.lock').touch();dirs[pages]={'ownership_directory':str(directory)}
+  with patch('launch.c.read',return_value={'recoveries':dirs}):
+   with l.recovery_exclusion(self.config) as tokens:
+    self.assertEqual(len(tokens),2)
+    for x in dirs.values():
+     with self.assertRaises(BlockingIOError):
+      with deployment_lease(x['ownership_directory']):pass
+  for x in dirs.values():
+   with deployment_lease(x['ownership_directory']) as token:token.verify()
+ def test_live_existing_recovery_lease_not_displaced(self):
+  l.c.load(self.config)
+  from elastic_capacity import deployment_lease
+  directory=self.root/'recovery';directory.mkdir();(directory/'elastic-owner.lock').touch()
+  with deployment_lease(directory) as owner,patch('launch.c.read',return_value={'recoveries':{'1745':{'ownership_directory':str(directory)}}}):
+   with self.assertRaises(BlockingIOError):
+    with l.recovery_exclusion(self.config):self.fail('Must not enter')
+   owner.verify()
+ def test_uncleared_live_gate_blocks_without_scheduler(self):
+  with patch('launch.query',side_effect=AssertionError('No scheduler before gate')):
+   with self.assertRaisesRegex(l.c.Blocked,'long recovery gate'):l.preflight(self.config)
+if __name__=='__main__':unittest.main(verbosity=2)

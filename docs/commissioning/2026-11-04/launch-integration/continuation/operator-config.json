@@ -1,0 +1,18 @@
+{
+  "source": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-source",
+  "freeze": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/accepted-freeze.json",
+  "original_run_config": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/final-10k-commissioning-2026-11-03/run-config.json",
+  "session": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/operator-session",
+  "cohort_evidence": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/commissioning-readiness-20261104/cohort-verification.json",
+  "release_gates": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/release-gates.json",
+  "budget_seconds": 169200,
+  "initial_output_baseline": "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/continuation-implementation-20261104/real-input-inspect.json",
+  "immutable_inputs": {
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/source-rediscovery-20261026/authoritative-identities.txt": "70b030b4485d63633d1ae40883e4d980d40ed91afb5370f6fb82bebcc835e6a3",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/source-rediscovery-20261026/authoritative-source-mapping.json.gz": "9d069b88fce67b3baf1e7a45b257bf34e9ba03dc9b99f9344978853a4533154a",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/source-rediscovery-20261026/archive-roster.json": "bf71af0ee5cf713c391e057e224ee518c2a03d29b709c0a06072e9bc99299ee9",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/source-rediscovery-20261026/archive-before.json": "8e2498cabf8a0a068976ba6e4039a37edc38d8756a0c203e86a7fb1acc18e1fa",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/final-10k-commissioning-2026-11-03/planned-membership.json": "41899311a84e63247a8c975403be892a08ff437345574f0fc0f211600e8d8fd0",
+    "/fs/vnas_Hssc/dsai/vib000/canai_projects/outputs/final-10k-commissioning-2026-11-03/scaling-policy.json": "a61cc13d12dd65bc1b57088fe33d6daa159605a9420006c22837368675c8767e"
+  }
+}
