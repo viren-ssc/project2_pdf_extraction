@@ -1,0 +1,6 @@
+{
+  "files": 114,
+  "inventory_sha256": "931411607d70aa7e4acaa2a67ad1efc97be2c2ee503bb06590d3d019e2020d61",
+  "archive_sha256": "9e3140e73e4f0dbde719bdee61685885d0c48bc3558bfaee007b4293c98e18a4",
+  "format": "gzip-compressed tar; file bytes match accepted-freeze.json; snapshot permission modes normalized to 0644"
+}
