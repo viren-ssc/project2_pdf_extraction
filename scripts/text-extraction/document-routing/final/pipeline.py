@@ -614,7 +614,10 @@ def run_docling_extraction(
     )
 
     start_time = time.perf_counter()
+    from worker_progress import update as progress_update
+    progress_update('docling',current_operation='converter.convert: OCR/layout/TableFormer')
     conversion_result = converter.convert(pdf_path)
+    progress_update('docling_serialization',current_operation='export')
     document = conversion_result.document
     docling_runtime = time.perf_counter() - start_time
 
@@ -694,6 +697,7 @@ def run_docling_extraction(
     table_counters: dict[int, int] = defaultdict(int)
     tables_by_page: dict[int, list[dict[str, Any]]] = defaultdict(list)
 
+    progress_update('table_extraction')
     for global_index, table in enumerate(document.tables, start=1):
         page_number = docling_item_page_number(table) or 1
         table_counters[page_number] += 1
@@ -801,7 +805,9 @@ def run_docling_extraction(
 
     processed_page_numbers = list(range(1, document.num_pages() + 1))
 
+    progress_update('page_routing',pages_processed=0)
     for page_number in processed_page_numbers:
+        progress_update(page=page_number-1)
         inspection_page = inspection_pages.get(page_number, {})
         is_scanned = bool(
             inspection_page.get("is_scanned_candidate", False)
@@ -927,12 +933,14 @@ def run_docling_extraction(
                 image_quality = compute_image_quality(
                     probe_image_path, effective_source_dpi=300.0
                 )
+                progress_update('tesseract',current_operation='tesseract TSV probe')
                 tesseract_quality, invocation = run_tesseract_tsv_probe(
                     probe_image_path,
                     languages,
                     tesseract_folder,
                     page_number,
                 )
+                progress_update('page_routing',current_operation='routing')
                 tesseract_probe = {
                     "status": (
                         "success"
@@ -947,6 +955,7 @@ def run_docling_extraction(
                 tesseract_quality = failed_tesseract_features(
                     f"{type(error).__name__}: {error}"
                 )
+                progress_update('page_routing',current_operation='routing')
                 tesseract_probe = {
                     "status": "failed",
                     "error": tesseract_quality["error"],
@@ -1264,6 +1273,7 @@ def run_docling_extraction(
 
     prepared_text.flush()
     reliable_document_parts: list[str] = []
+    progress_update(page=len(pages))
     for page in pages:
         source = page.get("selected_text_source")
         if source == "native":
@@ -1375,6 +1385,12 @@ def run_docling_extraction(
         ),
     )
 
+    progress_update('extraction_serialized',table_count=manifest['table_count'],
+        picture_count=manifest['picture_count'],widget_count=manifest['widget_count'],
+        model_task_count=len(chandra_tasks)+len(picture_tasks),
+        scanned_page_count=sum(bool(p.get('is_scanned_candidate')) for p in inspection.get('pages',[])),
+        tesseract_probe_pages=sum(p.get('tesseract_probe',{}).get('status') not in (None,'not_required') for p in pages),
+        docling_forced_ocr_pages=len(processed_page_numbers) if document_is_scanned else None)
     print("Docling extraction completed.")
     print(f"Pages: {len(processed_page_numbers)}")
     print(f"Tables: {len(document.tables)}")

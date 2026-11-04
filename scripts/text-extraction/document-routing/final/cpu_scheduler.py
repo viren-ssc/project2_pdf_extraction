@@ -12,6 +12,7 @@ import threading
 import time
 
 from control_state import HistoricalUnitState
+from lane_contract import numeric_lane_hint
 from generation_plan import materialize_unit, next_planned_unit
 from resource_admission import Admission, AdmissionBlocked, ResourcePaused
 from unit_runner import _cpu_stage, _extract_jobs, document_stage
@@ -28,12 +29,8 @@ class CPUScheduler:
         self.units = tuple(dict.fromkeys(units or ()))
         # Advisory only. Array allocations each have task rank zero, so prefer
         # their array ordinal. Separate arrays may supply an explicit ordinal.
-        if lane_hint is None:
-            lane_hint = next((os.environ[k] for k in ('S1_CPU_LANE_HINT',
-                             'SLURM_ARRAY_TASK_ID', 'SLURM_PROCID') if k in os.environ), 0)
-        self.lane_hint = int(lane_hint)
-        if self.lane_hint < 0:
-            raise ValueError('lane_hint must be nonnegative')
+        self.lane_identity = os.environ.get('OCR_LANE_ID')
+        self.lane_hint = numeric_lane_hint(lane_hint)
         self.emit = emit or (lambda row: print(json.dumps(row), flush=True))
         self.lock = threading.Condition()
         self.stages = {}
@@ -107,6 +104,12 @@ class CPUScheduler:
                 if doc in self.attempted[name] or (name, doc) in self.assigned or (name, doc) in self.deferred:
                     continue
                 current = states.get(doc, {})
+                only=os.environ.get('OCR_ONLY_DOCUMENT')
+                if only and doc!=only:continue
+                route=os.environ.get('OCR_EXECUTION_CLASS','normal')
+                if route!='long' and current.get('execution_route')=='long':continue
+                if current.get('stage')=='deferred_execution' and os.environ.get('SLURM_JOB_ID') and current.get('deferred_job')==os.environ['SLURM_JOB_ID']:continue
+
                 if document_stage(current) == 'extracted' or current.get('state') == 'complete':
                     self.attempted[name].add(doc)
                     continue
@@ -157,7 +160,7 @@ class CPUScheduler:
                     self.controller.check_memory(state)
                 except AdmissionBlocked as error:
                     self.detail = error.detail
-                    if error.detail['reason'] in ('elastic_draining','elastic_generation_mismatch','elastic_ownership_mismatch'):
+                    if error.detail['reason'] in ('pipeline_integrity_fault','elastic_draining','elastic_generation_mismatch','elastic_ownership_mismatch'):
                         return None
                     self.deadline = None
                     self.lock.wait(timeout=.25)

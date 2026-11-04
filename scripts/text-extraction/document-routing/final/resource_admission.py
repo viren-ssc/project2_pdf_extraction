@@ -371,6 +371,7 @@ class Admission:
         if status != NORMAL:
             raise AdmissionBlocked('memory_pressure', pressure=status)
         from elastic_capacity import check_admission
+        if state.get('pipeline_fault'):raise AdmissionBlocked('pipeline_integrity_fault',detail=state['pipeline_fault'])
         check_admission(state)
 
     @contextmanager
@@ -447,7 +448,9 @@ class Admission:
         _local.claim_phases = {**getattr(_local,'claim_phases',{}),doc:role}
         from lane_telemetry import observe
         if role == 'cpu_processing':
-            observe('claim', doc)
+            observe('claim', doc, token=token)
+            from worker_progress import start
+            start(doc, token, sample="thread")
         try:
             yield
         finally:
@@ -456,6 +459,8 @@ class Admission:
             if previous_claim is not None:
                 _local.claims[doc]=previous_claim
             if role == 'cpu_processing':
+                from worker_progress import close
+                close()
                 observe('release', doc)
             # Scope ownership excludes artifact I/O before reducing its charged
             # envelope. On crash the full durable envelope remains accounted.
@@ -510,6 +515,10 @@ class Admission:
         cap = state['limits']['max_active_documents']
         if not state.get('model_services'): return cap
         p = state.get('model_pressure', {})
+        if state.get('elastic_controller'):
+            # The generation-fenced elastic gate is the final CPU authority.
+            # Pressure is telemetry here, not an independent zero-admission loop.
+            return cap
         if time.time()-p.get('observed_at', 0) > 75 or p.get('state') == 'PAUSED': return 0
         return max(1, cap//2) if p.get('state') == 'THROTTLED' else cap
 

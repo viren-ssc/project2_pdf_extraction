@@ -5,6 +5,7 @@ No timeout steals a lease. A stale controller closes admission, not document cla
 All time arguments are UTC epoch seconds; the policy is deterministic for replay.
 """
 from __future__ import annotations
+from worker_progress import productive as lane_productive
 import dataclasses
 import fcntl
 import json
@@ -140,7 +141,9 @@ def admission(state, now=None):
         s = read(binding['path'])
         if s['run_id'] != binding['run_id'] or s['deployment'] != binding['deployment']:
             return 'ownership_mismatch'
-        lane = s['lanes'][os.environ['OCR_LANE_ID']]
+        group=s.get('long_jobs',{}) if os.environ.get('OCR_EXECUTION_CLASS')=='long' else s['lanes']
+        lane = group[os.environ['OCR_LANE_ID']]
+        if os.environ.get('OCR_EXECUTION_CLASS')=='long' and not all(s.get('ready',{}).get(k) for k in KINDS):return 'paused'
         if (lane['root'] != binding['root'] or str(lane['generation']) != os.environ['OCR_LANE_GENERATION']
                 or lane.get('job_id') != os.environ['SLURM_JOB_ID']): return 'generation_mismatch'
         if lane['status'] in ('DRAINING','RETIRED','LOST'): return 'draining'
@@ -224,7 +227,7 @@ class Policy:
         jobs=obs.get('jobs',{})
         working=sum(j.get('state')=='RUNNING' and j.get('heartbeat_identity_valid',True)
                     and 0<=now-j.get('memory',{}).get('timestamp',0)<=c.memory_fresh_seconds
-                    and (j.get('inflight',0)>0 or 0<=now-(j.get('progress',{}).get('last_productive') or -1e99)<=c.productivity_window)
+                    and lane_productive(j.get('progress',{}),now,c.productivity_window,j.get('inflight',0))
                     for j in jobs.values())
         # Legacy replay observations without per-lane progress may supply a
         # validated productive count; never substitute admission eligibility.
@@ -375,18 +378,24 @@ class Policy:
             observed=r.get('service',{}).get('status')=='VALID'
             service=max(1,ready[k]*(r.get('service_replica',getattr(c,'bootstrap_service_'+k)) if observed else getattr(c,'bootstrap_service_'+k)))
             slope=r.get('slope',0); q=obs['models'][k]
+            demand=r.get('demand',{});served=r.get('service',{})
+            if demand.get('status')=='VALID' and served.get('status')=='VALID':
+                # Logical arrival/service imbalance survives CPU queue throttling.
+                slope=max(slope,r.get('arrivals_min',0)-r.get('finals_min',0))
             fraction=slope/service
             key=k+'_pressure_since'
             positive=fraction >= c.queue_growth_fraction
             if positive:
+                s[k+'_deficit_fraction']=max(fraction,s.get(k+'_deficit_fraction',0));s[k+'_deficit_observed_at']=now
                 if s.get(key) is None: s[key]=now
-            else: s[key]=None
+            elif not (q.get('outstanding_logical',0)>0 and now-s.get(k+'_deficit_observed_at',-1e99)<=3*c.slow_seconds+c.telemetry_grace):
+                s[key]=None;s.pop(k+'_deficit_fraction',None)
             sustained=s.get(key) is not None and now-s[key]>=c.queue_dwell
             growth |= sustained or q['oldest_age']>=c.queue_age_high
             material |= sustained and fraction>=c.queue_material_fraction
             severe |= (q['queue']>=getattr(c,'queue_high_'+k) or q['oldest_age']>=c.queue_age_severe or
                        sustained and fraction>=c.queue_severe_fraction)
-            pressure[k]=max(max(0,fraction) if sustained else 0, q['oldest_age']/c.queue_age_high if q['oldest_age']>=c.queue_age_high else 0)
+            pressure[k]=max(max(0,fraction,s.get(k+'_deficit_fraction',0)) if sustained else 0, q['oldest_age']/c.queue_age_high if q['oldest_age']>=c.queue_age_high else 0)
         current=sum(x['status']=='ACTIVE' for x in s['lanes'].values())
         productive=obs.get('productive_lanes',0)>0
         lock_wait=obs.get('lock_wait_p95')
@@ -398,7 +407,7 @@ class Policy:
         if lock_wait is not None and lock_wait>=c.lock_wait_severe:
             target=min(target,max(0,current//2))
         if growth: target=min(target,current)
-        if material: target=min(target,max(0,math.floor(current*.8)))
+        if material: target=min(target,current)
         if severe: target=0
         safe=obs['storage']['free_bytes']>=c.floor_bytes and obs['storage']['free_inodes']>=c.floor_inodes
         storage_warning=False
@@ -446,8 +455,12 @@ class Policy:
                 lane['progress']=progress
                 last=progress.get('last_productive')
                 age=now-last if last is not None else None
+                if progress.get('progress_semantics_version')==2:
+                    last=max((x for x in (last,progress.get('last_forward_progress_at')) if isinstance(x,(int,float))),default=None)
+                    age=now-last if last is not None and last<=now else None
                 if lane['status']=='DRAINING':activity='DRAINING'
                 elif record['state']!='RUNNING':activity='ALLOCATED'
+                elif progress.get('progress_semantics_version')==2 and age is not None and 0<=age<=c.productivity_window:activity='PRODUCTIVE'
                 elif not lane['inflight']:activity='PRODUCTIVE' if age is not None and age<=c.productivity_window else 'ALLOCATED'
                 elif age is not None and age<=c.productivity_window/2:activity='PRODUCTIVE'
                 elif age is not None and age<=c.productivity_window:activity='DEGRADED'
@@ -594,7 +607,7 @@ class Policy:
             all(s['rates'].get(k,{}).get(n,{}).get('status')=='VALID' for n in ('demand','service')) and
             s['rates'].get(k,{}).get('arrivals_min',0) >= .75*ready[k]*s['rates'].get(k,{}).get('service_replica',float('inf'))
             for k in KINDS))
-        model_demand=any(v>0 and obs['models'][k].get('parallel_documents',float('inf'))>ready[k] for k,v in pressure.items()) or utilized
+        model_demand=any(v>0 and obs['models'][k].get('parallel_documents',float('inf'))+obs['models'][k].get('owned_documents',0)>ready[k] for k,v in pressure.items()) or utilized
         gpu_demand=(model_demand and not obs.get('authority_uncertain',False) and safe and obs.get('clients_safe',True) and not storage_warning and obs.get('work_remaining',False) and
                     obs.get('cpu_supply',False) and all(ready.values()))
         if gpu_demand:

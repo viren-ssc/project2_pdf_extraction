@@ -1,0 +1,41 @@
+{
+  "status": "PASS",
+  "tests": 105,
+  "passed": 105,
+  "suites": [
+    "test_round2_progress_memory",
+    "test_round3_hardening",
+    "test_round3_1_launch"
+  ],
+  "scope": "Focused working-tree regression suite. This is distinct from accepted frozen release acceptance (1019 tests).",
+  "log_sha256": "1a49ba27badbc536bd8a57863547bbc62706f6576abfc72a983415a7121c2707",
+  "sha256": {
+    "scripts/text-extraction/document-routing/final/capacity_observations.py": "42ef55a2fe8c0c65f470dab659032325d0d9058c8fa602d7869b303933348234",
+    "scripts/text-extraction/document-routing/final/cpu_scheduler.py": "b237c3200b2afecbb2e1cf13199ad481649b66b2a3a95745aa437dccd0e9667b",
+    "scripts/text-extraction/document-routing/final/elastic_capacity.py": "cd9970cc2629d696fb8357cc103d79730bc30ce490bdb84812216f6d29ba90f7",
+    "scripts/text-extraction/document-routing/final/elastic_consumers.py": "3dc4ba25872ea6e3c502d54e25717e2c2ff9dc6a675f14a737f31461eb0fc16b",
+    "scripts/text-extraction/document-routing/final/elastic_lane.py": "8cbfec5b23a6e483ee4be0b8bda129b6e9ef94d79636eb3a9ae0cdf9c2df083e",
+    "scripts/text-extraction/document-routing/final/elastic_runtime.py": "1212d71297baeda1cc792c7c4cd3261ca252d66c4fcd62cf89374b691f4064cf",
+    "scripts/text-extraction/document-routing/final/inspection.py": "98bb4b9f1525a1da2241afc55da25db48cd62e542edf3b3677cf251b77299a34",
+    "scripts/text-extraction/document-routing/final/lane_telemetry.py": "e582c2072bd9c09e73d3554a8d1806320e57eac76b42080bc8b74e918bf97943",
+    "scripts/text-extraction/document-routing/final/memory_guard.py": "fc28460c2e550fafedeae26f4c53dd3119a373b23d8953d99c0634ffa8618b86",
+    "scripts/text-extraction/document-routing/final/pipeline.py": "76169053d9f74d8efe4dd10af20944a09ae49c9f67fd865755a0041bfb607444",
+    "scripts/text-extraction/document-routing/final/pipeline_refill.py": "5056fcab715a2b95b8f097f73729c87fb77f0ca8639f376a9c1c7402cf682469",
+    "scripts/text-extraction/document-routing/final/resource_admission.py": "77cfb555ef5fbbe46d1b16b7d1a896bc2fee718e83725a451bd09bdf5175682e",
+    "scripts/text-extraction/document-routing/final/unit_runner.py": "26a7ed97fffad0baef55396bf27b14c96ca17537a1b5764d49cbfc77aab52863",
+    "scripts/text-extraction/document-routing/final/warc_pipeline.py": "5a4096122903871c9f07448255a9c79348916bec5b9316be244624baeefff603",
+    "scripts/text-extraction/document-routing/final/work_units.py": "fc2d4f9f98cd397c2fc61ea62282953fac442137fda393cbaef44152e15d1aa7",
+    "slurm/s1/run_elastic_lane.sh": "178b4dd490c5c0364d89383641310a971a91dc5e7a27d5c0c780f0dd99481bb1",
+    "scripts/text-extraction/document-routing/final/client_readiness.py": "98c8b06879dcb346467f27c03ba8ad94839deb15f56a8e8151e31871bfa02da6",
+    "scripts/text-extraction/document-routing/final/execution_safety.py": "1609199c8bc324a049ed78f9222178b31d3e161048b484e80fbbc23c1fced41f",
+    "scripts/text-extraction/document-routing/final/failure_policy.py": "4fa871c8889bdab572d005f013a073f16fc8f77be892a02ae2c8feff86d0e3c9",
+    "scripts/text-extraction/document-routing/final/heavy-stage-calibration.json": "ee6a9e645b3e10f0d4efd8e62c8f6beb85835b82c5caeb26b53bff72279dfc83",
+    "scripts/text-extraction/document-routing/final/lane_contract.py": "cd7fdee1391fbbaa76bd6176ebe2023c02fd1a16998af7c73e22fed7a2f55c84",
+    "scripts/text-extraction/document-routing/final/long_execution.py": "fbfde66e36be5e1157ea860a27580e7835e0903e57da0502ab679a0f32c1f314",
+    "scripts/text-extraction/document-routing/final/memory_diagnostics.py": "ac3955e1a280f4829015103e25f1dedc0ad316b9ae94d6bfc764a7a667751603",
+    "scripts/text-extraction/document-routing/final/test_round2_progress_memory.py": "04dcee25e534af6d03d408c79eea82ef036e9b62a0a2a2f6a3629f67f5ae2629",
+    "scripts/text-extraction/document-routing/final/test_round3_1_launch.py": "29f49ae57c2d1c228c3c96e616190c02b762d93d073f030883bada9d8bdb1add",
+    "scripts/text-extraction/document-routing/final/test_round3_hardening.py": "d0c53b05f38797bd44bf9493eac53b968a5e43bf49f73effa30169a5e49e6b3e",
+    "scripts/text-extraction/document-routing/final/worker_progress.py": "385d3acc8c8cf5401f34fe1fc24238425696d53731d1ea4ab5e2df8c714c414a"
+  }
+}

@@ -1,0 +1,10 @@
+.........................................................................................................
+----------------------------------------------------------------------
+Ran 105 tests in 55.715s
+
+OK
+{"shard": "part-00000", "documents": 1, "provenance_rows": 1, "assets": 1, "units": ["g0001-u00000"], "document_bytes": 42931, "tar_bytes": 10240, "publication_layout": "publication-layout-2", "row_batch_size": 128, "row_batch_bytes": 33554432, "timings": {"tar_seconds": 0.019080202095210552, "parquet_seconds": 0.06736560072749853, "provenance_seconds": 0.04724560398608446}, "tar_input_bytes": 30, "segments": ["g0001-u00000/seg-00000"]}
+{"shards": 1, "documents": 1}
+{"shards": 1, "documents": 1}
+{"shards": 1, "documents": 1}
+{"compaction": {"compacted": 1, "skipped": 0, "failed": 0, "reasons": {}}}

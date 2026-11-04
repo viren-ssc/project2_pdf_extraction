@@ -312,14 +312,26 @@ def _command_publish(args: argparse.Namespace) -> None:
     pending_documents = 0
     for unit in list_units(root):
         segments = unit.folder / "segments"
-        if not unit.is_committed():
-            continue
         from control_state import HistoricalUnitState
         if HistoricalUnitState(root, unit.unit_id).compact:
             continue
         Admission(root).ensure_unit(unit)
-        commit = json.loads((unit.folder / "commit.json").read_text())
-        for segment in commit["segments"]:
+        if unit.is_committed():
+            candidates=json.loads((unit.folder/'commit.json').read_text())['segments']
+        else:
+            # Existing immutable segment + completed journal entries are the
+            # boundary. Unit completion is not needed to publish an unrelated
+            # verified segment, and manifest authority/duplicate indexes stay
+            # exactly the same as for reopened units.
+            states=unit.states();ledger=Admission(root).read_state();candidates=[]
+            for path in sorted(segments.glob('seg-*.json')):
+                segment=json.loads(path.read_text());ids=segment['document_ids'];duplicates=segment.get('duplicate_ids',[])
+                if any(states.get(doc,{}).get('state')!='complete' or states[doc].get('segment')!=segment['segment'] for doc in ids):continue
+                if any(states.get(doc,{}).get('state')!='duplicate' for doc in duplicates):continue
+                if any(ledger['active'].get(doc,{}).get('claim') or ledger['active'].get(doc,{}).get('write_in_progress') for doc in ids+duplicates):continue
+                if any((unit.scratch/doc).exists() for doc in ids):continue
+                candidates.append(segment)
+        for segment in candidates:
             if f"{unit.unit_id}/{segment['segment']}" in published:
                 _delete_segment_data(segments, segment)
                 continue
@@ -532,12 +544,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    from lane_contract import LaneContractError
     args = build_parser().parse_args()
     handlers = {"discover": command_discover, "plan": command_plan, "cpu": command_cpu,
                 "units": command_units, "models": command_models, "commit": command_commit, "publish": command_publish,
                 "retry": command_retry, "status": command_status, "heartbeat": command_heartbeat, "admission": command_admission, "compact": command_compact}
     try:
         return handlers[args.command](args)
+    except LaneContractError as error:
+        print(json.dumps(error.detail))
+        return 4
     except (AdmissionBlocked, ResourcePaused) as error:
         print(json.dumps(error.detail))
         return stage_exit(error.detail)

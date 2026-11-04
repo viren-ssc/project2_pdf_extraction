@@ -1,0 +1,23 @@
+{
+  "source": "accepted Round 2 live 32-PDF evidence",
+  "peak_observed_worker_pss": 12900106240,
+  "max_positive_charge_step": 12316565504,
+  "heavy_estimate_bytes": 25216671744,
+  "reserve_bytes": 12316565504,
+  "heavy_ceiling_bytes": 85000000000,
+  "initial_upper_slots": 2,
+  "pss_observations": 718,
+  "memory_warning": 85000000000,
+  "hard": 109000000000,
+  "ordinary_peak_pss": 2090376192,
+  "ordinary_growth_allowance": 1508592640,
+  "ordinary_estimate_bytes": 3598968832,
+  "ordinary_limits": {
+    "pages": 13,
+    "source_bytes": 27463,
+    "raster_coverage": 1.0,
+    "image_references": 6,
+    "scanned_ratio": 0.0
+  },
+  "source_sha256": "e389fa5e52bdbd37f46d22d463d9b52fb87705c871965b7528adf2060923c2c2"
+}

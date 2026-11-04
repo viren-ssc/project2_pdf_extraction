@@ -57,6 +57,14 @@ def database(root):
             db.execute('CREATE TABLE IF NOT EXISTS logical_tasks (origin TEXT, kind TEXT, task_key TEXT, terminal_logical INTEGER NOT NULL CHECK(terminal_logical IN (0,1)), PRIMARY KEY(origin,kind,task_key))')
             db.execute('CREATE TABLE IF NOT EXISTS sources (unit TEXT PRIMARY KEY, origin TEXT, plan_hash TEXT, diagnostic TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS rebuild_units (unit TEXT PRIMARY KEY)')
+            rollup = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='logical_totals'").fetchone()
+            db.execute('CREATE TABLE IF NOT EXISTS logical_totals (kind TEXT PRIMARY KEY, created INTEGER NOT NULL, finals INTEGER NOT NULL)')
+            if not rollup:
+                db.execute('INSERT INTO logical_totals SELECT kind,count(*),sum(terminal_logical) FROM logical_tasks GROUP BY kind')
+            db.execute('CREATE INDEX IF NOT EXISTS source_diagnostics ON sources(diagnostic) WHERE diagnostic IS NOT NULL')
+            db.execute('CREATE TRIGGER IF NOT EXISTS logical_insert AFTER INSERT ON logical_tasks BEGIN INSERT INTO logical_totals VALUES(new.kind,1,new.terminal_logical) ON CONFLICT(kind) DO UPDATE SET created=created+1,finals=finals+new.terminal_logical; END')
+            db.execute('CREATE TRIGGER IF NOT EXISTS logical_update AFTER UPDATE OF terminal_logical ON logical_tasks BEGIN UPDATE logical_totals SET finals=finals+new.terminal_logical-old.terminal_logical WHERE kind=new.kind; END')
+            db.execute('CREATE TRIGGER IF NOT EXISTS logical_delete AFTER DELETE ON logical_tasks BEGIN UPDATE logical_totals SET created=created-1,finals=finals-old.terminal_logical WHERE kind=old.kind; END')
             if version is None:
                 legacy = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='totals'").fetchone()
                 if legacy:
@@ -141,34 +149,46 @@ def record(root, unit, models):
         return
 
 
+def _empty(diagnostic):
+    return {kind:dict(created=0,finals=0,counter_valid=False,counter_diagnostics=[diagnostic],
+        counter_semantics_version=COUNTER_SEMANTICS_VERSION) for kind in KINDS}
+
+
+def _read_snapshot(db):
+    db.execute('BEGIN')
+    generation=db.execute("SELECT value FROM metadata WHERE key='source_generation'").fetchone()[0]
+    diagnostics=[unit+':'+reason for unit,reason in db.execute('SELECT unit,diagnostic FROM sources WHERE diagnostic IS NOT NULL LIMIT 32')]
+    pending=[row[0] for row in db.execute('SELECT unit FROM rebuild_units ORDER BY unit LIMIT 32')]
+    if pending:diagnostics.append('legacy_logical_rebuild_required:'+','.join(pending))
+    totals={kind:dict(created=0,finals=0,counter_valid=not diagnostics,counter_diagnostics=list(diagnostics),
+        counter_semantics_version=COUNTER_SEMANTICS_VERSION) for kind in KINDS}
+    for kind,created,finals in db.execute('SELECT kind,created,finals FROM logical_totals'):
+        if kind not in totals:
+            for row in totals.values():row['counter_valid']=False;row['counter_diagnostics'].append('unknown_stored_model_family')
+            continue
+        row=totals[kind];row.update(created=created,finals=finals)
+        problem=counter_error(dict(created=created,finals=finals))
+        if problem:row['counter_valid']=False;row['counter_diagnostics'].append(problem)
+    return generation,totals
+
+
 def snapshot(root):
-    def empty(diagnostic):
-        return {kind: dict(created=0, finals=0, counter_valid=False,
-                           counter_diagnostics=[diagnostic],
-                           counter_semantics_version=COUNTER_SEMANTICS_VERSION) for kind in KINDS}
     try:
-        with database(root) as db, db:
-            db.execute('BEGIN')
-            generation = db.execute("SELECT value FROM metadata WHERE key='source_generation'").fetchone()[0]
-            diagnostics = [unit + ':' + reason for unit, reason in db.execute('SELECT unit,diagnostic FROM sources WHERE diagnostic IS NOT NULL')]
-            pending = [row[0] for row in db.execute('SELECT unit FROM rebuild_units ORDER BY unit')]
-            if pending:
-                diagnostics.append('legacy_logical_rebuild_required:' + ','.join(pending))
-            totals = {kind: dict(created=0, finals=0, counter_valid=not diagnostics,
-                                counter_diagnostics=list(diagnostics),
-                                counter_semantics_version=COUNTER_SEMANTICS_VERSION) for kind in KINDS}
-            for kind, created, finals in db.execute('SELECT kind,count(*),sum(terminal_logical) FROM logical_tasks GROUP BY kind'):
-                if kind not in totals:
-                    for row in totals.values():
-                        row['counter_valid'] = False
-                        row['counter_diagnostics'].append('unknown_stored_model_family')
-                    continue
-                row = totals[kind]
-                row.update(created=created, finals=finals)
-                error = counter_error(dict(created=created, finals=finals))
-                if error:
-                    row['counter_valid'] = False
-                    row['counter_diagnostics'].append(error)
-            return generation, totals
-    except IncompatibleTelemetry as error:
-        return 'incompatible-capacity-schema', empty(str(error))
+        with database(root) as db,db:return _read_snapshot(db)
+    except IncompatibleTelemetry as error:return 'incompatible-capacity-schema',_empty(str(error))
+
+
+def compact_snapshot(root):
+    """Read-only bounded rollup; never migrate or wait behind a slow writer."""
+    path=Path(root)/'.capacity-observations.sqlite3'
+    if not path.exists() or path.is_symlink():return None
+    db=None
+    try:
+        db=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=.05)
+        metadata=dict(db.execute('SELECT key,value FROM metadata'))
+        if metadata.get('schema_version')!=str(SCHEMA_VERSION) or metadata.get('counter_semantics_version')!=COUNTER_SEMANTICS_VERSION:
+            return 'incompatible-capacity-schema',_empty('incompatible_compact_counter_schema')
+        return _read_snapshot(db)
+    except (OSError,sqlite3.Error,KeyError,TypeError):return None
+    finally:
+        if db is not None:db.close()
